@@ -51,6 +51,7 @@ const ROUTES = [
   { path: "/admin/users/:user", tag: "ct-admin" },
   { path: "/admin/types/:type", tag: "ct-admin" },
   { path: "/admin/projects/:project", tag: "ct-admin" },
+  { path: "/admin/webhooks/:webhook", tag: "ct-admin" },
 ];
 
 export class CtApp extends HTMLElement {

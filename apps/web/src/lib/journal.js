@@ -206,6 +206,7 @@ export function eventLink(event, schema) {
   if (type === "_schema") return "/admin/types";
   if (type === "_member" || type === "_pipeline") return projectId ? `/admin/projects/${projectId}` : null;
   if (type === "_user") return `/admin/users/${id}`;
+  if (type === "_webhook") return "/admin/webhooks";
   const t = entityType(schema, type);
   if (!t) return null;
   if (type === "project") return `/projects/${id}`;

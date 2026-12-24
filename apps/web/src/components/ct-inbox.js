@@ -16,6 +16,7 @@ import { entityType, loadSchema } from "../lib/schema.js";
 import { icon } from "../ui/icons.js";
 import { openSheet } from "../ui/sheet.js";
 import { splitResizer } from "../ui/split.js";
+import { navigate } from "../lib/router.js";
 import { scrubAttrs } from "../ui/scrub.js";
 import { showError } from "../ui/toast.js";
 import { createRecordView } from "./entity/record-view.js";
@@ -234,18 +235,29 @@ export class CtInbox extends HTMLElement {
   drawWebhookItem(item) {
     const reason = /** @type {string | null} */ (item.changes?.disabled_reason ?? null);
     const known = ["failing", "gone", "backlog", "run_as"];
+    // The hook's page in Admin → Webhooks, where it is fixed and turned on again (ADR-0091).
+    const hookKey = typeof item.changes?.key === "string" ? item.changes.key : null;
+    const href = hookKey ? `/admin/webhooks/${encodeURIComponent(hookKey)}` : "/admin/webhooks";
+    const go = () => {
+      this.markRead(item);
+      navigate(href);
+    };
     return h(
       "li",
       {
         class: `ct-inbox__item${item.read ? "" : " ct-inbox__item--unread"}`,
         tabindex: "0",
         "data-notification": item.id,
-        onclick: () => this.open(item),
+        onclick: (e) => {
+          // The link inside navigates by itself.
+          if (/** @type {Element} */ (e.target).closest("a")) this.markRead(item);
+          else go();
+        },
         onkeydown: (e) => {
           const key = /** @type {KeyboardEvent} */ (e);
           if ((key.key !== "Enter" && key.key !== " ") || key.target !== key.currentTarget) return;
           key.preventDefault();
-          this.open(item);
+          go();
         },
       },
       h("span", { class: "ct-inbox__pic", "aria-hidden": "true" }, icon("shield")),
@@ -260,6 +272,7 @@ export class CtInbox extends HTMLElement {
         ),
         h("p", { class: "ct-inbox__text" }, t("inbox.webhookDisabled", { name: item.display ?? `#${item.recordId}` })),
         h("p", { class: "ct-inbox__excerpt" }, t(reason && known.includes(reason) ? `inbox.webhookReason.${reason}` : "inbox.webhookReason.other")),
+        h("a", { class: "ct-link ct-inbox__webhook-link", href }, t("inbox.webhookOpen")),
       ),
     );
   }

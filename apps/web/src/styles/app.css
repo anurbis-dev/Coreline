@@ -10848,3 +10848,226 @@ button.ct-badge {
     font-weight: 400;
   }
 }
+
+/* Admin → Webhooks (ADR-0091): the list, a hook's page, the delivery log and its dialog, the editor. */
+
+.ct-webhooks__empty {
+  display: grid;
+  justify-items: start;
+  gap: var(--ct-space-2);
+  padding: var(--ct-space-4);
+  border: 1px dashed var(--ct-border);
+  border-radius: var(--ct-radius);
+}
+
+.ct-webhooks__empty p {
+  margin: 0;
+}
+
+.ct-webhooks__main {
+  flex: 1 1 24rem;
+}
+
+.ct-webhooks__host,
+.ct-webhooks__url {
+  overflow-wrap: anywhere;
+}
+
+.ct-webhooks__why {
+  color: var(--ct-danger);
+}
+
+.ct-webhooks__warn {
+  margin: var(--ct-space-1) 0 0;
+  color: var(--ct-danger);
+  font-size: var(--ct-text-sm);
+}
+
+.ct-webhooks__back {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--ct-touch);
+}
+
+.ct-webhooks__title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ct-space-2);
+}
+
+.ct-webhooks__message:empty {
+  display: none;
+}
+
+.ct-webhooks__summary {
+  display: grid;
+  grid-template-columns: minmax(8rem, max-content) minmax(0, 1fr);
+  gap: var(--ct-space-1) var(--ct-space-4);
+  margin: var(--ct-space-3) 0;
+}
+
+.ct-webhooks__summary dt {
+  color: var(--ct-muted);
+}
+
+.ct-webhooks__summary dd {
+  margin: 0;
+  min-width: 0;
+}
+
+.ct-webhooks__test,
+.ct-webhooks__verify {
+  margin: var(--ct-space-3) 0;
+}
+
+.ct-webhooks__verify > summary {
+  min-height: var(--ct-touch);
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+}
+
+.ct-webhooks__ok {
+  color: var(--ct-text);
+  font-weight: 600;
+}
+
+.ct-webhooks__body {
+  max-height: 20rem;
+  margin: var(--ct-space-1) 0;
+  padding: var(--ct-space-2);
+  overflow: auto;
+  font-family: var(--ct-font-mono);
+  font-size: var(--ct-text-sm);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--ct-border);
+  border-radius: var(--ct-radius);
+}
+
+.ct-webhooks__log .ct-admin__actions .ct-input {
+  width: auto;
+}
+
+.ct-webhooks__delivery {
+  padding: 0;
+}
+
+.ct-webhooks__delivery-open {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ct-space-1) var(--ct-space-3);
+  width: 100%;
+  min-height: var(--ct-touch);
+  padding: var(--ct-space-2);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
+.ct-webhooks__delivery-open:hover {
+  background: color-mix(in srgb, var(--ct-accent) 8%, transparent);
+}
+
+.ct-webhooks__what {
+  font-weight: 600;
+}
+
+.ct-webhooks__fail {
+  color: var(--ct-danger);
+}
+
+.ct-webhooks__dialog {
+  width: min(52rem, calc(100vw - 2 * var(--ct-space-4)));
+}
+
+/* The title and the actions stay; the details scroll between them. */
+.ct-webhooks__dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.ct-webhooks__dialog .ct-dialog__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+
+.ct-webhooks__log .ct-admin__subtitle {
+  margin: 0;
+}
+
+.ct-webhooks__attempt {
+  display: grid;
+  gap: var(--ct-space-1);
+}
+
+.ct-webhooks__detail {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.ct-webhooks__control {
+  display: grid;
+  gap: var(--ct-space-1);
+  min-width: 0;
+}
+
+.ct-webhooks__inline {
+  margin: 0;
+}
+
+.ct-webhooks__inline:empty {
+  display: none;
+}
+
+.ct-webhooks__ops {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--ct-space-4);
+}
+
+.ct-webhooks__fields {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ct-space-2);
+}
+
+.ct-webhooks__filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ct-space-1) var(--ct-space-3);
+  padding: var(--ct-space-1) 0;
+}
+
+.ct-webhooks__filter-type {
+  min-width: 8rem;
+  font-weight: 600;
+}
+
+@media (max-width: 40rem) {
+  .ct-webhooks__summary {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ct-webhooks__summary dd {
+    margin-bottom: var(--ct-space-2);
+  }
+
+  /* A delivery's details fill the phone's screen. */
+  .ct-webhooks__dialog {
+    width: 100vw;
+    max-width: 100vw;
+    height: 100dvh;
+    max-height: 100dvh;
+    margin: 0;
+    border-radius: 0;
+  }
+}
