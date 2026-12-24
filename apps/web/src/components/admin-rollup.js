@@ -3,7 +3,8 @@
 
 import { t } from "../i18n/index.js";
 import { h, render } from "../lib/dom.js";
-import { FormError } from "../lib/form.js";
+import { api, ApiError } from "../lib/api.js";
+import { errorText, FormError } from "../lib/form.js";
 import { MAX_RULES, MAX_VALUES, rollupSources, rowsOf, ruleFrom, sameRule, storedRule } from "../lib/rollup-rule.js";
 import { choicesOf } from "../lib/schema.js";
 import { icon } from "../ui/icons.js";
@@ -49,7 +50,11 @@ export function rollupEditor(schema, type, field, parentChoices) {
   const source = /** @type {HTMLSelectElement} */ (h("select", { class: "ct-input", id: `ct-rollup-${++ids}` }));
   const childField = /** @type {HTMLSelectElement} */ (h("select", { class: "ct-input", id: `ct-rollup-${++ids}` }));
   const otherwise = /** @type {HTMLSelectElement} */ (h("select", { class: "ct-input", id: `ct-rollup-${++ids}` }));
-  const auto = /** @type {HTMLInputElement} */ (h("input", { type: "checkbox", checked: Boolean(stored?.auto) }));
+  /**
+   * Whether the stored rollup is still written by the journal follower (ADR-0058). New rollups never are: their writing
+   * is done by automation rules made from them (ADR-0087), so the form keeps the stored value and offers the conversion.
+   */
+  let auto = Boolean(stored?.auto);
   const list = h("ol", { class: "ct-rollup__rules" });
   const body = h("div", { class: "ct-form ct-rollup__body" });
   /** The rows as edited; values of another field stay, so switching the field back keeps them. @type {RuleRow[]} */
@@ -212,10 +217,12 @@ export function rollupEditor(schema, type, field, parentChoices) {
     list,
     add,
     h("div", { class: "ct-form__field" }, h("label", { class: "ct-label", for: otherwise.id }, t("rollup.otherwise")), otherwise),
-    h("label", { class: "ct-check" }, auto, t("rollup.auto")),
-    h("p", { class: "ct-form__hint ct-muted" }, t("rollup.autoHint")),
   );
-  const showBody = () => (body.hidden = !on.checked);
+  const convert = convertSection(type, field, broken || !stored, () => touched, () => (auto = false), auto);
+  const showBody = () => {
+    body.hidden = !on.checked;
+    convert.hidden = !on.checked;
+  };
   on.addEventListener("change", showBody);
   showBody();
 
@@ -226,6 +233,7 @@ export function rollupEditor(schema, type, field, parentChoices) {
     sources.length ? null : h("p", { class: "ct-form__hint ct-muted" }, t("rollup.noSources", { type: type.label })),
     broken && stored ? h("p", { class: "ct-form__error", role: "alert" }, t("rollup.broken", { link: `${stored.type}.${stored.via}`, field: stored.field })) : null,
     body,
+    convert,
   );
   return {
     element,
@@ -236,9 +244,68 @@ export function rollupEditor(schema, type, field, parentChoices) {
       const s = current();
       const known = new Set(childChoices().map((c) => c.key));
       const now = rows.map((r) => ({ ...r, values: r.values.filter((v) => known.has(v)) }));
-      const r = ruleFrom({ type: s?.type.key ?? "", via: s?.via.key ?? "", field: childField.value, rows: now, else: elseValue, auto: auto.checked });
+      const r = ruleFrom({ type: s?.type.key ?? "", via: s?.via.key ?? "", field: childField.value, rows: now, else: elseValue, auto });
       if (!r.ok) throw new FormError(t(r.error, { count: r.error === "rollup.tooMany" ? MAX_RULES : MAX_VALUES }));
       return sameRule(r.rule, stored) ? undefined : r.rule;
     },
   };
+}
+
+/**
+ * "Create automation rules from this rollup" (ADR-0087): the stored rollup's rules made into automation rules, which
+ * write the field inside each change and are undone with it; the old automatic writing is switched off. Converts the
+ * rollup as saved, so it waits for edits to the rules to be saved first.
+ * @param {EntityType} type
+ * @param {Field} field
+ * @param {boolean} unavailable no stored rollup, or a broken one
+ * @param {() => boolean} edited whether the rollup's rules were edited in the form
+ * @param {() => void} done called once the rules exist (the follower is off)
+ * @param {boolean} auto whether the stored rollup is written by the follower
+ */
+function convertSection(type, field, unavailable, edited, done, auto) {
+  const status = h("p", { class: "ct-form__hint", role: "status", "aria-live": "polite" });
+  const hint = h("p", { class: "ct-form__hint ct-muted" }, t(unavailable ? "rollup.convertSaveFirst" : "rollup.convertHint"));
+  const button = /** @type {HTMLButtonElement} */ (
+    h("button", { type: "button", class: "ct-button", disabled: unavailable }, t("rollup.convert"))
+  );
+  const element = h(
+    "div",
+    { class: "ct-rollup__convert" },
+    h("p", { class: "ct-label ct-rollup__heading" }, t("rollup.convertHeading")),
+    auto ? h("p", { class: "ct-form__hint ct-rollup__legacy" }, t("rollup.legacyAuto")) : null,
+    hint,
+    button,
+    status,
+  );
+  button.addEventListener("click", () => {
+    if (edited()) {
+      render(status, h("span", { class: "ct-form__error", role: "alert" }, t("rollup.convertSaveFirst")));
+      return;
+    }
+    button.disabled = true;
+    button.setAttribute("aria-busy", "true");
+    render(status, h("span", { class: "ct-muted" }, t("rollup.converting")));
+    api("POST", "/automation/from-rollup", { type: type.key, field: field.key }).then(
+      (/** @type {{ rules: Array<{ key: string, name: string }>, wasAuto: boolean }} */ r) => {
+        button.removeAttribute("aria-busy");
+        done();
+        element.querySelector(".ct-rollup__legacy")?.remove();
+        render(
+          status,
+          h("span", { class: "ct-rollup__done" }, icon("check"), t("rollup.converted", { count: r.rules.length })),
+          " ",
+          h("a", { href: "/admin/automation" }, t("rollup.openAutomation")),
+        );
+      },
+      (/** @type {unknown} */ e) => {
+        button.disabled = false;
+        button.removeAttribute("aria-busy");
+        // Rules of an earlier conversion exist: said as it is, with the way to them, not as an edit conflict.
+        if (e instanceof ApiError && e.status === 409)
+          render(status, h("span", { class: "ct-form__error", role: "alert" }, t("rollup.alreadyConverted")), " ", h("a", { href: "/admin/automation" }, t("rollup.openAutomation")));
+        else render(status, h("span", { class: "ct-form__error", role: "alert" }, errorText(e)));
+      },
+    );
+  });
+  return element;
 }

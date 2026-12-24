@@ -1,6 +1,7 @@
 // Write latency with automation rules (ADR-0087 budgets): a one-task write with 0, 10 and 50 triggered rules whose
 // conditions do not hold, and a rule cascade that writes 500 tasks. Prints the numbers; asserts generous bounds only
-// (CI machines vary), the budgets themselves are checked by reading the output on the test machine.
+// (CI machines vary), the budgets themselves are checked by reading the output on the test machine. Also a task status
+// write with a status rollup converted to rules (PR 5): the follower's work, now inside the write.
 
 import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
@@ -9,6 +10,7 @@ import { AuthService } from "../auth/auth.ts";
 import { createTestDb, skipWithoutDb, type TestDb } from "../db/testing.ts";
 import { applyBatch } from "../data/write.ts";
 import { createRule, updateRule } from "./service.ts";
+import { convertRollup } from "./from-rollup.ts";
 
 const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)]!;
 const p95 = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length * 0.95)]!;
@@ -126,5 +128,43 @@ describe("automation write latency (ADR-0087)", { skip: skipWithoutDb }, () => {
     assert.ok(ten.p50 - zero.p50 < 50, `10 rules add ${(ten.p50 - zero.p50).toFixed(1)} ms`);
     assert.ok(fifty.p50 - zero.p50 < 200, `50 rules add ${(fifty.p50 - zero.p50).toFixed(1)} ms`);
     assert.ok(c < 2500, `cascade ${c.toFixed(0)} ms`);
+  });
+
+  test("a task status write with a converted status rollup (4 rules on the shot)", async () => {
+    // Only the converted rules run: the first test's are switched off.
+    await updateRule(db.pool, await meta.load(), admin, "down", { version: 1, enabled: false });
+    /**
+     * One-task status writes over the small shots; every few flips the shot's suggestion, so some rules write. Each call
+     * moves the statuses on by one, so every write changes its task.
+     */
+    let pass = 0;
+    const statusWrites = async (n: number) => {
+      pass++;
+      const schema = await meta.load();
+      const times: number[] = [];
+      let changed = 0;
+      for (let i = 0; i < n; i++) {
+        const id = small[(i * 7) % small.length]!;
+        const t0 = performance.now();
+        const r = await applyBatch(db.pool, schema, admin, [{ op: "update", type: "task", id, fields: { status: ["ip", "fin", "wtg", "omt"][(i + pass) % 4]! } }]);
+        times.push(performance.now() - t0);
+        changed += r.automation?.changed ?? 0;
+      }
+      const warm = times.slice(10);
+      return { p50: median(warm), p95: p95(warm), changed };
+    };
+    await statusWrites(100);
+    const none = await statusWrites(200);
+    await meta.updateField(admin, "shot", "status", {
+      settings: { rollup: { type: "task", via: "entity", field: "status", rules: [{ all: ["fin", "omt"], then: "fin" }, { any: ["ip"], then: "ip" }, { all: ["omt"], then: "omt" }], else: "wtg", auto: true } },
+    });
+    const made = await convertRollup(db.pool, await meta.load(), admin, "shot", "status");
+    assert.equal(made.rules.length, 4);
+    await statusWrites(50);
+    const rules = await statusWrites(200);
+    assert.ok(rules.changed > 0, "the rules write some shots");
+    const fmt = (x: { p50: number; p95: number }) => `p50 ${x.p50.toFixed(1)} ms, p95 ${x.p95.toFixed(1)} ms`;
+    console.log(`automation bench, converted rollup: no rules ${fmt(none)}; 4 rollup rules ${fmt(rules)} (${rules.changed} shots written in 200 writes)`);
+    assert.ok(rules.p50 - none.p50 < 50, `the rollup rules add ${(rules.p50 - none.p50).toFixed(1)} ms`);
   });
 });

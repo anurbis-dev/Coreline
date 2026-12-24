@@ -8651,6 +8651,30 @@ a.ct-chart__seg:focus-visible {
   justify-self: start;
 }
 
+/* "Create automation rules from this rollup" (ADR-0087). */
+.ct-rollup__convert {
+  display: grid;
+  gap: var(--ct-space-2);
+  padding-top: var(--ct-space-2);
+  border-top: 1px solid var(--ct-border);
+}
+
+.ct-rollup__convert > .ct-button {
+  justify-self: start;
+  white-space: normal;
+  text-align: left;
+}
+
+.ct-rollup__convert > p {
+  margin: 0;
+}
+
+.ct-rollup__done {
+  display: inline-flex;
+  gap: var(--ct-space-1);
+  align-items: center;
+}
+
 .ct-rollup__when {
   white-space: nowrap;
 }
