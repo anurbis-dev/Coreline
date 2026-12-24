@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { linkFilter, linkingFields, needsProjectSchema, recordHref } from "./record-paths.js";
+import { linkedColumns, linkFilter, linkingFields, needsProjectSchema, recordHref } from "./record-paths.js";
 
 const schema = {
   entityTypes: [
@@ -35,4 +35,29 @@ test("a project's record needs the schema of its project", () => {
   assert.equal(needsProjectSchema({ project: 2, entityTypes: [] }, 2), false);
   assert.equal(needsProjectSchema({ entityTypes: [] }, null), false, "a studio-wide record");
   assert.equal(needsProjectSchema({ entityTypes: [] }, undefined), false);
+});
+
+test("a studio-wide record's tab of project records names the project first (ADR-0095)", () => {
+  const task = {
+    key: "task",
+    label: "Task",
+    labelPlural: "Tasks",
+    projectScoped: true,
+    displayField: "name",
+    fields: /** @type {import("./schema.js").Field[]} */ ([
+      { key: "project", type: "entity", builtin: true, label: "project", required: false, filterable: true },
+      { key: "name", type: "text", label: "Name", required: false, filterable: true },
+      { key: "assignees", type: "multi_entity", label: "Assigned to", required: false, filterable: true },
+      { key: "status", type: "status", label: "Status", required: false, filterable: true },
+      { key: "notes", type: "longtext", label: "Notes", required: false, filterable: false },
+      { key: "off", type: "text", label: "Off", required: false, filterable: true, enabled: false },
+      { key: "due", type: "date", label: "Due", required: false, filterable: true },
+    ]),
+  };
+  const link = /** @type {import("./schema.js").Field} */ (task.fields[2]);
+  const keys = (/** @type {{ key: string }[]} */ list) => list.map((f) => f.key);
+  assert.deepEqual(keys(linkedColumns(/** @type {any} */ (task), link, { studioWide: true })), ["project", "status", "due"]);
+  assert.deepEqual(keys(linkedColumns(/** @type {any} */ (task), link, { studioWide: false })), ["status", "due"]);
+  // A studio-wide linking type has no project to show.
+  assert.deepEqual(keys(linkedColumns(/** @type {any} */ ({ ...task, projectScoped: false }), link, { studioWide: true })), ["status", "due"]);
 });

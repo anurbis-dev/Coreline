@@ -54,3 +54,20 @@ export function needsProjectSchema(schema, projectId) {
 export function linkFilter(field, ref) {
   return { field: field.key, op: field.type === "multi_entity" ? "contains" : "is", value: { type: ref.type, id: ref.id } };
 }
+
+const NOT_IN_LINKED = new Set(["longtext", "file", "image"]);
+
+/**
+ * The columns of a record page's tab of linking records: the type's first five fields besides its name and the link
+ * itself. On a studio-wide record (a person) the records of a project-scoped type come from every project, so the
+ * project comes first to tell them apart (ADR-0095).
+ * @param {EntityType} type the linking type
+ * @param {Field} link the field that links to the record
+ * @param {{ studioWide: boolean }} options `studioWide`: the record belongs to no project
+ * @returns {Field[]}
+ */
+export function linkedColumns(type, link, options) {
+  const shown = type.fields.filter((f) => f.enabled !== false && !f.builtin && f.key !== type.displayField && f.key !== link.key && !NOT_IN_LINKED.has(f.type)).slice(0, 5);
+  const project = options.studioWide && type.projectScoped ? type.fields.find((f) => f.builtin && f.key === "project") : undefined;
+  return project ? [project, ...shown] : shown;
+}
