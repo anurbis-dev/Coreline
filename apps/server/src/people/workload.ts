@@ -626,7 +626,7 @@ async function readNames(pool: pg.Pool, schema: LoadedSchema, access: Access, tm
   const { type, where, params } = prepare(schema, { type: tm.type, filter: { field: "id", op: "in", value: ids } }, access);
   const key = schema.types.get(tm.type)?.displayField ?? tm.name;
   const def = key && access.schema.types.get(tm.type)?.fields.has(key) ? schema.types.get(tm.type)?.fields.get(key)?.def : undefined;
-  const name = def && schema.storage.field(type.key, def).kind !== "query" ? `(${fieldValueExpr(schema.storage, "t", type.key, def).expr})::text` : "NULL::text";
+  const name = def && !def.computed ? `(${fieldValueExpr(schema.storage, "t", type.key, def).expr})::text` : "NULL::text";
   const res = await pool.query({ text: `SELECT t.id, t.project_id, ${name} FROM "${type.table}" t WHERE ${where.join(" AND ")}`, values: params, rowMode: "array" });
   for (const [id, project, n] of res.rows as Array<[string, string | null, string | null]>) out.set(Number(id), { name: n, projectId: project === null ? null : Number(project) });
   return out;

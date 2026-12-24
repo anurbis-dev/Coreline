@@ -3,6 +3,7 @@
 
 import { validateFilter, type FilterError } from "@coreline/shared";
 import type { Access } from "../auth/permissions.ts";
+import { formulaTriggerRefusal } from "../automation/rules.ts";
 
 export const HOOK_OPS = ["create", "update", "delete", "restore", "purge"] as const;
 export type HookOp = (typeof HOOK_OPS)[number];
@@ -78,6 +79,7 @@ export function checkDefinition(access: Access, raw: unknown): HookDefinition {
       fields = [];
       raw.fields.forEach((f, i) => {
         if (typeof f !== "string" || !types.some((t) => schema.types.get(t)!.fields.has(f))) fail(`/fields/${i}`, `"${String(f)}" is not a field of the listed types that the service user may see`);
+        else if (types.some((t) => schema.types.get(t)!.fields.get(f)?.def.formula)) fail(`/fields/${i}`, formulaTriggerRefusal(schema, types.find((t) => schema.types.get(t)!.fields.get(f)?.def.formula)!, f));
         else if (fields!.includes(f)) fail(`/fields/${i}`, `"${f}" is listed twice`);
         else fields!.push(f);
       });

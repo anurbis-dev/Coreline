@@ -8,7 +8,7 @@ import { lockMirroredReviews, noteWriteHook } from "../review/mirror.ts";
 import { dependencyCycle, pruneLinkTerms } from "../tasks/dependencies.ts";
 import { alignMilestones, readTasksModel } from "../tasks/milestones.ts";
 import { cascadeTrash, cascadeVia } from "./trash-cascade.ts";
-import { PROJECT_TYPE, type EntityTypeMeta, type LoadedSchema } from "../meta/meta.ts";
+import { PROJECT_TYPE, type EntityTypeMeta, type FieldMeta, type LoadedSchema } from "../meta/meta.ts";
 import { canonical, rowToRecord, selectColumns, type StoredRecord } from "./records.ts";
 import { PermissionError, type Access, type Op } from "../auth/permissions.ts";
 import { compileFilter, fieldValueExpr } from "../filter/compile.ts";
@@ -565,7 +565,12 @@ function readsOnlyItself(schema: LoadedSchema, typeKey: string, f: ResolvedFilte
   if (f.kind === "and" || f.kind === "or") return f.children.every((c) => readsOnlyItself(schema, typeKey, c));
   if (f.kind === "not") return readsOnlyItself(schema, typeKey, f.child);
   if (f.kind === "related") return false;
-  return f.steps.length === 0 && schema.types.get(typeKey)?.fields.get(f.field.key)?.storage.kind !== "query";
+  return f.steps.length === 0 && schema.types.get(typeKey)?.fields.get(f.field.key)?.def.computed !== true;
+}
+
+/** Why a computed field cannot be written (ADR-0070, ADR-0093). */
+function computedRefusal(f: FieldMeta): string {
+  return f.storage.kind === "formula" ? "a formula field is computed from its formula and cannot be written" : "a query field is computed from linked records and cannot be written";
 }
 
 /** A run of updates found by updateRun, applied with one locking read, one write and one check after. */
@@ -841,7 +846,7 @@ function computeFields(type: EntityTypeMeta, current: Record<string, unknown>, f
   for (const [key, change] of Object.entries(compute)) {
     const f = type.fields.get(key);
     if (!f) throw new WriteError(index, `unknown field on "${type.key}"`, key);
-    if (f.storage.kind === "query") throw new WriteError(index, "a query field is computed from linked records and cannot be written", key);
+    if (f.def.computed) throw new WriteError(index, computedRefusal(f), key);
     if (key in fields) throw new WriteError(index, "a field is either set or computed, not both", key);
     const value = current[key] ?? null;
     if ("add" in change) {
@@ -944,7 +949,7 @@ async function prepareFields(
     const f = type.fields.get(key);
     if (!f) throw new WriteError(index, `unknown field on "${type.key}"`, key);
     if (f.builtin) throw new WriteError(index, "built-in fields cannot be written", key);
-    if (f.storage.kind === "query") throw new WriteError(index, "a query field is computed from linked records and cannot be written", key);
+    if (f.def.computed) throw new WriteError(index, computedRefusal(f), key);
     if (!used(key)) throw new WriteError(index, `not used in project ${projectId}`, key, "not_in_project");
     const resolved = resolveRefs(raw, refs, index, key, f.def.type === "link_terms");
     const r = normalizeFieldValue(f.def, resolved);
@@ -957,7 +962,7 @@ async function prepareFields(
   if (mode === "create") {
     // Fields the operation does not name get their default (ADR-0030); an explicit null was kept above.
     for (const f of type.fields.values()) {
-      if (f.builtin || f.storage.kind === "query" || f.def.key in out || !used(f.def.key)) continue;
+      if (f.builtin || f.def.computed || f.def.key in out || !used(f.def.key)) continue;
       const stored = f.settings.default;
       if (stored !== undefined && batch) {
         const context = { now: batch.now, timeZone: batch.timeZone, me: dynamicDefault(stored) === "me" ? await batch.me() : null };

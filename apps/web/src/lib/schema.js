@@ -11,7 +11,7 @@ import { onSessionChange } from "./session.js";
  *   builtin: boolean, description: string, targets?: string[], values?: string[],
  *   projectDefault?: boolean, alwaysOn?: string | null, enabled?: boolean, enabledOverride?: boolean | null, editable?: boolean, settable?: boolean,
  *   computed?: boolean,
- *   settings?: { values?: Choice[], statusList?: string, decimals?: number, currency?: string, fps?: number, targets?: string[], default?: unknown,
+ *   settings?: { values?: Choice[], statusList?: string, decimals?: number, currency?: string, fps?: number, targets?: string[], default?: unknown, formula?: string,
  *     finance?: boolean, readOnly?: boolean,
  *     query?: import("./query-fields.js").QuerySpec } }} Field
  *   `computed`: a query field (ADR-0070), worked out from linked records, never edited

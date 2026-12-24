@@ -54,6 +54,7 @@ export class FieldJobs {
       const row = f.rows[0];
       if (!row) throw new MetaError(`unknown field "${fieldKey}" on "${entityType}"`);
       if (row.storage === "query") throw new MetaError(`field "${fieldKey}" is a query field: it is computed, not stored (ADR-0070)`);
+      if (row.storage === "formula") throw new MetaError(`field "${fieldKey}" is a formula field: it is computed, not stored (ADR-0093)`);
       if (row.filterable === filterable) throw new MetaError(`field "${fieldKey}" is already ${filterable ? "" : "not "}filterable`);
       if (!filterable) {
         // A query field reads the records linking through this field by its index (ADR-0070).

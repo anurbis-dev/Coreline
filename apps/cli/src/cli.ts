@@ -49,15 +49,18 @@ Schema       schema show | schema export [--out FILE] | schema import FILE [--dr
              schema add-type KEY --label L [--plural P] [--global] [--no-thumbnail]
              schema add-field TYPE KEY --label L --type T [--required] [--filterable] [--settings JSON] [--default VALUE] [--project-default true|false]
              schema add-field TYPE KEY --label L --query '{"type":"task","via":"entity","op":"count"}'   (query field, ADR-0070: computed, type derived)
+             schema add-field TYPE KEY --label L --formula 'bid - logged' [--type T] [--decimals N]   (formula field, ADR-0093; type: the first its result allows)
              schema filterable TYPE FIELD on|off [--wait] | schema jobs TYPE   (newest storage move job per field)
              schema update-type TYPE [--label L] [--plural P] [--description D] [--core|--project-default|--searchable true|false] [--display FIELD|none] [--thumbnail JSON|@file|default]
              schema update-field TYPE FIELD [--label L] [--description D] [--required|--unique|--project-default true|false] [--settings JSON] [--query JSON]
+                  [--formula EXPR] [--type T] [--decimals N|null]   (formula fields, ADR-0093)
                   [--default VALUE|null]   (ADR-0030: wtg, 0, true, {"today":true}, {"now":true}, {"me":true}; null removes it)
              schema retire-type|restore-type TYPE | retire-field|restore-field TYPE FIELD | retired
              schema order-fields TYPE f1,f2,... | update-status-list KEY [--label L] [--statuses JSON]
              schema project-types PROJECT_ID [--set type=true|false|default...] | schema show [--project ID]
              schema project-fields PROJECT_ID [--set type.field=on|off|default...]   (ADR-0031; without --set: the project's fields)
              schema versions   (ADR-0060: the metadata version and each type's schema version; clients drop what moved)
+Formulas     formula check TYPE 'EXPR' [--field KEY] [--id ID...] [--tz ZONE]   (ADR-0093: result type, errors with a pointer, values for up to 5 records)
 Records      query TYPE [--filter JSON] [--sort f,-g] [--limit N] [--all] [--deleted] [--columns JSON] [--tz ZONE]
              get TYPE ID | history TYPE ID [--limit N] | count TYPE [--filter JSON] [--tz ZONE] | group TYPE FIELD [--bucket B] [--filter JSON] [--tz ZONE]
              group TYPE --section JSON... [--filter JSON] [--tz ZONE]
@@ -255,6 +258,8 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
       return keys(rest, io);
     case "schema":
       return schema(rest, io);
+    case "formula":
+      return formula(rest, io);
     case "query":
       return query(rest, io);
     case "get": {
@@ -716,8 +721,11 @@ async function schema(rest: string[], io: Io): Promise<unknown> {
         settings: { type: "string" },
         default: { type: "string" },
         query: { type: "string" },
+        formula: { type: "string" },
+        type: { type: "string" },
+        decimals: { type: "string" },
       });
-      const [type, field] = need(positionals, 2, "schema update-field TYPE FIELD [--label L] [--description D] [--required|--unique|--project-default true|false] [--settings JSON] [--default VALUE|null] [--query JSON]");
+      const [type, field] = need(positionals, 2, "schema update-field TYPE FIELD [--label L] [--description D] [--required|--unique|--project-default true|false] [--settings JSON] [--default VALUE|null] [--query JSON] [--formula EXPR] [--type T] [--decimals N|null]");
       const body: Record<string, unknown> = {};
       if (values.label !== undefined) body.label = values.label;
       if (values.description !== undefined) body.description = values.description;
@@ -730,6 +738,10 @@ async function schema(rest: string[], io: Io): Promise<unknown> {
       if (values.default !== undefined) body.settings = { ...(body.settings as object | undefined), default: jsonOrText(values.default) };
       // A query field's new definition (ADR-0070).
       if (values.query !== undefined) body.settings = { ...(body.settings as object | undefined), query: await json(values.query, io) };
+      // A formula field's new source, type and decimals (ADR-0093).
+      if (values.formula !== undefined) body.settings = { ...(body.settings as object | undefined), formula: values.formula };
+      if (values.decimals !== undefined) body.settings = { ...(body.settings as object | undefined), decimals: values.decimals === "null" ? null : int(values.decimals, "--decimals") };
+      if (values.type !== undefined) body.type = values.type;
       return api.call("PATCH", `/api/schema/entity-types/${type}/fields/${field}`, body);
     }
     case "retire-field":
@@ -840,14 +852,18 @@ async function schema(rest: string[], io: Io): Promise<unknown> {
         default: { type: "string" },
         "project-default": { type: "string" },
         query: { type: "string" },
+        formula: { type: "string" },
+        decimals: { type: "string" },
       });
-      const [type, key] = need(positionals, 2, "schema add-field TYPE KEY --label L --type T | --query JSON");
-      // A query field (ADR-0070) derives its type from its definition.
-      if (!values.label || (!values.type && values.query === undefined)) throw new CliError(EXIT.usage, "--label and --type (or --query) are required");
+      const [type, key] = need(positionals, 2, "schema add-field TYPE KEY --label L --type T | --query JSON | --formula EXPR");
+      // A query field (ADR-0070) derives its type from its definition; a formula field (ADR-0093) from its result.
+      if (!values.label || (!values.type && values.query === undefined && values.formula === undefined)) throw new CliError(EXIT.usage, "--label and --type (or --query, or --formula) are required");
       const settings = {
         ...(values.settings ? ((await json(values.settings, io)) as object) : {}),
         ...(values.default !== undefined ? { default: jsonOrText(values.default) } : {}),
         ...(values.query !== undefined ? { query: await json(values.query, io) } : {}),
+        ...(values.formula !== undefined ? { formula: values.formula } : {}),
+        ...(values.decimals !== undefined ? { decimals: int(values.decimals, "--decimals") } : {}),
       };
       return api.call("POST", `/api/schema/entity-types/${enc(type)}/fields`, {
         key,
@@ -3357,4 +3373,22 @@ function isoTime(text: string, flag: string): string {
   const t = /^\d{4}-\d{2}-\d{2}$/.test(text) ? `${text}T00:00:00Z` : text;
   if (Number.isNaN(Date.parse(t)) || !/(Z|[+-]\d{2}:?\d{2})$/.test(t)) throw new CliError(EXIT.usage, `${flag}: give a date (2026-12-15) or a date-time with an offset (2026-12-15T09:00:00+01:00)`);
   return new Date(t).toISOString();
+}
+
+/** `formula check` (ADR-0093): the server's check of a formula, with a pointer under each error's place. */
+async function formula(args: string[], io: Io): Promise<unknown> {
+  const [sub, ...more] = args;
+  if (sub !== "check") throw new CliError(EXIT.usage, "formula check TYPE 'EXPR' [--field KEY] [--id ID...] [--tz ZONE]");
+  const { values, positionals } = parse(more, { field: { type: "string" }, id: { type: "string", multiple: true }, tz: { type: "string" } });
+  const [type, source] = need(positionals, 2, "formula check TYPE 'EXPR' [--field KEY] [--id ID...] [--tz ZONE]");
+  const r = (await (await client(io)).call("POST", "/api/schema/formula/check", {
+    type,
+    formula: source,
+    ...(values.field ? { field: values.field } : {}),
+    ...(values.id?.length ? { sample: values.id.map((x) => int(x, "--id")) } : {}),
+    ...(values.tz ? { timeZone: values.tz } : {}),
+  })) as { errors?: Array<{ at: number; length: number }> };
+  // The formula's line, then a caret under the error's place (a zero length points at one character).
+  const pointer = (e: { at: number; length: number }) => `${source}\n${" ".repeat(e.at)}${"^".repeat(Math.max(e.length, 1))}`;
+  return { ...r, errors: (r.errors ?? []).map((e) => ({ ...e, pointer: pointer(e) })) };
 }

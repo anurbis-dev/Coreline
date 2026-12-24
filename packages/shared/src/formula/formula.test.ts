@@ -218,3 +218,80 @@ test("the web client's English locale has every formula message", () => {
   const en = JSON.parse(readFileSync(new URL("../../../../apps/web/src/locales/en.json", import.meta.url), "utf8")) as Record<string, unknown>;
   for (const [key, text] of Object.entries(FORMULA_MESSAGES)) assert.equal(en[key], text, key);
 });
+
+test("formulas reading formulas: classification, cycles, depth and size (ADR-0093)", async () => {
+  const { analyzeFormula, FORMULA_EXPANDED_NODES } = await import("./index.ts");
+  // A small schema of its own: shot frames from cut_in and cut_out, task formulas over it.
+  const schema: Schema = {
+    shot: { key: "shot", fields: [{ key: "cut_in", type: "number" }, { key: "cut_out", type: "number" }, { key: "f0", type: "number", computed: true }, { key: "n", type: "number", computed: true }] },
+    task: { key: "task", fields: [{ key: "bid", type: "number" }, { key: "due", type: "date" }, { key: "shot", type: "entity", targets: ["shot"] }, ...Array.from({ length: 8 }, (_, i) => ({ key: `f${i + 1}`, type: "number" as const, computed: true }))] },
+  };
+  const sources = new Map<string, string>([
+    ["shot.f0", "cut_out - cut_in"],
+    ["task.f1", "bid * 2"],
+    ["task.f2", "f1 + 1"],
+    ["task.f3", "shot.f0"],
+    ["task.f4", "days_between(today(), due)"],
+  ]);
+  const check = (id: string) => {
+    const [type, key] = id.split(".") as [string, string];
+    const r = checkFormula(sources.get(id)!, schema, type);
+    assert.ok(r.ok, id);
+    return { type, key, formula: r.formula };
+  };
+  const lookup = (owner: string, key: string) => (sources.has(`${owner}.${key}`) ? check(`${owner}.${key}`).formula : undefined);
+  const info = (id: string) => {
+    const c = check(id);
+    const a = analyzeFormula(c.formula, c.type, { type: c.type, key: c.key }, lookup);
+    assert.ok(a.ok, id);
+    return a.info;
+  };
+  assert.deepEqual([info("task.f1").local, info("task.f2").local, info("task.f3").local, info("task.f4").local], [true, true, false, false]);
+  assert.deepEqual(info("task.f2").reads, [{ type: "task", field: "f1" }, { type: "task", field: "bid" }]);
+  assert.deepEqual(info("task.f3").hops, ["shot"]);
+  assert.ok(info("task.f3").reads.some((r) => r.type === "shot" && r.field === "cut_in"));
+  assert.equal(info("task.f4").volatile, true);
+  // A query field read makes a formula non-local.
+  const q = checkFormula("n + 1", schema, "shot");
+  assert.ok(q.ok);
+  assert.equal((analyzeFormula(q.formula, "shot", null, () => undefined) as { ok: true; info: { local: boolean } }).info.local, false);
+  // A cycle through f2 back to f1, reported on the reference and with the chain.
+  const cyc = checkFormula("f2 * 2", schema, "task");
+  assert.ok(cyc.ok);
+  const a = analyzeFormula(cyc.formula, "task", { type: "task", key: "f1" }, lookup);
+  assert.ok(!a.ok);
+  assert.equal(a.errors[0]!.code, "formula.error.cycle");
+  assert.deepEqual([a.errors[0]!.at, a.errors[0]!.length, a.errors[0]!.params.chain], [0, 2, "f1 → f2 → f1"]);
+  // A nested formula that no longer checks.
+  const broken = analyzeFormula(cyc.formula, "task", null, (o, k) => (k === "f2" ? null : undefined));
+  assert.ok(!broken.ok && broken.errors[0]!.code === "formula.error.brokenFormula");
+  // Depth: a chain of five nested formulas is allowed, a sixth is not.
+  const chain = new Map<string, string>([["f1", "bid"], ["f2", "f1"], ["f3", "f2"], ["f4", "f3"], ["f5", "f4"], ["f6", "f5"]]);
+  const chainLookup = (_o: string, k: string) => {
+    const s = chain.get(k);
+    if (s === undefined) return undefined;
+    const r = checkFormula(s, schema, "task");
+    return r.ok ? r.formula : null;
+  };
+  const top = (src: string) => {
+    const r = checkFormula(src, schema, "task");
+    assert.ok(r.ok);
+    return analyzeFormula(r.formula, "task", { type: "task", key: "f7" }, chainLookup);
+  };
+  assert.equal(top("f5").ok, true);
+  const deep = top("f6");
+  assert.ok(!deep.ok && deep.errors[0]!.code === "formula.error.nestedTooDeep");
+  // Size: nested parts count where they are read.
+  const big = Array.from({ length: 120 }, () => "bid").join(" + ");
+  const wide = new Map<string, string>([["f1", big], ["f2", Array.from({ length: 20 }, () => "f1").join(" + ")]]);
+  const wideLookup = (_o: string, k: string) => {
+    const s = wide.get(k);
+    if (s === undefined) return undefined;
+    const r = checkFormula(s, schema, "task");
+    return r.ok ? r.formula : null;
+  };
+  const r = checkFormula("f2", schema, "task");
+  assert.ok(r.ok);
+  const sized = analyzeFormula(r.formula, "task", null, wideLookup);
+  assert.ok(!sized.ok && sized.errors[0]!.code === "formula.error.expandedTooLarge" && sized.errors[0]!.params.max === FORMULA_EXPANDED_NODES);
+});

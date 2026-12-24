@@ -12,7 +12,7 @@ import type { SchemaCache } from "../api/schema-cache.ts";
 import { sessionCookie } from "../api/auth-routes.ts";
 import { columnDependencies, type ColumnSpec } from "../data/columns.ts";
 import { queryIds, QueryError, type SortKey } from "../data/query.ts";
-import { filterQueryTypes, queryFieldTypes } from "../data/query-fields.ts";
+import { computedFieldTypes, filterComputedTypes } from "../data/computed.ts";
 import { rowToRecord, selectColumns, type StoredRecord } from "../data/records.ts";
 import { PROJECT_TYPE, schemaTypeVersions, type EntityTypeMeta, type LoadedSchema } from "../meta/meta.ts";
 import { unreadCount } from "../notifications/notifications.ts";
@@ -53,6 +53,11 @@ interface Subscription {
   sortTypes: Set<string>;
   /** Types behind the type's query fields the reader may see (ADR-0070): their changes send `columns_stale`. */
   queryTypes: Set<string>;
+  /**
+   * The type has formula fields the reader may see (ADR-0093): an edit of a row in view names it in `columns_stale`,
+   * as its delta carries no formula values.
+   */
+  formulaOwn: boolean;
   /**
    * Types behind the query fields the view filters or sorts by (ADR-0070): their visible changes send the view again,
    * at most once per interval, since membership and order may have moved.
@@ -349,7 +354,7 @@ export class RealtimeHub {
     const dependsOn = new Set<string>();
     for (const f of [filter, rows === "deny" ? null : rows]) if (f) collectPathTypes(f, dependsOn);
     // A filter or sort on a query field (ADR-0070) depends on the records it counts: the view is sent again, throttled.
-    const queryViewTypes = new Set<string>(filter ? filterQueryTypes(schema, conn.access, filter) : []);
+    const queryViewTypes = new Set<string>(filter ? filterComputedTypes(schema, conn.access, filter) : []);
     // Linked columns are not sent over the socket: the client reads them with /api/columns and gets a
     // "columns_stale" notice when records they depend on change.
     const columnTypes = columns === undefined ? new Set<string>() : columnDependencies(this.deps.pool, schema, conn.access, type, columns as ColumnSpec[]);
@@ -367,10 +372,11 @@ export class RealtimeHub {
         if (k.field.includes(".")) for (const t of hopTypes(k.field, `sort "${k.field}"`)) sortTypes.add(t);
         // A sort by a query field (ADR-0070), on the record or at the end of a path, reorders when its records change.
         const v = validateFilter({ field: k.field, op: "is_null" }, conn.access.schema.schema, type);
-        if (v.ok && (v.filter as ResolvedCondition).field.computed) for (const t of filterQueryTypes(schema, conn.access, v.filter)) queryViewTypes.add(t);
+        if (v.ok && (v.filter as ResolvedCondition).field.computed) for (const t of filterComputedTypes(schema, conn.access, v.filter)) queryViewTypes.add(t);
       }
     const queryTypes = new Set<string>();
-    for (const f of view.fields.values()) if (f.storage.kind === "query") for (const t of queryFieldTypes(schema, conn.access, type, f.def.key)) queryTypes.add(t);
+    for (const f of view.fields.values()) if (f.def.computed) for (const t of computedFieldTypes(schema, conn.access, type, f.def.key)) queryTypes.add(t);
+    const formulaOwn = [...view.fields.values()].some((f) => f.def.formula !== undefined);
     // Counts and summaries over the type (filter panel, summary row) go stale when any record of the type changes, in the
     // view or not, or a record they reach through the filter or the given paths.
     let aggregateTypes: Set<string> | null = null;
@@ -393,17 +399,17 @@ export class RealtimeHub {
         for (const t of hopTypes(p, `aggregates path "${String(p)}"`)) aggregateTypes.add(t);
         // Counts by a query field (ADR-0070) change with the records it counts.
         const v = validateFilter({ field: p, op: "is_null" }, conn.access.schema.schema, type);
-        if (v.ok) for (const t of filterQueryTypes(schema, conn.access, v.filter)) aggregateTypes.add(t);
+        if (v.ok) for (const t of filterComputedTypes(schema, conn.access, v.filter)) aggregateTypes.add(t);
       }
       // So do counts under a filter on one, and counts over the type's own query fields, which clients name without a
       // path (a section, a summary, a group level or an overview chart over `n_tasks`).
-      if (filter) for (const t of filterQueryTypes(schema, conn.access, filter)) aggregateTypes.add(t);
-      for (const f of view.fields.values()) if (f.storage.kind === "query") for (const t of queryFieldTypes(schema, conn.access, type, f.def.key)) aggregateTypes.add(t);
+      if (filter) for (const t of filterComputedTypes(schema, conn.access, filter)) aggregateTypes.add(t);
+      for (const f of view.fields.values()) if (f.def.computed) for (const t of computedFieldTypes(schema, conn.access, type, f.def.key)) aggregateTypes.add(t);
     }
     const types = new Set([type, ...dependsOn, ...columnTypes, ...sortTypes, ...queryTypes, ...queryViewTypes, ...(aggregateTypes ?? [])]);
-    // A record's query field values are not in it, so a filter naming one is judged in SQL, never in memory.
-    const usesQuery = filter !== null && filterQueryTypes(schema, conn.access, filter).size > 0;
-    const sub: Subscription = { sub: subId, type, filterInput, sort, filter, viaSql: dependsOn.size > 0 || usesQuery, dependsOn, columns: columns !== undefined, columnTypes, types, sortTypes, queryTypes, queryViewTypes, requery: { last: 0, timer: null }, timeZone, aggregateTypes, aggregateProject, throttle: new Map(), ids: new Set(), fromSeq: 0 };
+    // A record's computed field values are not in it, so a filter naming one is judged in SQL, never in memory.
+    const usesQuery = filter !== null && filterComputedTypes(schema, conn.access, filter).size > 0;
+    const sub: Subscription = { sub: subId, type, filterInput, sort, filter, viaSql: dependsOn.size > 0 || usesQuery, dependsOn, columns: columns !== undefined, columnTypes, types, sortTypes, queryTypes, formulaOwn, queryViewTypes, requery: { last: 0, timer: null }, timeZone, aggregateTypes, aggregateProject, throttle: new Map(), ids: new Set(), fromSeq: 0 };
 
     // The id list and the journal position come from one snapshot, so they agree exactly (ADR-0010).
     const client = await this.deps.pool.connect();
@@ -674,12 +680,12 @@ export class RealtimeHub {
           const v = await visibleOf(t);
           return changed.some((id) => v.has(id));
         };
-        if (sub.columns || sub.queryTypes.size) {
+        if (sub.columns || sub.queryTypes.size || sub.formulaOwn) {
           const types = [...(sub.columns ? sub.columnTypes : [])].filter((t) => (byType.get(t) ?? []).some((x) => x.seq > sub.fromSeq));
           // Query field values (ADR-0070) are not in deltas: the client re-reads them for its visible rows, after a
           // visible change of what they count, or after an edit of the row itself (its delta carries none).
           for (const t of sub.queryTypes) if (!types.includes(t) && (await seenChange(t))) types.push(t);
-          const ownIds = sub.columns || sub.queryTypes.size ? [...new Set(own)].filter((id) => sub.ids.has(id)) : [];
+          const ownIds = sub.columns || sub.queryTypes.size || sub.formulaOwn ? [...new Set(own)].filter((id) => sub.ids.has(id)) : [];
           if (types.length || ownIds.length) stale.push({ sub, kind: "columns_stale", types, ids: ownIds });
         }
         if (sub.queryViewTypes.size) for (const t of sub.queryViewTypes) if (await seenChange(t)) {

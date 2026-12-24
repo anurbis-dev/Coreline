@@ -24,7 +24,7 @@ import {
   type ResolvedFilter,
   type ResultType,
 } from "@coreline/shared";
-import { compileFilter, fieldValueExpr, linkExpressions, type CompileOptions, type StorageResolver } from "./compile.ts";
+import { compileFilter, fieldValueExpr, isComputedStorage, linkExpressions, type CompileOptions, type StorageResolver } from "./compile.ts";
 
 export interface FormulaCompileOptions {
   /** Alias of the row's table in the surrounding query. */
@@ -263,8 +263,8 @@ export function compileFormula(formula: CheckedFormula, storage: StorageResolver
   }
 
   function valueExpr(alias: string, owner: string, def: FieldDef): string {
-    if (storage.field(owner, def).kind === "query") {
-      if (!options.computed) throw new Error(`query field "${def.key}" needs the reader to be compiled`);
+    if (isComputedStorage(storage.field(owner, def))) {
+      if (!options.computed) throw new Error(`computed field "${def.key}" needs the reader to be compiled`);
       return options.computed(alias, owner, def, params, offset);
     }
     return fieldValueExpr(storage, alias, owner, def).expr;
