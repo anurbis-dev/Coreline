@@ -1,0 +1,215 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import type { EntityRecord, Schema } from "../schema.ts";
+import {
+  FIELD_TYPES_FOR_RESULT,
+  FORMULA_CASES,
+  FORMULA_ERROR_CASES,
+  FORMULA_MESSAGES,
+  FORMULA_RECORDS,
+  FORMULA_SCHEMA,
+  FORMULA_TODAY,
+  canonicalDatetime,
+  checkFormula,
+  evaluateFormula,
+  formulaValue,
+  normalizeNumber,
+  numberText,
+  parseFormula,
+  printFormula,
+  roundHalfAway,
+  type FormulaNode,
+} from "./index.ts";
+import { addDays, dateOfDay, dayNumber, LAST_DAY } from "./runtime.ts";
+
+const byKey = new Map(FORMULA_RECORDS.map((r) => [`${r.type}:${r.id}`, r]));
+const lookup = (type: string, id: number): EntityRecord | undefined => byKey.get(`${type}:${id}`);
+const tasks = FORMULA_RECORDS.filter((r) => r.type === "task");
+
+for (const c of FORMULA_CASES) {
+  test(`shared formula case: ${c.name}`, () => {
+    const checked = checkFormula(c.formula, FORMULA_SCHEMA, "task");
+    assert.ok(checked.ok, JSON.stringify(!checked.ok && checked.errors));
+    const field = c.field ?? { type: FIELD_TYPES_FOR_RESULT[checked.formula.type][0]! };
+    const got = tasks.map((t) => formulaValue(field, evaluateFormula(checked.formula.expr, t, lookup, { today: FORMULA_TODAY })));
+    assert.deepEqual(got, c.expect);
+  });
+}
+
+test("formula case names are unique", () => {
+  assert.equal(new Set(FORMULA_CASES.map((c) => c.name)).size, FORMULA_CASES.length);
+});
+
+for (const c of FORMULA_ERROR_CASES) {
+  test(`formula error: ${c.formula}`, () => {
+    const checked = checkFormula(c.formula, FORMULA_SCHEMA, "task");
+    assert.equal(checked.ok, false);
+    if (checked.ok) return;
+    const e = checked.errors[0]!;
+    assert.deepEqual({ code: e.code, at: e.at, length: e.length }, { code: c.code, at: c.at, length: c.length }, e.message);
+    assert.ok(!e.message.includes("{"), e.message);
+  });
+}
+
+test("one mistake gives one message, independent mistakes give one each", () => {
+  const one = checkFormula('len(1) + "a"', FORMULA_SCHEMA, "task");
+  assert.ok(!one.ok && one.errors.length === 1);
+  const two = checkFormula('nope + "a" * 2', FORMULA_SCHEMA, "task");
+  assert.ok(!two.ok);
+  if (!two.ok) assert.deepEqual(two.errors.map((e) => e.code), ["formula.error.unknownField", "formula.error.operand"]);
+});
+
+test("limits: length, parts, nesting and hops", () => {
+  const long = checkFormula(`1${" + 1".repeat(500)}`, FORMULA_SCHEMA, "task");
+  assert.ok(!long.ok && long.errors[0]!.code === "formula.error.tooLong");
+  const nodes = checkFormula(`1${"+1".repeat(300)}`, FORMULA_SCHEMA, "task");
+  assert.ok(!nodes.ok && nodes.errors[0]!.code === "formula.error.tooManyNodes");
+  const deep = checkFormula(`${"(".repeat(33)}1${")".repeat(33)}`, FORMULA_SCHEMA, "task");
+  assert.ok(!deep.ok && deep.errors[0]!.code === "formula.error.tooDeep");
+  assert.ok(checkFormula(`${"(".repeat(31)}1${")".repeat(31)}`, FORMULA_SCHEMA, "task").ok);
+  const chain: Schema = { node: { key: "node", fields: [{ key: "up", type: "entity", targets: ["node"] }, { key: "n", type: "number" }] } };
+  assert.ok(checkFormula("up.up.up.n", chain, "node").ok);
+  const hops = checkFormula("up.up.up.up.n", chain, "node");
+  assert.ok(!hops.ok);
+  if (!hops.ok) assert.deepEqual([hops.errors[0]!.code, hops.errors[0]!.at], ["formula.error.tooManyHops", 9]);
+});
+
+test("the checked formula lists its references, choice literals and volatility", () => {
+  const c = checkFormula('if(status = "ip" and entity:shot.cut_in > 0, days_between(today(), due), 0)', FORMULA_SCHEMA, "task");
+  assert.ok(c.ok);
+  if (!c.ok) return;
+  assert.equal(c.formula.type, "number");
+  assert.equal(c.formula.volatile, true);
+  assert.deepEqual(c.formula.refs.map((r) => [r.steps.map((s) => `${s.field.key}:${s.to}`).join("."), r.owner, r.field.key]), [
+    ["", "task", "status"],
+    ["entity:shot", "shot", "cut_in"],
+    ["", "task", "due"],
+  ]);
+  assert.deepEqual(c.formula.choices.map((x) => [x.field.key, x.value]), [["status", "ip"]]);
+  const plain = checkFormula("bid + 1", FORMULA_SCHEMA, "task");
+  assert.ok(plain.ok && !plain.formula.volatile);
+});
+
+test("field types allowed for each result type", () => {
+  for (const [source, type] of [["bid", "number"], ["name", "text"], ["approved", "boolean"], ["due", "date"], ["started_at", "datetime"]] as const) {
+    const c = checkFormula(source, FORMULA_SCHEMA, "task");
+    assert.ok(c.ok && c.formula.type === type);
+  }
+  assert.deepEqual(FIELD_TYPES_FOR_RESULT.number, ["number", "percent", "currency", "duration", "timecode"]);
+});
+
+/** A tree without positions, to compare parses of differently spaced source. */
+function shape(node: FormulaNode): unknown {
+  const { at: _at, length: _length, ...rest } = node as FormulaNode & Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(rest)) {
+    if (k === "braced") continue;
+    if (k === "path") out[k] = (v as { key: string; hint?: string }[]).map((s) => [s.key, s.hint]);
+    else if (Array.isArray(v)) out[k] = v.map((x) => shape(x as FormulaNode));
+    else if (typeof v === "object" && v !== null) out[k] = shape(v as FormulaNode);
+    else out[k] = v;
+  }
+  return out;
+}
+
+const PRINT_SOURCES = [
+  ...FORMULA_CASES.map((c) => c.formula),
+  "(1 - 2) - 3",
+  "1 - (2 - 3)",
+  "(a & b) & c",
+  "a & (b & c)",
+  "not (a and b)",
+  "(not a) and b",
+  "-(1 + 2)",
+  "-(-1)",
+  "(1 = 2) = true",
+  "{not} + {and.x}",
+  '"a \\" b \\\\ c"',
+  "0.000001 * 123.5",
+  "(a or b) and c",
+];
+
+test("printing a parsed formula gives the same tree, and printing is stable", () => {
+  for (const source of PRINT_SOURCES) {
+    const p = parseFormula(source);
+    assert.ok(p.ok, source);
+    if (!p.ok) continue;
+    const printed = printFormula(p.node);
+    const again = parseFormula(printed);
+    assert.ok(again.ok, `${source} -> ${printed}`);
+    if (!again.ok) continue;
+    assert.deepEqual(shape(again.node), shape(p.node), `${source} -> ${printed}`);
+    assert.equal(printFormula(again.node), printed);
+  }
+  const p = parseFormula("( bid+1 )*2 >= {entity:shot.cut_in}");
+  assert.ok(p.ok && printFormula(p.node) === "(bid + 1) * 2 >= entity:shot.cut_in");
+});
+
+test("positions of nodes cover their source", () => {
+  const p = parseFormula("round( bid / 3 , 2 ) + x.y:z.w");
+  assert.ok(p.ok);
+  if (!p.ok || p.node.kind !== "binary") return;
+  assert.deepEqual([p.node.at, p.node.length], [0, 30]);
+  assert.deepEqual([p.node.left.at, p.node.left.length], [0, 20]);
+  assert.deepEqual([p.node.right.at, p.node.right.length], [23, 7]);
+});
+
+test("the number domain", () => {
+  assert.equal(normalizeNumber(1e15), null);
+  assert.equal(normalizeNumber(-1e15), null);
+  assert.equal(normalizeNumber(999999999999999.9), 999999999999999.9);
+  assert.equal(normalizeNumber(Number.NaN), null);
+  assert.equal(normalizeNumber(Number.POSITIVE_INFINITY), null);
+  assert.ok(Object.is(normalizeNumber(-0), 0));
+  assert.equal(normalizeNumber(1e-151), 0);
+  assert.equal(normalizeNumber(1e-130), 1e-130);
+  assert.equal(normalizeNumber("1"), null);
+  for (const x of [0.1, 0.30000000000000004, 1234567.891, 2.675, 1 / 3, 1e14 + 0.5]) assert.equal(normalizeNumber(x), x);
+  assert.equal(roundHalfAway(-2.5, 0), -3);
+  assert.equal(roundHalfAway(2.5, 0), 3);
+  assert.equal(roundHalfAway(1.23456, 99), 1.23456);
+  assert.equal(numberText(-0.004, 2), "0.00");
+  assert.equal(numberText(12.345, 1), "12.3");
+  assert.equal(numberText(5, -3), "5");
+});
+
+test("dates count days from 0001-01-01 without the Date object", () => {
+  assert.equal(dayNumber("0001-01-01"), 0);
+  assert.equal(dayNumber("9999-12-31"), LAST_DAY);
+  assert.equal(dayNumber("0099-03-01"), dayNumber("0099-02-28")! + 1);
+  assert.equal(dayNumber("2024-02-29"), dayNumber("2024-02-28")! + 1);
+  assert.equal(dayNumber("2023-02-29"), null);
+  assert.equal(dayNumber("0000-01-01"), null);
+  assert.equal(dayNumber("2026-13-01"), null);
+  assert.equal(dateOfDay(dayNumber("1970-01-01")!), "1970-01-01");
+  for (let n = 0; n <= LAST_DAY; n += 997) assert.equal(dayNumber(dateOfDay(n)), n);
+  // Against the Date object where it is right (years 100 and later).
+  for (const d of ["0100-03-01", "1900-02-28", "2000-02-29", "2026-12-24"]) assert.equal(dayNumber(d)! - dayNumber("1970-01-01")!, Date.parse(d) / 86400000);
+  assert.equal(addDays(0, -1), null);
+  assert.equal(addDays(LAST_DAY, 1), null);
+  assert.equal(addDays(0, 1e14), null);
+});
+
+test("date-times are canonical and compared to the microsecond", () => {
+  assert.equal(canonicalDatetime("2026-10-20T09:00Z"), "2026-10-20T09:00:00Z");
+  assert.equal(canonicalDatetime("2026-10-20T09:00:00.120000Z"), "2026-10-20T09:00:00.12Z");
+  assert.equal(canonicalDatetime("2026-10-20T09:00:00.000001Z"), "2026-10-20T09:00:00.000001Z");
+  assert.equal(canonicalDatetime("2026-10-20T24:00:00Z"), null);
+  assert.equal(canonicalDatetime("2026-10-20T09:00:00+01:00"), null);
+});
+
+test("formulaValue rounds to the field's decimals and serves empty text as null", () => {
+  assert.equal(formulaValue({ type: "number", decimals: 2 }, 1.005), 1);
+  assert.equal(formulaValue({ type: "currency", decimals: 2 }, -2.675), -2.68);
+  assert.equal(formulaValue({ type: "number" }, 1 / 3), 1 / 3);
+  assert.equal(formulaValue({ type: "text" }, ""), null);
+  assert.equal(formulaValue({ type: "date" }, "2026-02-30"), null);
+  assert.equal(formulaValue({ type: "checkbox" }, false), false);
+  assert.equal(formulaValue({ type: "number" }, 1e16), null);
+});
+
+test("the web client's English locale has every formula message", () => {
+  const en = JSON.parse(readFileSync(new URL("../../../../apps/web/src/locales/en.json", import.meta.url), "utf8")) as Record<string, unknown>;
+  for (const [key, text] of Object.entries(FORMULA_MESSAGES)) assert.equal(en[key], text, key);
+});
