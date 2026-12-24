@@ -61,14 +61,6 @@ export function loadMarks(again = false) {
   if (loading && !again) return loading;
   const { held, fresh } = storedThenFresh("marks", fetchMarks, !again);
   const stored = again ? null : cleanMarks(held);
-  if (stored && !marks) {
-    marks = stored;
-    state = "ready";
-    changed();
-  } else if (!marks) {
-    state = "loading";
-    changed();
-  }
   const mine = fresh.then(
     (value) => {
       if (loading !== mine) return marks;
@@ -85,7 +77,16 @@ export function loadMarks(again = false) {
       return marks;
     },
   );
+  // Set before anyone hears of the change: a listener that asks for the lists again gets this load.
   loading = mine;
+  if (stored && !marks) {
+    marks = stored;
+    state = "ready";
+    changed();
+  } else if (!marks) {
+    state = "loading";
+    changed();
+  }
   return mine;
 }
 
