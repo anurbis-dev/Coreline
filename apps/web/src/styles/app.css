@@ -10125,6 +10125,7 @@ details.ct-create__group:not([open]) {
 
 .ct-search-suggest__state {
   padding: var(--ct-space-2) var(--ct-space-3);
+}
 
 /* Automation rules (ADR-0087): the list, the editor beside "Test on a record", and the last runs. */
 .ct-badge--danger {
