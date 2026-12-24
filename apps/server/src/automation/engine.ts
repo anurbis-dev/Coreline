@@ -60,6 +60,11 @@ export interface EngineOptions {
   trace?: boolean;
   /** Adjusts rule operations before they are written (the write path's invariants: link terms, milestones). */
   prepare?: (ops: readonly WriteOp[]) => Promise<readonly WriteOp[]>;
+  /**
+   * `ruleId:type:id` of records a rule does not write in this run (ADR-0087, Undo: the records whose change by that rule
+   * the undo takes back, so the settle pass does not write them again because of the rule's own earlier write).
+   */
+  skip?: ReadonlySet<string>;
 }
 
 /** A change of one record, as triggers see it. */
@@ -220,6 +225,7 @@ export async function runAutomation(client: pg.ClientBase, schema: LoadedSchema,
       try {
         let ops: readonly WriteOp[] = [];
         for (const action of rule.actions) ops = [...ops, ...(await actionOps(action, subject))];
+        if (options.skip?.size) ops = ops.filter((o) => o.op !== "update" || !options.skip!.has(`${rule.id}:${o.type}:${o.id}`));
         if (written + ops.length > RULE_LIMITS.opsPerTransaction) throw new LimitError(`rules may write at most ${RULE_LIMITS.opsPerTransaction} records in one change`);
         await refuseMirroredNotes(ops);
         if (options.prepare) ops = await options.prepare(ops);

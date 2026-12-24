@@ -173,7 +173,7 @@ describe("automation rules (ADR-0087)", { skip: skipWithoutDb }, () => {
         ["task", null],
         ["shot", "automation"],
       ],
-      "undo runs no rules and keeps the rule's attribution",
+      "the rule's change is undone with its attribution; the settle pass finds nothing more to change",
     );
     // Redo (undo of the undo) brings both back.
     assert.equal((await call("ann", "POST", "/api/undo", { tx: undo.body.tx })).status, 200);
@@ -357,6 +357,46 @@ describe("automation rules (ADR-0087)", { skip: skipWithoutDb }, () => {
     s = await one("shot", shot.id);
     assert.equal(s.fields.secret, "changed");
     await disable("mark_secret");
+  });
+
+  test("Undo's settle pass does not redo a rule's own write it takes back, and a redo puts it back once", async () => {
+    await meta.createField(null, "task", { key: "label", label: "Label", type: "text" });
+    await meta.createField(null, "shot", { key: "counter", label: "Counter", type: "number" });
+    // Counts label changes on the task's shot (a field Ann may not see), and stamps n8 on the shot when n9 changes.
+    await rule({ key: "count_labels", name: "Count labels", type: "task", definition: { triggers: [{ on: "update", fields: ["label"] }], actions: [{ target: { link: "entity" }, compute: { counter: { add: 1 } } }] } });
+    await rule({ key: "stamp_n8", name: "Stamp n8", type: "shot", definition: { triggers: [{ on: "update", fields: ["n9"] }], actions: [{ target: "self", set: { n8: 1 } }] } });
+    const { shot, tasks } = await shotWith(["ip"], { counter: 0 });
+    const done = await batch("ann", [{ op: "update", type: "task", id: tasks[0]!.id, version: tasks[0]!.version, fields: { label: "a" } }]);
+    assert.equal((await one("shot", shot.id)).fields.counter, 1);
+    // The undo reverts the label, which triggers the rule again: it must not count the revert as a new change.
+    const undo = await call("ann", "POST", "/api/undo", { tx: done.seq!.first });
+    assert.equal(undo.status, 200, JSON.stringify(undo.body));
+    assert.equal(undo.body.automation, undefined, "the settle pass changed nothing");
+    assert.ok(!JSON.stringify(undo.body).includes("counter"));
+    assert.equal((await one("shot", shot.id)).fields.counter, 0);
+    assert.equal((await one("task", tasks[0]!.id)).fields.label ?? null, null);
+    // Redo puts the count back to 1, not 2; undoing the redo takes it back again.
+    const redo = await call("ann", "POST", "/api/undo", { tx: undo.body.tx });
+    assert.equal(redo.status, 200, JSON.stringify(redo.body));
+    assert.equal((await one("shot", shot.id)).fields.counter, 1);
+    assert.equal((await one("task", tasks[0]!.id)).fields.label, "a");
+    const events = await db.pool.query("SELECT entity_type, source, rule_id IS NOT NULL AS by_rule, actor_id::int AS actor FROM events WHERE tx_seq = $1 ORDER BY seq", [redo.body.tx]);
+    assert.deepEqual(events.rows, [
+      { entity_type: "task", source: null, by_rule: false, actor: 2 },
+      { entity_type: "shot", source: "automation", by_rule: true, actor: 2 },
+    ]);
+    assert.equal((await call("ann", "POST", "/api/undo", { tx: redo.body.tx })).status, 200);
+    assert.equal((await one("shot", shot.id)).fields.counter, 0);
+
+    // A rule on its own subject: the undo of n9 does not make it stamp n8 again.
+    const s0 = await one("shot", shot.id);
+    const stamped = await batch("admin", [{ op: "update", type: "shot", id: shot.id, version: s0.version, fields: { n9: 5 } }]);
+    assert.equal((await one("shot", shot.id)).fields.n8, 1);
+    assert.equal((await call("admin", "POST", "/api/undo", { tx: stamped.seq!.first })).status, 200);
+    const s1 = await one("shot", shot.id);
+    assert.deepEqual([s1.fields.n9 ?? null, s1.fields.n8 ?? null], [null, null]);
+    await disable("count_labels");
+    await disable("stamp_n8");
   });
 
   test("copying a query field is refused, and { me } on a write with no person leaves the field", async () => {

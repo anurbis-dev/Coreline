@@ -8,7 +8,7 @@ import type { LoadedSchema } from "../meta/meta.ts";
 import { PROJECT_TYPE } from "../meta/meta.ts";
 import { queryIds, queryRecords } from "./query.ts";
 import { canonical } from "./records.ts";
-import { applyBatch, MAX_CASCADED_BATCH, type FieldChange, type RefusalCode, type WriteOp } from "./write.ts";
+import { applyBatch, MAX_CASCADED_BATCH, type FieldChange, type RefusalCode, type WriteOp, type WriteResult } from "./write.ts";
 
 export const MAX_BULK = 5000;
 /** Refusals a dry run describes (ADR-0085); `refusedTotal` counts all of them. */
@@ -125,7 +125,7 @@ export async function undoTransaction(
   access: Access,
   tx: number,
   options: { partial?: boolean } = {},
-): Promise<{ tx: number | null; undone: number; conflicts: UndoConflict[] }> {
+): Promise<{ tx: number | null; undone: number; conflicts: UndoConflict[]; automation?: WriteResult["automation"] }> {
   const r = await pool.query("SELECT seq, actor_id, entity_type, entity_id, op, changes, source, rule_id FROM events WHERE tx_seq = $1 ORDER BY seq", [tx]);
   const events = r.rows.map((e) => ({ ...e, seq: Number(e.seq), actor_id: e.actor_id === null ? null : Number(e.actor_id), entity_id: Number(e.entity_id) })) as Array<
     JournalEvent & { source: string | null; rule_id: string | null }
@@ -231,8 +231,16 @@ export async function undoTransaction(
   }
   if (conflicts.length && !options.partial) throw new BulkError(409, `${conflicts.length} changes were made again since; undo the rest with partial`, { conflicts });
   if (!ops.length && !systemOps.length) return { tx: null, undone: 0, conflicts };
-  // A Move to Trash takes records along (ADR-0076): its undo restores as many. Undo restores an exact journaled state:
-  // no automation rule runs on it (ADR-0087).
-  const res = await applyBatch(pool, schema, access.user.id, ops, access, { maxOps: MAX_CASCADED_BATCH, automation: false, systemOps });
-  return { tx: res.seq?.first ?? null, undone: new Set([...ops, ...systemOps.map((s) => s.op)].map((o) => `${o.type}:${(o as { id: number }).id}`)).size, conflicts };
+  // A Move to Trash takes records along (ADR-0076): its undo restores as many. The undo restores the journaled state,
+  // then, in the same transaction, the rules that watch what it changed settle its subjects (ADR-0087): a record
+  // changed by someone else since keeps its rollups right. A rule does not write again a record whose change by that
+  // rule this undo takes back (for a redo: puts back), so its own earlier write is not redone by the settle pass.
+  const skip = new Set(events.filter((e) => e.source === "automation" && e.rule_id !== null).map((e) => `${Number(e.rule_id)}:${e.entity_type}:${e.entity_id}`));
+  const res = await applyBatch(pool, schema, access.user.id, ops, access, { maxOps: MAX_CASCADED_BATCH, automationSkip: skip, systemOps });
+  return {
+    tx: res.seq?.first ?? null,
+    undone: new Set([...ops, ...systemOps.map((s) => s.op)].map((o) => `${o.type}:${(o as { id: number }).id}`)).size,
+    conflicts,
+    ...(res.automation ? { automation: res.automation } : {}),
+  };
 }

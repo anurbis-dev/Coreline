@@ -142,8 +142,8 @@ export async function applyBatch(
     plan?: (client: pg.ClientBase) => Promise<readonly WriteOp[]>;
     /** Every check and write is made, then rolled back (ADR-0063: an import's dry run); `seq` is null. */
     dryRun?: boolean;
-    /** False: automation rules do not run (ADR-0087: undo and redo restore an exact journaled state). */
-    automation?: boolean;
+    /** Records a rule does not write in this batch, as `ruleId:type:id` (ADR-0087: an undo's settle pass). */
+    automationSkip?: ReadonlySet<string>;
     /**
      * Updates written as the system after the batch's own operations, each journaled as written by `ruleId` (ADR-0087:
      * undoing fields only rules changed, without the undoer's permission checks).
@@ -263,9 +263,10 @@ async function applyBatchOnce(
     }
     // Automation rules (ADR-0087), only when a rule watches a type this batch changed.
     let automation: AutomationOutcome | null = null;
-    if (options.automation !== false && schema.automation.rules.length && all.some((r) => r.event && schema.automation.watched.has(r.event.entityType))) {
+    if (schema.automation.rules.length && all.some((r) => r.event && schema.automation.watched.has(r.event.entityType))) {
       automation = await runAutomation(client, schema, actorId, all, {
         timeZone,
+        ...(options.automationSkip ? { skip: options.automationSkip } : {}),
         prepare: async (more) => alignMilestones(client, schema, await pruneLinkTerms(client, schema, more, undefined, tasksModel), undefined, tasksModel),
       });
       all = [...all, ...automation.results];
