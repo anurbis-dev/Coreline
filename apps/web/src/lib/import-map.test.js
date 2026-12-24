@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { autoMap, csvTable, defaultMatch, importableFields, isEdl, samples } from "./import-map.js";
+import { toHtml } from "./grid-cells.js";
+import { autoMap, csvTable, defaultMatch, importableFields, isEdl, clipboardText, looksLikeHeader, pastedCells, pastedTable, samples } from "./import-map.js";
 
 /** @param {Partial<import("./schema.js").Field> & { key: string }} f */
 const field = (f) => /** @type {import("./schema.js").Field} */ ({ label: f.key, type: "text", required: false, filterable: true, unique: false, builtin: false, description: "", ...f });
@@ -39,4 +40,42 @@ test("a CSV table, samples, EDL files by name", () => {
   assert.deepEqual(csvTable([]), { header: [], rows: [] });
   assert.equal(isEdl("cut_v3.EDL"), true);
   assert.equal(isEdl("shots.csv"), false);
+});
+
+test("pasted cells: a spreadsheet range as TSV, quoted cells, one column with commas, no trailing blank rows", () => {
+  // Excel: a cell with a line break is quoted, a lone quote inside a cell is text, a last line break ends the row.
+  assert.deepEqual(pastedCells('sh010\t"two\nlines"\t5" plate\r\nsh020\t\t\r\n\t\t\r\n'), [
+    ["sh010", "two\nlines", '5" plate'],
+    ["sh020", "", ""],
+  ]);
+  // One column has no tab: still TSV, so a comma or a leading quote stays in its cell.
+  assert.deepEqual(pastedCells('Fire, smoke\n"Hero" shot\nRain; wind\n'), [["Fire, smoke"], ['"Hero" shot'], ["Rain; wind"]]);
+  assert.deepEqual(pastedCells("a\nb\tc"), [
+    ["a", ""],
+    ["b", "c"],
+  ]);
+  assert.deepEqual(pastedCells("sh010"), [["sh010"]]);
+  assert.deepEqual(pastedCells("\n\n"), []);
+});
+
+test("a pasted header is found by field names; without one every row is data", () => {
+  assert.equal(looksLikeHeader([["Shot code", "Cut in"], ["sh010", "1001"]], shot), true);
+  assert.equal(looksLikeHeader([["sh010", "1001"], ["sh020", "1002"]], shot), false);
+  // One row is always data: a lone header would import nothing.
+  assert.equal(looksLikeHeader([["code", "status"]], shot), false);
+  assert.deepEqual(pastedTable([[" code ", "x"], ["sh010", "1"]], true), { header: ["code", "x"], rows: [["sh010", "1"]] });
+  assert.deepEqual(pastedTable([["sh010", "1"], ["sh020", "2"]], false), {
+    header: ["", ""],
+    rows: [
+      ["sh010", "1"],
+      ["sh020", "2"],
+    ],
+  });
+});
+
+test("a copy from Coreline's grid pastes its exact values; other clipboards their text", () => {
+  const html = toHtml([["sh010", "24 Dec 2026"]], [["sh010", "2026-12-24"]], ["text", "date"]);
+  assert.equal(clipboardText("sh010\t24 Dec 2026", html), "sh010\t2026-12-24");
+  assert.equal(clipboardText("a\tb", "<table><tr><td>a</td></tr></table>"), "a\tb");
+  assert.equal(clipboardText("a\tb", ""), "a\tb");
 });
