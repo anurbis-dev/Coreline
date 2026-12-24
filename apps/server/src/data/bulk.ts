@@ -136,12 +136,21 @@ export async function undoTransaction(
   if (!access.admin && events.some((e) => e.actor_id !== access.user.id)) throw new PermissionError("only the author of a change or an administrator may undo it");
 
   // One net change per record: the earliest "before" and the latest "after" of each field. A field only automation rules
-  // changed (ADR-0087) is reverted as the system, journaled as written by the last rule that changed it.
-  type NetChange = { type: string; id: number; created: boolean; deleted: boolean | null; fields: Map<string, [unknown, unknown]>; rules: Map<string, number | null> };
+  // changed (ADR-0087) is reverted as the system, journaled as written by the last rule that changed it; `allRules` holds
+  // every rule that wrote it, none of which the revert triggers.
+  type NetChange = {
+    type: string;
+    id: number;
+    created: boolean;
+    deleted: boolean | null;
+    fields: Map<string, [unknown, unknown]>;
+    rules: Map<string, number | null>;
+    allRules: Map<string, Set<number>>;
+  };
   const net = new Map<string, NetChange>();
   for (const e of events) {
     const key = `${e.entity_type}:${e.entity_id}`;
-    const n = net.get(key) ?? { type: e.entity_type, id: e.entity_id, created: false, deleted: null, fields: new Map(), rules: new Map() };
+    const n = net.get(key) ?? { type: e.entity_type, id: e.entity_id, created: false, deleted: null, fields: new Map(), rules: new Map(), allRules: new Map() };
     if (e.op === "create") n.created = true;
     if (e.op === "delete") n.deleted = true;
     if (e.op === "restore") n.deleted = false;
@@ -151,6 +160,7 @@ export async function undoTransaction(
       n.fields.set(field, [prev ? prev[0] : before, after]);
       // null once anyone but a rule changed the field in this transaction.
       n.rules.set(field, prev && n.rules.get(field) === null ? null : byRule);
+      if (byRule !== null) n.allRules.set(field, (n.allRules.get(field) ?? new Set()).add(byRule));
     }
     net.set(key, n);
   }
@@ -169,8 +179,10 @@ export async function undoTransaction(
   }
 
   const ops: WriteOp[] = [];
-  const systemOps: Array<{ op: WriteOp; ruleId: number }> = [];
+  const systemOps: Array<{ op: WriteOp; ruleId: number; rules: number[] }> = [];
   const conflicts: UndoConflict[] = [];
+  // Fields changed again since, reported or not: the settle pass leaves those a person changed (see below).
+  const changedSince: Array<{ type: string; id: number; field: string }> = [];
   // A change only an automation rule made is not the user's own: the user may not be allowed to see that record or
   // field (rules run as the system, ADR-0087). When it cannot be undone, it is left as it is and named only to an
   // administrator.
@@ -204,7 +216,7 @@ export async function undoTransaction(
       continue;
     }
     const fields: Record<string, unknown> = {};
-    const byRule = new Map<number, Record<string, unknown>>();
+    const byRule = new Map<number, { fields: Record<string, unknown>; rules: Set<number> }>();
     // The project the record is in once undone: its earlier project when the move is undone, else its current one
     // (also when the project changed again since). A field switched off there cannot be written back (ADR-0031).
     const move = n.fields.get("project");
@@ -219,27 +231,53 @@ export async function undoTransaction(
       const value = field === "project" ? now.fields.project ?? null : now.fields[field] ?? null;
       if (canonical(value) !== canonical(after ?? null)) {
         report(n, { type: n.type, id: n.id, field, reason: "changed again since" });
+        changedSince.push({ type: n.type, id: n.id, field });
         continue;
       }
       const undone = field === "project" && before && typeof before === "object" ? { type: PROJECT_TYPE, id: (before as { id: number }).id } : before;
       const rule = n.rules.get(field) ?? null;
       if (rule === null) fields[field] = undone;
-      else byRule.set(rule, { ...byRule.get(rule), [field]: undone });
+      else {
+        const g = byRule.get(rule) ?? { fields: {}, rules: new Set<number>() };
+        g.fields[field] = undone;
+        for (const r of n.allRules.get(field) ?? []) g.rules.add(r);
+        byRule.set(rule, g);
+      }
     }
     if (Object.keys(fields).length) ops.push({ op: "update", type: n.type, id: n.id, fields });
-    for (const [ruleId, f] of byRule) systemOps.push({ op: { op: "update", type: n.type, id: n.id, fields: f }, ruleId });
+    for (const [ruleId, g] of byRule) systemOps.push({ op: { op: "update", type: n.type, id: n.id, fields: g.fields }, ruleId, rules: [...g.rules] });
   }
   if (conflicts.length && !options.partial) throw new BulkError(409, `${conflicts.length} changes were made again since; undo the rest with partial`, { conflicts });
   if (!ops.length && !systemOps.length) return { tx: null, undone: 0, conflicts };
   // A Move to Trash takes records along (ADR-0076): its undo restores as many. The undo restores the journaled state,
   // then, in the same transaction, the rules that watch what it changed settle its subjects (ADR-0087): a record
-  // changed by someone else since keeps its rollups right. A revert journaled as a rule's (`systemOps`) does not
-  // trigger that rule, so the rule does not redo its own write because the undo took it back.
-  const res = await applyBatch(pool, schema, access.user.id, ops, access, { maxOps: MAX_CASCADED_BATCH, systemOps, ...(options.timeZone ? { timeZone: options.timeZone } : {}) });
+  // changed by someone else since keeps its rollups right. A revert journaled as rules' (`systemOps`) does not trigger
+  // those rules, so a rule does not redo its own write because the undo took it back. A field changed again since whose
+  // latest change was a person's is left as the undo leaves it: the settle pass does not overwrite that person's edit
+  // (one a rule made is settled like any other).
+  const res = await applyBatch(pool, schema, access.user.id, ops, access, {
+    maxOps: MAX_CASCADED_BATCH,
+    systemOps,
+    automationKeep: await editedByPeople(pool, changedSince),
+    ...(options.timeZone ? { timeZone: options.timeZone } : {}),
+  });
   return {
     tx: res.seq?.first ?? null,
     undone: new Set([...ops, ...systemOps.map((s) => s.op)].map((o) => `${o.type}:${(o as { id: number }).id}`)).size,
     conflicts,
     ...(res.automation ? { automation: res.automation } : {}),
   };
+}
+
+/** `type:id:field` of the fields whose latest journaled change was not by an automation rule. */
+async function editedByPeople(pool: pg.Pool, fields: ReadonlyArray<{ type: string; id: number; field: string }>): Promise<Set<string>> {
+  if (!fields.length) return new Set();
+  const r = await pool.query(
+    `SELECT DISTINCT ON (c.type, c.id, c.field) c.type, c.id, c.field, e.source
+     FROM unnest($1::text[], $2::bigint[], $3::text[]) AS c(type, id, field)
+     JOIN events e ON e.entity_type = c.type AND e.entity_id = c.id AND e.changes ? c.field
+     ORDER BY c.type, c.id, c.field, e.seq DESC`,
+    [fields.map((f) => f.type), fields.map((f) => f.id), fields.map((f) => f.field)],
+  );
+  return new Set(r.rows.filter((row) => row.source !== "automation").map((row) => `${row.type}:${Number(row.id)}:${row.field}`));
 }

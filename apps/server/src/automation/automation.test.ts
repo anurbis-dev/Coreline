@@ -341,8 +341,7 @@ describe("automation rules (ADR-0087)", { skip: skipWithoutDb }, () => {
     assert.equal(again.status, 409, "a deleted rule's key stays taken");
   });
   test("Undo leaves a rule's change made again since, and names it only to an administrator", async () => {
-    // The condition keeps the undo's settle pass (the due date reverted to empty) from marking the shot again.
-    await rule({ key: "mark_secret", name: "Mark secret", type: "task", definition: { triggers: [{ on: "update", fields: ["due"] }], condition: { field: "due", op: "is_not_null" }, actions: [{ target: { link: "entity" }, set: { secret: "marked" } }] } });
+    await rule({ key: "mark_secret", name: "Mark secret", type: "task", definition: { triggers: [{ on: "update", fields: ["due"] }], actions: [{ target: { link: "entity" }, set: { secret: "marked" } }] } });
     const { shot, tasks } = await shotWith(["ip"]);
     const done = await batch("ann", [{ op: "update", type: "task", id: tasks[0]!.id, version: tasks[0]!.version, fields: { due: "2027-01-05" } }]);
     let s = await one("shot", shot.id);
@@ -355,6 +354,7 @@ describe("automation rules (ADR-0087)", { skip: skipWithoutDb }, () => {
     assert.equal(undo.status, 200, JSON.stringify(undo.body));
     assert.ok(!JSON.stringify(undo.body).includes("secret"), "a field Ann may not see is never named to her");
     assert.equal((await one("task", tasks[0]!.id)).fields.due, null);
+    // The undo's settle pass runs the rule again (the due date changed), but leaves the field the administrator edited.
     s = await one("shot", shot.id);
     assert.equal(s.fields.secret, "changed");
     await disable("mark_secret");
@@ -373,7 +373,13 @@ describe("automation rules (ADR-0087)", { skip: skipWithoutDb }, () => {
     const other = await applyBatch(db.pool, await meta.load(), 1, [], undefined, { systemOps: [{ op: { op: "update", type: "shot", id: shot.id, fields: { n6: 8 } }, ruleId: pin.id + 1000 }] });
     assert.equal(other.automation?.changed, 1);
     assert.equal((await one("shot", shot.id)).fields.n6, 1);
+    // Two rules wrote the field in the undone transaction (journaled as the last): the revert triggers neither.
+    const five = await rule({ key: "pin_n6_five", name: "Pin n6 to 5", type: "shot", definition: { triggers: [{ on: "update", fields: ["n6"] }], actions: [{ target: "self", set: { n6: 5 } }] } });
+    const both = await applyBatch(db.pool, await meta.load(), 1, [], undefined, { systemOps: [{ op: { op: "update", type: "shot", id: shot.id, fields: { n6: 9 } }, ruleId: five.id, rules: [pin.id, five.id] }] });
+    assert.equal(both.automation, undefined);
+    assert.equal((await one("shot", shot.id)).fields.n6, 9);
     await disable("pin_n6");
+    await disable("pin_n6_five");
 
     // Dates the settle pass writes are counted in the zone the undo names, as for a batch.
     await meta.createField(null, "task", { key: "label", label: "Label", type: "text" });
@@ -391,6 +397,8 @@ describe("automation rules (ADR-0087)", { skip: skipWithoutDb }, () => {
     assert.equal(redo.status, 200, JSON.stringify(redo.body));
     assert.equal((await one("shot", s2.id)).fields.due, today("Pacific/Pago_Pago"));
     assert.equal((await call("ann", "POST", "/api/undo", { tx: redo.body.tx, timeZone: "Not a zone!" })).status, 400);
+    // A zone name with digits in its first part is a zone too.
+    assert.equal((await call("ann", "POST", "/api/undo", { tx: redo.body.tx, timeZone: "EST5EDT" })).status, 200);
     await disable("due_today");
   });
 

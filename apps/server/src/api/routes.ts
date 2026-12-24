@@ -125,7 +125,8 @@ const KEY = { type: "string", pattern: "^[a-z][a-z0-9_]{0,39}$" } as const;
 const LABEL = { type: "string", minLength: 1, maxLength: 200 } as const;
 const filterSchema = { type: "object" } as const;
 const COLUMNS = { type: "array", maxItems: 20, items: { type: "object" } } as const;
-const TIME_ZONE = { type: "string", maxLength: 64, pattern: "^[A-Za-z_]+(/[A-Za-z0-9_+-]+)*$" } as const;
+// IANA names, also those with digits or signs in the first part (EST5EDT, GMT+0); the write path checks the zone exists.
+const TIME_ZONE = { type: "string", maxLength: 64, pattern: "^[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+)*$" } as const;
 const sortSchema = {
   type: "array",
   maxItems: 5,

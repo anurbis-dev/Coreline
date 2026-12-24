@@ -8,7 +8,7 @@ import type { LoadedSchema } from "../meta/meta.ts";
 import { compileFilter, fieldValueExpr, linkExpressions } from "../filter/compile.ts";
 import { rowToRecord, selectColumns, type StoredRecord } from "../data/records.ts";
 import { PermissionError } from "../auth/permissions.ts";
-import { ConflictError, WriteError, applyOpsIn, type OpResult, type WriteOp } from "../data/write.ts";
+import { ConflictError, WriteError, applyOpsIn, type FieldChange, type OpResult, type WriteOp } from "../data/write.ts";
 import { computedFor } from "../data/query.ts";
 import { dependencyCycle } from "../tasks/dependencies.ts";
 import { RULE_LIMITS, type CompiledAction, type CompiledRule, type ValueSpec } from "./rules.ts";
@@ -60,6 +60,13 @@ export interface EngineOptions {
   trace?: boolean;
   /** Adjusts rule operations before they are written (the write path's invariants: link terms, milestones). */
   prepare?: (ops: readonly WriteOp[]) => Promise<readonly WriteOp[]>;
+  /**
+   * An undo's settle pass (ADR-0087): seed results that revert rules' writes, with every rule whose write they revert;
+   * those rules are not triggered by them.
+   */
+  revertedRules?: ReadonlyMap<OpResult, ReadonlySet<number>>;
+  /** `type:id:field` entries rules leave as they are: fields a person changed since the undone transaction. */
+  keep?: ReadonlySet<string>;
 }
 
 /** A change of one record, as triggers see it. */
@@ -70,8 +77,8 @@ interface Change {
   after: StoredRecord;
   /** Fields changed, with their earlier values. */
   changes: Record<string, unknown>;
-  /** The rule a change of the batch itself is journaled as (an undo reverting that rule's write). */
-  ruleId?: number;
+  /** Rules this change of the batch itself does not trigger (an undo reverting their writes). */
+  hiddenFrom?: ReadonlySet<number>;
 }
 
 /** An action refused by a limit of ADR-0087; rolled back like a refused write. */
@@ -103,14 +110,14 @@ export async function runAutomation(client: pg.ClientBase, schema: LoadedSchema,
   /** Rule and subject pairs that wrote a change: a rule acts at most once per subject per transaction. */
   const acted = new Set<string>();
   let written = 0;
-  // The batch's own changes journaled as a rule's are an undo reverting (or a redo putting back) that rule's writes
-  // (ADR-0087, settle pass): they do not trigger that same rule, so it does not redo its own write because of them.
-  let changes = changesOf(seed);
+  // An undo reverting (or a redo putting back) rules' writes does not trigger those rules (ADR-0087, settle pass), so a
+  // rule does not redo its own write because the undo took it back.
+  let changes = changesOf(seed, options.revertedRules);
 
   for (let round = 1; ; round++) {
     const plan: Array<{ rule: CompiledRule; ids: number[] }> = [];
     for (const rule of rules) {
-      const ids = subjectsFor(rule, changes, round === 1);
+      const ids = subjectsFor(rule, changes);
       if (round === 1 && options.force && options.force.rule.id === rule.id) ids.add(options.force.id);
       const open = [...ids].filter((id) => !acted.has(`${rule.id}:${id}`)).sort((a, b) => a - b);
       if (open.length) plan.push({ rule, ids: open });
@@ -224,6 +231,7 @@ export async function runAutomation(client: pg.ClientBase, schema: LoadedSchema,
       try {
         let ops: readonly WriteOp[] = [];
         for (const action of rule.actions) ops = [...ops, ...(await actionOps(action, subject))];
+        if (options.keep?.size) ops = ops.flatMap((o) => keepFields(o, options.keep!));
         if (written + ops.length > RULE_LIMITS.opsPerTransaction) throw new LimitError(`rules may write at most ${RULE_LIMITS.opsPerTransaction} records in one change`);
         await refuseMirroredNotes(ops);
         if (options.prepare) ops = await options.prepare(ops);
@@ -351,20 +359,33 @@ export async function runAutomation(client: pg.ClientBase, schema: LoadedSchema,
 }
 
 /** The changes of a batch's results (only those that wrote an event). */
-function changesOf(results: readonly OpResult[]): Change[] {
-  return results.flatMap((r) =>
-    r.event ? [{ type: r.record.type, id: r.record.id, op: r.event.op, after: r.record, changes: r.event.changes, ...(r.event.ruleId !== undefined && r.event.ruleId !== null ? { ruleId: r.event.ruleId } : {}) }] : [],
-  );
+function changesOf(results: readonly OpResult[], hidden?: ReadonlyMap<OpResult, ReadonlySet<number>>): Change[] {
+  return results.flatMap((r) => {
+    if (!r.event) return [];
+    const from = hidden?.get(r);
+    return [{ type: r.record.type, id: r.record.id, op: r.event.op, after: r.record, changes: r.event.changes, ...(from ? { hiddenFrom: from } : {}) }];
+  });
 }
 
-/** The subjects a rule's triggers name for these changes; with `seed`, the batch's changes journaled as this rule's are left out. */
-function subjectsFor(rule: CompiledRule, changes: readonly Change[], seed: boolean): Set<number> {
+/** An update without the fields `keep` names (`type:id:field`); nothing when no field is left. */
+function keepFields(op: WriteOp, keep: ReadonlySet<string>): WriteOp[] {
+  if (op.op !== "update") return [op];
+  const kept = (o: Record<string, unknown> | undefined) => Object.fromEntries(Object.entries(o ?? {}).filter(([k]) => !keep.has(`${op.type}:${op.id}:${k}`)));
+  const fields = kept(op.fields);
+  const compute = kept(op.compute) as Record<string, FieldChange>;
+  if (!Object.keys(fields).length && !Object.keys(compute).length) return [];
+  const { compute: _dropped, ...rest } = op;
+  return [{ ...rest, fields, ...(Object.keys(compute).length ? { compute } : {}) }];
+}
+
+/** The subjects a rule's triggers name for these changes. */
+function subjectsFor(rule: CompiledRule, changes: readonly Change[]): Set<number> {
   const ids = new Set<number>();
   const pointedAt = (v: unknown): void => {
     for (const x of Array.isArray(v) ? v : [v]) if (isEntityRef(x) && x.type === rule.type) ids.add(x.id);
   };
   for (const c of changes) {
-    if (seed && c.ruleId === rule.id) continue;
+    if (c.hiddenFrom?.has(rule.id)) continue;
     for (const t of rule.triggers) {
       if (t.on === "create") {
         if (c.type === rule.type && c.op === "create") ids.add(c.id);
