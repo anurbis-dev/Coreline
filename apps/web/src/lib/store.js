@@ -44,7 +44,7 @@ const MAX_PAGES = 60;
 export const COLUMNS_MAX_AGE = 3 * 3600_000;
 /** Documents every page may need: read with every page open. */
 // The top bar's project list and studio UI settings are on every page too.
-const ALWAYS_DOCS = ["schema:", "names", "projects", "ui-settings"];
+const ALWAYS_DOCS = ["schema:", "names", "projects", "ui-settings", "marks"];
 
 /** @returns {Index} */
 const emptyIndex = () => ({ views: {}, docs: {}, pages: {} });

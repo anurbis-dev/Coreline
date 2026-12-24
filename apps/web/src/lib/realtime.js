@@ -39,6 +39,8 @@ export const DECKS_EVENT = "decks";
 export const PIPELINE_EVENT = "pipeline";
 /** Fired on `realtime` for administrators when accounts changed (ADR-0054); `detail.ids` are the users. */
 export const USERS_EVENT = "users";
+/** Fired on `realtime` when one of the reader's favourites or recent records changed (ADR-0090); `detail` is the message. */
+export const PERSONAL_EVENT = "personal";
 
 class Realtime extends EventTarget {
   /** @type {WebSocket | null} */
@@ -275,6 +277,9 @@ class Realtime extends EventTarget {
         return;
       case "pipeline":
         this.dispatchEvent(new CustomEvent(PIPELINE_EVENT, { detail: { project: typeof msg.project === "number" ? msg.project : null } }));
+        return;
+      case "personal":
+        this.dispatchEvent(new CustomEvent(PERSONAL_EVENT, { detail: msg }));
         return;
       case "users":
         this.dispatchEvent(new CustomEvent(USERS_EVENT, { detail: { ids: Array.isArray(msg.ids) ? msg.ids.map(Number) : [] } }));

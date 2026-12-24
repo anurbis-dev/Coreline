@@ -904,6 +904,17 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal((await ok("admin", ["notifications", "rule-delete", "task_status"])).deleted, "task_status");
   });
 
+  test("favourites and recents (ADR-0090)", async () => {
+    assert.deepEqual((await ok("ann", ["favourite", "task", "1"])).starred, { type: "task", id: 1 });
+    assert.deepEqual((await ok("ann", ["favourites"])).favourites.map((f: { type: string; id: number }) => `${f.type}:${f.id}`), ["task:1"]);
+    assert.deepEqual((await ok("ann", ["favourite", "task", "1", "--remove"])).unstarred, { type: "task", id: 1 });
+    assert.deepEqual((await ok("ann", ["favourites"])).favourites, []);
+    assert.ok(Date.parse((await ok("ann", ["recent", "task", "1"])).at));
+    assert.deepEqual((await ok("ann", ["recents", "--limit", "5"])).recents.map((f: { type: string; id: number }) => `${f.type}:${f.id}`), ["task:1"]);
+    assert.equal((await cli("ann", ["favourite", "task", "999999"])).code, EXIT.notFound);
+    assert.equal((await cli("ann", ["recent", "task"])).code, EXIT.usage);
+  });
+
   test("storage: status, check, move, and the Google Drive sign-in helper", async () => {
     const status = await ok("admin", ["storage", "status"]);
     assert.equal(status.default, "disk");

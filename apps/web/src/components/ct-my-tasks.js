@@ -173,12 +173,15 @@ export class CtMyTasks extends HTMLElement {
     this.schedule();
   }
 
-  /** @param {number} id */
-  choose(id) {
+  /**
+   * @param {number} id
+   * @param {boolean} [picked] the person picked it (it goes to their recent records), not the first task shown by itself
+   */
+  choose(id, picked = true) {
     const tasks = /** @type {NonNullable<ReturnType<typeof tasksOf>>} */ (this.tasks);
     this.chosen = id;
     const record = this.view?.records.get(id);
-    const props = { schema: /** @type {Schema} */ (this.schema), type: tasks.type, id, projectId: record?.projectId ?? null };
+    const props = { schema: /** @type {Schema} */ (this.schema), type: tasks.type, id, projectId: record?.projectId ?? null, chosen: picked };
     if (this.detail) this.detail.setRecord(props);
     else {
       const content = createRecordView();
@@ -196,7 +199,7 @@ export class CtMyTasks extends HTMLElement {
       this.list?.win.draw();
       const first = this.entries.find((e) => "id" in e && this.view?.records.has(e.id));
       const firstId = first && "id" in first ? first.id : undefined;
-      if (this.chosen === null && firstId !== undefined && this.detail) this.choose(firstId);
+      if (this.chosen === null && firstId !== undefined && this.detail) this.choose(firstId, false);
     });
   }
 

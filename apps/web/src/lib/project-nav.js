@@ -1,5 +1,6 @@
 // The project bar (ADR-0045), the pure part: which of a project's types are tabs and which are under "More", from the
-// studio's `ui.projectNav` setting, and the recent projects for the project switcher.
+// studio's `ui.projectNav` setting, and this browser's recent projects (the switcher's stand-in until the server's
+// list is known, ADR-0090).
 
 /**
  * @typedef {{ key: string, labelPlural: string, projectScoped: boolean, enabled?: boolean }} NavType
@@ -56,20 +57,6 @@ export function addRecent(stored, id) {
 export function cleanRecent(stored) {
   if (!Array.isArray(stored)) return [];
   return [...new Set(stored.filter((x) => Number.isSafeInteger(x) && x > 0))].slice(0, RECENT_LIMIT);
-}
-
-/**
- * Projects for the switcher: recent ones first (in visit order), then the others by name.
- * @template {{ id: number, display: string }} P
- * @param {P[]} projects
- * @param {number[]} recent
- * @returns {{ recent: P[], others: P[] }}
- */
-export function switcherProjects(projects, recent) {
-  const byId = new Map(projects.map((p) => [p.id, p]));
-  const first = /** @type {P[]} */ (recent.map((id) => byId.get(id)).filter(Boolean));
-  const taken = new Set(first);
-  return { recent: first, others: projects.filter((p) => !taken.has(p)).sort((a, b) => a.display.localeCompare(b.display)) };
 }
 
 /**
