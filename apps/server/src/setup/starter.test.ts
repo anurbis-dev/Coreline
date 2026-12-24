@@ -205,6 +205,25 @@ describe("starter setup", { skip: skipWithoutDb }, () => {
       const undo = await call("admin", "POST", "/api/undo", { tx: fin.body.seq.first });
       assert.equal(undo.status, 200, JSON.stringify(undo.body));
       assert.equal((await get("shot", shot)).status, "ip");
+
+      // Again, then: a version on a closed task leaves it closed; reopened work takes a Final shot back to In progress;
+      // an Omitted shot is not made Final by its tasks.
+      const write = async (type: string, id: number, fieldsToSet: Record<string, unknown>) => {
+        const cur = (await call("admin", "POST", "/api/query", { type, filter: { field: "id", op: "is", value: id } })).body.records[0] as { version: number };
+        const r = await call("admin", "POST", "/api/batch", { ops: [{ op: "update", type, id, version: cur.version, fields: fieldsToSet }] });
+        assert.equal(r.status, 200, JSON.stringify(r.body));
+      };
+      await write("task", anim, { status: "fin" });
+      await write("task", comp, { status: "omt" });
+      assert.equal((await get("shot", shot)).status, "fin");
+      const late = await call("admin", "POST", "/api/batch", { ops: [{ op: "create", type: "version", fields: { project: at, code: "sh010_comp_v001", task: { type: "task", id: comp }, entity: { type: "shot", id: shot } } }] });
+      assert.equal(late.status, 200, JSON.stringify(late.body));
+      assert.equal((await get("task", comp)).status, "omt");
+      await write("task", anim, { status: "rtk" });
+      assert.equal((await get("shot", shot)).status, "ip");
+      await write("shot", shot, { status: "omt" });
+      await write("task", anim, { status: "fin" });
+      assert.equal((await get("shot", shot)).status, "omt");
     });
 
     test("imports rule sets: taken keys and rules that do not fit are skipped (ADR-0096)", async () => {

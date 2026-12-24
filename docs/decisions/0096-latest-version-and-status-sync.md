@@ -51,15 +51,16 @@ Appended at the end of their types (additions only, ADR-0036's rule for template
 
 | Key | Subject | Trigger | Condition | Action |
 |---|---|---|---|---|
-| `version_submitted_task_review` | version | create; update of `status` | status in Pending review, In review (`pend`, `rev`) | its `task`: status Pending review (`rev`) |
-| `version_retake_task_retake` | version | create; update of `status` | status is Retake (`rtk`) | its `task`: status Retake (`rtk`) |
-| `version_approved_task_approved` | version | create; update of `status` | status is Approved (`apr`) | its `task`: status Approved (`apr`) |
-| `shot_in_progress_from_tasks` | shot | its tasks' `status` (`task.entity`) | shot is Waiting, and any task is In progress, Pending review, Retake, Approved or Final | status In progress |
-| `shot_final_from_tasks` | shot | its tasks' `status` | shot is not Final, and all its tasks are Final or Omitted | status Final |
+| `version_submitted_task_review` | version | create; update of `status` | status in Pending review, In review (`pend`, `rev`), and the task is not Final, Omitted or On hold | its `task`: status Pending review (`rev`) |
+| `version_retake_task_retake` | version | create; update of `status` | status is Retake (`rtk`), the task not closed as above | its `task`: status Retake (`rtk`) |
+| `version_approved_task_approved` | version | create; update of `status` | status is Approved (`apr`), the task not closed as above | its `task`: status Approved (`apr`) |
+| `shot_in_progress_from_tasks` | shot | its tasks' `status` (`task.entity`) | shot is Waiting and any task is In progress, Pending review, Retake, Approved or Final; or shot is Final and any task is In progress, Pending review or Retake (work reopened) | status In progress |
+| `shot_final_from_tasks` | shot | its tasks' `status` | shot is Waiting, In progress or Pending review; all its tasks are Final or Omitted; at least one is Final | status Final |
 | `asset_in_progress_from_tasks`, `asset_final_from_tasks` | asset | as for shots | as for shots | as for shots |
 
 - Chains run in one transaction: approving the last version of a shot's last task can move the task, then the shot; one Undo takes all of it back (ADR-0087).
-- "All tasks" needs at least one task (ADR-0087), so an empty shot is not Final. "Approved" tasks do not finish a shot: Final stays a deliberate step, as in the ShotGrid default workflow.
+- "All tasks" needs at least one task (ADR-0087), so an empty shot is not Final; a shot whose tasks were all omitted is not Final either (one must be Final). "Approved" tasks do not finish a shot: Final stays a deliberate step, as in the ShotGrid default workflow.
+- **Closed records stay closed.** An On hold or Omitted shot or asset is never moved by its tasks; a version on a Final, Omitted or On hold task (a stray publish, an old version re-statused) leaves the task as it is. A Final shot goes back to In progress when one of its tasks is reopened (a retake), so the shot never reads Final over open work.
 - The rules are **enabled** on a fresh server: the preset is the point, every write they make is in the journal "by automation", and an administrator turns any of them off in one click. Writes by hand win until the next triggering change, as with every rule.
 
 ### Importing rules: one service, route and CLI command

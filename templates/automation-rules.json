@@ -4,7 +4,7 @@
     {
       "key": "version_submitted_task_review",
       "name": "Task goes to Pending review when a version is submitted",
-      "description": "When a version is created or set to Pending review or In review, its task goes to Pending review.",
+      "description": "When a version is created or set to Pending review or In review, its task goes to Pending review, unless the task is Final, Omitted or On hold.",
       "type": "version",
       "enabled": true,
       "definition": {
@@ -20,11 +20,24 @@
           }
         ],
         "condition": {
-          "field": "status",
-          "op": "in",
-          "value": [
-            "pend",
-            "rev"
+          "and": [
+            {
+              "field": "status",
+              "op": "in",
+              "value": [
+                "pend",
+                "rev"
+              ]
+            },
+            {
+              "field": "task.status",
+              "op": "not_in",
+              "value": [
+                "fin",
+                "omt",
+                "hld"
+              ]
+            }
           ]
         },
         "actions": [
@@ -42,7 +55,7 @@
     {
       "key": "version_retake_task_retake",
       "name": "Task goes to Retake when a version is sent back",
-      "description": "When a version is set to Retake, its task goes to Retake.",
+      "description": "When a version is set to Retake, its task goes to Retake, unless the task is Final, Omitted or On hold.",
       "type": "version",
       "enabled": true,
       "definition": {
@@ -58,9 +71,22 @@
           }
         ],
         "condition": {
-          "field": "status",
-          "op": "is",
-          "value": "rtk"
+          "and": [
+            {
+              "field": "status",
+              "op": "is",
+              "value": "rtk"
+            },
+            {
+              "field": "task.status",
+              "op": "not_in",
+              "value": [
+                "fin",
+                "omt",
+                "hld"
+              ]
+            }
+          ]
         },
         "actions": [
           {
@@ -77,7 +103,7 @@
     {
       "key": "version_approved_task_approved",
       "name": "Task is Approved when its version is",
-      "description": "When a version is set to Approved, its task is Approved.",
+      "description": "When a version is set to Approved, its task is Approved, unless the task is Final, Omitted or On hold.",
       "type": "version",
       "enabled": true,
       "definition": {
@@ -93,9 +119,22 @@
           }
         ],
         "condition": {
-          "field": "status",
-          "op": "is",
-          "value": "apr"
+          "and": [
+            {
+              "field": "status",
+              "op": "is",
+              "value": "apr"
+            },
+            {
+              "field": "task.status",
+              "op": "not_in",
+              "value": [
+                "fin",
+                "omt",
+                "hld"
+              ]
+            }
+          ]
         },
         "actions": [
           {
@@ -111,8 +150,8 @@
     },
     {
       "key": "shot_in_progress_from_tasks",
-      "name": "Shot goes In progress when its work starts",
-      "description": "A waiting shot goes In progress when any of its tasks is In progress, Pending review, Retake, Approved or Final.",
+      "name": "Shot goes In progress when work starts or reopens",
+      "description": "A waiting shot goes In progress when any of its tasks is In progress, Pending review, Retake, Approved or Final; a Final shot goes back to In progress when any of its tasks is In progress, Pending review or Retake.",
       "type": "shot",
       "enabled": true,
       "definition": {
@@ -126,26 +165,52 @@
           }
         ],
         "condition": {
-          "and": [
+          "or": [
             {
-              "field": "status",
-              "op": "is",
-              "value": "wtg"
+              "and": [
+                {
+                  "field": "status",
+                  "op": "is",
+                  "value": "wtg"
+                },
+                {
+                  "related": "task.entity",
+                  "match": "any",
+                  "where": {
+                    "field": "status",
+                    "op": "in",
+                    "value": [
+                      "ip",
+                      "rev",
+                      "rtk",
+                      "apr",
+                      "fin"
+                    ]
+                  }
+                }
+              ]
             },
             {
-              "related": "task.entity",
-              "match": "any",
-              "where": {
-                "field": "status",
-                "op": "in",
-                "value": [
-                  "ip",
-                  "rev",
-                  "rtk",
-                  "apr",
-                  "fin"
-                ]
-              }
+              "and": [
+                {
+                  "field": "status",
+                  "op": "is",
+                  "value": "fin"
+                },
+                {
+                  "related": "task.entity",
+                  "match": "any",
+                  "where": {
+                    "field": "status",
+                    "op": "in",
+                    "value": [
+                      "ip",
+                      "rev",
+                      "rtk"
+                    ]
+                  }
+                }
+              ]
             }
           ]
         },
@@ -162,7 +227,7 @@
     {
       "key": "shot_final_from_tasks",
       "name": "Shot is Final when all its tasks are",
-      "description": "A shot becomes Final when it has tasks and every one is Final or Omitted.",
+      "description": "A waiting, in-progress or in-review shot becomes Final when every one of its tasks is Final or Omitted and at least one is Final. On hold and Omitted shots are left alone.",
       "type": "shot",
       "enabled": true,
       "definition": {
@@ -179,8 +244,12 @@
           "and": [
             {
               "field": "status",
-              "op": "is_not",
-              "value": "fin"
+              "op": "in",
+              "value": [
+                "wtg",
+                "ip",
+                "rev"
+              ]
             },
             {
               "related": "task.entity",
@@ -192,6 +261,15 @@
                   "fin",
                   "omt"
                 ]
+              }
+            },
+            {
+              "related": "task.entity",
+              "match": "any",
+              "where": {
+                "field": "status",
+                "op": "is",
+                "value": "fin"
               }
             }
           ]
@@ -208,8 +286,8 @@
     },
     {
       "key": "asset_in_progress_from_tasks",
-      "name": "Asset goes In progress when its work starts",
-      "description": "A waiting asset goes In progress when any of its tasks is In progress, Pending review, Retake, Approved or Final.",
+      "name": "Asset goes In progress when work starts or reopens",
+      "description": "A waiting asset goes In progress when any of its tasks is In progress, Pending review, Retake, Approved or Final; a Final asset goes back to In progress when any of its tasks is In progress, Pending review or Retake.",
       "type": "asset",
       "enabled": true,
       "definition": {
@@ -223,26 +301,52 @@
           }
         ],
         "condition": {
-          "and": [
+          "or": [
             {
-              "field": "status",
-              "op": "is",
-              "value": "wtg"
+              "and": [
+                {
+                  "field": "status",
+                  "op": "is",
+                  "value": "wtg"
+                },
+                {
+                  "related": "task.entity",
+                  "match": "any",
+                  "where": {
+                    "field": "status",
+                    "op": "in",
+                    "value": [
+                      "ip",
+                      "rev",
+                      "rtk",
+                      "apr",
+                      "fin"
+                    ]
+                  }
+                }
+              ]
             },
             {
-              "related": "task.entity",
-              "match": "any",
-              "where": {
-                "field": "status",
-                "op": "in",
-                "value": [
-                  "ip",
-                  "rev",
-                  "rtk",
-                  "apr",
-                  "fin"
-                ]
-              }
+              "and": [
+                {
+                  "field": "status",
+                  "op": "is",
+                  "value": "fin"
+                },
+                {
+                  "related": "task.entity",
+                  "match": "any",
+                  "where": {
+                    "field": "status",
+                    "op": "in",
+                    "value": [
+                      "ip",
+                      "rev",
+                      "rtk"
+                    ]
+                  }
+                }
+              ]
             }
           ]
         },
@@ -259,7 +363,7 @@
     {
       "key": "asset_final_from_tasks",
       "name": "Asset is Final when all its tasks are",
-      "description": "A asset becomes Final when it has tasks and every one is Final or Omitted.",
+      "description": "A waiting, in-progress or in-review asset becomes Final when every one of its tasks is Final or Omitted and at least one is Final. On hold and Omitted assets are left alone.",
       "type": "asset",
       "enabled": true,
       "definition": {
@@ -276,8 +380,12 @@
           "and": [
             {
               "field": "status",
-              "op": "is_not",
-              "value": "fin"
+              "op": "in",
+              "value": [
+                "wtg",
+                "ip",
+                "rev"
+              ]
             },
             {
               "related": "task.entity",
@@ -289,6 +397,15 @@
                   "fin",
                   "omt"
                 ]
+              }
+            },
+            {
+              "related": "task.entity",
+              "match": "any",
+              "where": {
+                "field": "status",
+                "op": "is",
+                "value": "fin"
               }
             }
           ]
