@@ -29,6 +29,7 @@ import { showSecretOnce } from "./account-view.js";
 import { loadProjects } from "./admin-projects.js";
 import { button, reload } from "./admin-schema.js";
 import { editFilter } from "./ct-filter-dialog.js";
+import { showError } from "../ui/toast.js";
 
 /**
  * @typedef {import("../lib/webhooks.js").Hook} Hook
@@ -102,7 +103,7 @@ export async function renderWebhooks(el, message = "") {
   }
   const [schema, { webhooks }] = loaded;
   const redraw = (/** @type {string} */ text = "") => reload(el, () => renderWebhooks(el, text));
-  const add = () => void createHook(schema);
+  const add = () => void createHook(schema).catch((e) => showError(t("webhooks.loadFailed", { reason: errorText(e) })));
   render(
     el,
     h(
@@ -241,7 +242,12 @@ export async function renderWebhook(el, key, message = "") {
         "div",
         { class: "ct-admin__actions" },
         button(t("webhooks.test"), () => test.send(), "ct-button--primary"),
-        button(t("admin.edit"), () => void editHook(schema, hook, null).then((ok) => ok && redraw(t("webhooks.saved")))),
+        button(t("admin.edit"), () =>
+          void editHook(schema, hook, null).then(
+            (ok) => ok && redraw(t("webhooks.saved")),
+            (e) => showError(t("webhooks.loadFailed", { reason: errorText(e) })),
+          ),
+        ),
         h(
           "button",
           {
@@ -455,7 +461,7 @@ function deliveryLog(schema, hook) {
 
   /** @param {Delivery} d */
   const row = (d) => {
-    const st = deliveryStatus(d, Date.now());
+    const st = deliveryStatus(d, Date.now(), hook.enabled);
     const params = { ...st.params };
     if (typeof params.at === "string" && params.at) params.at = formatDateTime(params.at);
     const type = d.type ? entityType(schema, d.type) : undefined;
@@ -466,7 +472,7 @@ function deliveryLog(schema, hook) {
       { class: "ct-list__item ct-webhooks__delivery", "data-delivery": d.id },
       h(
         "button",
-        { type: "button", class: "ct-webhooks__delivery-open", "aria-label": t("webhooks.openDelivery", { what }), onclick: () => void openDelivery(schema, d.id, (fresh) => replace(fresh)) },
+        { type: "button", class: "ct-webhooks__delivery-open", "aria-label": t("webhooks.openDelivery", { what }), onclick: () => void openDelivery(schema, hook, d.id, (fresh) => replace(fresh)) },
         badge(t(st.key, params), st.tone),
         h("span", { class: "ct-webhooks__what" }, what),
         h("time", { class: "ct-muted ct-num", datetime: d.createdAt }, formatDateTime(d.createdAt)),
@@ -488,9 +494,9 @@ function deliveryLog(schema, hook) {
   const load = async (/** @type {boolean} */ fresh) => {
     const mine = ++current;
     if (fresh) next = null;
-    state.hidden = false;
-    // A known list stays while it is read again (docs/ui-states.md rule 9); only a first load says so.
-    if (fresh && list.childElementCount === 0) state.textContent = t("app.loading");
+    // A known list stays while it is read again (docs/ui-states.md rule 9); only an empty one says it is loading.
+    state.hidden = list.childElementCount > 0;
+    if (!state.hidden) state.textContent = t("app.loading");
     more.hidden = true;
     try {
       const q = new URLSearchParams({ limit: "50" });
@@ -542,10 +548,11 @@ function deliveryLog(schema, hook) {
  * One delivery: its state, every attempt, the request and the answers, and "Redeliver". While the delivery is about
  * to be tried it is read again, so "Queued" turns into the answer without a reload.
  * @param {Schema} schema
+ * @param {Hook} hook
  * @param {string} id
  * @param {(d: Delivery) => void} changed the list's row follows
  */
-async function openDelivery(schema, id, changed) {
+async function openDelivery(schema, hook, id, changed) {
   const dialog = h("dialog", { class: "ct-dialog ct-webhooks__dialog", "aria-label": t("webhooks.deliveryTitle") });
   const body = h("div", { class: "ct-dialog__body" }, h("p", { class: "ct-muted", role: "status" }, t("app.loading")));
   const redeliver = h("button", { type: "button", class: "ct-button ct-button--primary", hidden: true }, t("webhooks.redeliver"));
@@ -558,7 +565,7 @@ async function openDelivery(schema, id, changed) {
   const draw = (/** @type {DeliveryDetail} */ d) => {
     shown = d;
     const now = Date.now();
-    const st = deliveryStatus(d, now);
+    const st = deliveryStatus(d, now, hook.enabled);
     const params = { ...st.params };
     if (typeof params.at === "string" && params.at) params.at = formatDateTime(params.at);
     const type = d.type ? entityType(schema, d.type) : undefined;
@@ -567,7 +574,8 @@ async function openDelivery(schema, id, changed) {
     render(
       body,
       h("p", {}, badge(t(st.key, params), st.tone)),
-      waitingForWorker(d, now) ? h("p", { class: "ct-webhooks__warn", role: "note" }, t("webhooks.workerHint")) : null,
+      waitingForWorker(d, now, hook.enabled) ? h("p", { class: "ct-webhooks__warn", role: "note" }, t("webhooks.workerHint")) : null,
+      d.state === "pending" && !hook.enabled ? h("p", { class: "ct-muted", role: "note" }, t("webhooks.pausedHint")) : null,
       note,
       h(
         "dl",
@@ -608,7 +616,8 @@ async function openDelivery(schema, id, changed) {
   const schedule = () => {
     clearTimeout(timer);
     const d = shown;
-    if (!d || d.state !== "pending" || !dialog.open) return;
+    // A turned-off hook's deliveries are not sent: nothing to wait for.
+    if (!d || d.state !== "pending" || !dialog.open || !hook.enabled) return;
     const due = d.nextAttemptAt ? new Date(d.nextAttemptAt).getTime() - Date.now() : 0;
     if (due > 15_000) return;
     timer = setTimeout(() => void fetchOnce(), POLL_MS);
@@ -808,6 +817,8 @@ function definitionEditor(schema, initial, projects) {
   const box = h("div", { class: "ct-form__rows ct-webhooks__editor" });
   /** @type {Map<string, string[]>} */
   let errors = new Map();
+  /** Pickers left open, by name: drawing the editor again (a type ticked) keeps them open. */
+  const openPickers = new Set();
 
   /** @param {string} key */
   const errorLine = (key) => {
@@ -818,18 +829,23 @@ function definitionEditor(schema, initial, projects) {
   /**
    * A compact multiple choice: the chosen names, or `none` until some are chosen.
    * @template {string | number} V
+   * @param {string} name names the picker, so it stays open and keeps focus when the editor is drawn again
    * @param {{ value: V, label: string }[]} options
    * @param {V[]} chosen
    * @param {string} none
    * @param {(values: V[]) => void} set
    */
-  const picker = (options, chosen, none, set) => {
+  const picker = (name, options, chosen, none, set) => {
     const picked = new Set(chosen);
     const text = () => (picked.size ? options.filter((o) => picked.has(o.value)).map((o) => o.label).join(", ") : none);
     const summary = h("summary", {}, text());
     return h(
       "details",
-      { class: "ct-automation__picker" },
+      {
+        class: "ct-automation__picker",
+        open: openPickers.has(name),
+        ontoggle: (e) => (/** @type {HTMLDetailsElement} */ (e.currentTarget).open ? openPickers.add(name) : openPickers.delete(name)),
+      },
       summary,
       h(
         "div",
@@ -841,6 +857,7 @@ function definitionEditor(schema, initial, projects) {
             h("input", {
               type: "checkbox",
               checked: picked.has(o.value),
+              "data-focus": `${name}:${o.value}`,
               onchange: (e) => {
                 if (/** @type {HTMLInputElement} */ (e.target).checked) picked.add(o.value);
                 else picked.delete(o.value);
@@ -856,6 +873,13 @@ function definitionEditor(schema, initial, projects) {
   };
 
   const draw = () => {
+    // The box is drawn anew: the control that had focus gets it back.
+    const focused = box.contains(document.activeElement) ? /** @type {HTMLElement} */ (document.activeElement).dataset.focus : undefined;
+    paint();
+    if (focused) /** @type {HTMLElement | null} */ (box.querySelector(`[data-focus="${CSS.escape(focused)}"]`))?.focus();
+  };
+
+  const paint = () => {
     const chosenTypes = d.types.map((k) => entityType(schema, k)).filter((x) => x !== undefined);
     // Fields of the chosen types, once per key (a key shared by two types counts for both, as the server reads it).
     /** @type {Map<string, Field>} */
@@ -867,6 +891,7 @@ function definitionEditor(schema, initial, projects) {
       formSection(t("webhooks.types"), [
         h("p", { class: "ct-form__hint ct-muted" }, t("webhooks.typesHint")),
         picker(
+          "types",
           schema.entityTypes.map((x) => ({ value: x.key, label: x.labelPlural })),
           d.types,
           t("webhooks.noType"),
@@ -889,6 +914,7 @@ function definitionEditor(schema, initial, projects) {
               h("input", {
                 type: "checkbox",
                 checked: d.ops.includes(op),
+                "data-focus": `ops:${op}`,
                 onchange: (e) => {
                   const on = /** @type {HTMLInputElement} */ (e.target).checked;
                   d.ops = HOOK_OPS.filter((o) => (o === op ? on : d.ops.includes(o)));
@@ -906,7 +932,7 @@ function definitionEditor(schema, initial, projects) {
               "div",
               { class: "ct-webhooks__fields" },
               h("span", { class: "ct-label" }, t("webhooks.fields")),
-              picker([...fieldsByKey.values()].map((f) => ({ value: f.key, label: f.label })), d.fields ?? [], t("webhooks.anyField"), (keys) => (d.fields = keys.length ? keys : null)),
+              picker("fields", [...fieldsByKey.values()].map((f) => ({ value: f.key, label: f.label })), d.fields ?? [], t("webhooks.anyField"), (keys) => (d.fields = keys.length ? keys : null)),
             )
           : null,
         errorLine("fields"),
@@ -946,7 +972,7 @@ function definitionEditor(schema, initial, projects) {
         : null,
       scoped && projects.length
         ? formSection(t("webhooks.projects"), [
-            picker(projects.map((p) => ({ value: p.id, label: p.name })), d.projects ?? [], t("webhooks.allProjects"), (ids) => (d.projects = ids.length ? ids : null)),
+            picker("projects", projects.map((p) => ({ value: p.id, label: p.name })), d.projects ?? [], t("webhooks.allProjects"), (ids) => (d.projects = ids.length ? ids : null)),
             errorLine("projects"),
           ], { className: "ct-webhooks__part" })
         : errorLine("projects"),

@@ -3351,6 +3351,9 @@
     "other": "Failed {count} times, next try {at}"
   },
   "webhooks.delivery.waitingWorker": "Waiting for the worker",
+  "webhooks.delivery.paused": "Waiting: the webhook is off",
+  "webhooks.pausedHint": "The webhook is turned off: this delivery is sent when it is turned on again, unless it is older than 7 days by then.",
+  "webhooks.loadFailed": "Could not open the editor: {reason}",
   "webhooks.delivery.delivered": "Delivered",
   "webhooks.delivery.failed": {
     "one": "Failed after 1 try",

@@ -54,6 +54,8 @@ test("waitingForWorker: only a pending delivery overdue by more than the sweep's
   assert.equal(waitingForWorker(delivery({ nextAttemptAt: due(30_000) }), now), false);
   assert.equal(waitingForWorker(delivery({ state: "delivered", nextAttemptAt: due(WORKER_GRACE_MS * 10) }), now), false);
   assert.equal(waitingForWorker(delivery({ nextAttemptAt: null }), now), false);
+  // A turned-off hook's deliveries wait on purpose.
+  assert.equal(waitingForWorker(delivery({ nextAttemptAt: due(WORKER_GRACE_MS * 10) }), now, false), false);
 });
 
 test("deliveryStatus: queued, retrying with the time, waiting for the worker, and the final states", () => {
@@ -67,6 +69,8 @@ test("deliveryStatus: queued, retrying with the time, waiting for the worker, an
   assert.deepEqual(deliveryStatus(delivery({ state: "failed", attempts: 8 }), now), { key: "webhooks.delivery.failed", params: { count: 8 }, tone: "danger" });
   assert.equal(deliveryStatus(delivery({ state: "failed", op: "ping", attempts: 1 }), now).key, "webhooks.delivery.testFailed");
   assert.equal(deliveryStatus(delivery({ state: "cancelled" }), now).key, "webhooks.delivery.cancelled");
+  assert.equal(deliveryStatus(delivery({ nextAttemptAt: new Date(now - WORKER_GRACE_MS * 2).toISOString() }), now, false).key, "webhooks.delivery.paused");
+  assert.equal(deliveryStatus(delivery({ state: "delivered" }), now, false).key, "webhooks.delivery.delivered");
 });
 
 test("attemptOutcome: an HTTP status, or the kind of failure", () => {

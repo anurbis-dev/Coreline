@@ -84,11 +84,13 @@ export function hookStatus(hook) {
 /**
  * Whether a pending delivery has waited past its due time for longer than the worker's sweep takes: the worker is
  * then not running, and the log says "Waiting for the worker" rather than counting down to a time already gone.
+ * A turned-off hook's deliveries wait on purpose (the sender skips them), so they never count.
  * @param {Pick<Delivery, "state" | "nextAttemptAt">} d
  * @param {number} now
+ * @param {boolean} [hookOn] whether the hook is turned on
  */
-export function waitingForWorker(d, now) {
-  if (d.state !== "pending" || !d.nextAttemptAt) return false;
+export function waitingForWorker(d, now, hookOn = true) {
+  if (!hookOn || d.state !== "pending" || !d.nextAttemptAt) return false;
   return now - new Date(d.nextAttemptAt).getTime() > WORKER_GRACE_MS;
 }
 
@@ -96,11 +98,13 @@ export function waitingForWorker(d, now) {
  * What a delivery's state says in the log: an i18n key and its values.
  * @param {Delivery} d
  * @param {number} now
+ * @param {boolean} [hookOn] whether the hook is turned on: a turned-off hook's deliveries wait until it is on again
  * @returns {{ key: string, params?: Record<string, string | number>, tone: "on" | "danger" | "off" }}
  */
-export function deliveryStatus(d, now) {
+export function deliveryStatus(d, now, hookOn = true) {
   switch (d.state) {
     case "pending":
+      if (!hookOn) return { key: "webhooks.delivery.paused", tone: "off" };
       if (waitingForWorker(d, now)) return { key: "webhooks.delivery.waitingWorker", tone: "off" };
       if (d.attempts === 0) return { key: "webhooks.delivery.queued", tone: "off" };
       return { key: "webhooks.delivery.retrying", params: { at: d.nextAttemptAt ?? "", count: d.attempts }, tone: "danger" };
