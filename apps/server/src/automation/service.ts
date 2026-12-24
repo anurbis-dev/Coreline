@@ -100,7 +100,7 @@ export async function inTx<T>(pool: pg.Pool, schema: LoadedSchema, fn: (c: pg.Po
   }
 }
 
-async function journal(c: pg.ClientBase, actorId: number, id: number, op: "create" | "update" | "delete", changes: Record<string, unknown>): Promise<void> {
+async function journal(c: pg.ClientBase, actorId: number | null, id: number, op: "create" | "update" | "delete", changes: Record<string, unknown>): Promise<void> {
   await bumpMetaVersion(c);
   const { last } = await appendEvents(c, actorId, [{ entityType: EVENT_TYPE, entityId: id, op, projectId: null, changes }]);
   await notifyEvents(c, last);
@@ -118,7 +118,7 @@ export function checkInput(schema: LoadedSchema, input: RuleInput): void {
 }
 
 /** Inserts a checked rule and journals it, in the caller's transaction (which holds meta_version, see `inTx`). */
-export async function insertRule(c: pg.ClientBase, actorId: number, input: RuleInput): Promise<RuleRecord> {
+export async function insertRule(c: pg.ClientBase, actorId: number | null, input: RuleInput): Promise<RuleRecord> {
   const taken = await c.query("SELECT deleted_at FROM automation_rules WHERE key = $1", [input.key]);
   if (taken.rowCount) throw new AutomationError(409, taken.rows[0].deleted_at ? `the key "${input.key}" belonged to a deleted rule; choose another` : `a rule with the key "${input.key}" exists`);
   const position = input.position ?? Number((await c.query("SELECT coalesce(max(position), 0) + 10 AS p FROM automation_rules WHERE deleted_at IS NULL")).rows[0].p);
@@ -131,6 +131,73 @@ export async function insertRule(c: pg.ClientBase, actorId: number, input: RuleI
   const row = r.rows[0] as RuleRow;
   await journal(c, actorId, Number(row.id), "create", { key: [null, row.key], name: [null, row.name], type: [null, row.entity_type], enabled: [null, row.enabled], position: [null, row.position], definition: [null, definition] });
   return toRuleRecord(row, null);
+}
+
+/** Rules per import call: a starter or studio rule set, not a dump. */
+export const IMPORT_LIMIT = 200;
+
+export interface ImportResult {
+  /** The rules made; in a dry run, the inputs that would be (as `from-rollup` answers a dry run). */
+  created: RuleRecord[] | RuleInput[];
+  /** Inputs left out, in order, with why: a key already taken (live or deleted) or a definition that does not fit. */
+  skipped: Array<{ key: string; reason: string }>;
+  dryRun: boolean;
+}
+
+/**
+ * Creates a set of rules (ADR-0096), in order, in one transaction: the starter's `templates/automation-rules.json` on a
+ * fresh server, or the same file on an existing one. A rule whose key is taken, by a live rule or a deleted one (its
+ * key stays reserved), or whose definition does not fit this schema is skipped with the reason, so running it again
+ * adds only rules not there yet and never touches ones an administrator changed. `enabled: false` imports every rule
+ * switched off. A dry run reports the same and writes nothing. `actorId` is null for the server's own starter setup.
+ */
+export async function importRules(pool: pg.Pool, schema: LoadedSchema, actorId: number | null, inputs: readonly RuleInput[], options: { dryRun?: boolean; enabled?: boolean } = {}): Promise<ImportResult> {
+  if (inputs.length > IMPORT_LIMIT) throw new AutomationError(400, `at most ${IMPORT_LIMIT} rules per import`);
+  const dryRun = options.dryRun === true;
+  const plan = async (db: pg.Pool | pg.ClientBase) => {
+    const keys = inputs.map((r) => String(r?.key));
+    const taken = new Map<string, boolean>(
+      (await db.query("SELECT key, deleted_at IS NULL AS live FROM automation_rules WHERE key = ANY($1::text[])", [keys])).rows.map((r: { key: string; live: boolean }) => [r.key, r.live]),
+    );
+    const ok: RuleInput[] = [];
+    const skipped: ImportResult["skipped"] = [];
+    const seen = new Set<string>();
+    for (const input of inputs) {
+      const key = String(input?.key);
+      if (!input || typeof input.key !== "string" || typeof input.name !== "string" || !input.name || typeof input.type !== "string" || !input.definition || typeof input.definition !== "object") {
+        skipped.push({ key, reason: "a rule needs key, name, type and definition" });
+        continue;
+      }
+      if (taken.has(key)) {
+        skipped.push({ key, reason: taken.get(key) ? "a rule with this key exists" : "the key belonged to a deleted rule" });
+        continue;
+      }
+      if (seen.has(key)) {
+        skipped.push({ key, reason: "the key appears twice in the import" });
+        continue;
+      }
+      try {
+        checkInput(schema, input);
+      } catch (e) {
+        if (!(e instanceof AutomationError)) throw e;
+        skipped.push({ key, reason: e.message });
+        continue;
+      }
+      seen.add(key);
+      ok.push(options.enabled === false ? { ...input, enabled: false } : input);
+    }
+    return { ok, skipped };
+  };
+  if (dryRun) {
+    const { ok, skipped } = await plan(pool);
+    return { created: ok, skipped, dryRun };
+  }
+  return inTx(pool, schema, async (c) => {
+    const { ok, skipped } = await plan(c);
+    const created: RuleRecord[] = [];
+    for (const r of ok) created.push(await insertRule(c, actorId, r));
+    return { created, skipped, dryRun };
+  });
 }
 
 export async function updateRule(pool: pg.Pool, schema: LoadedSchema, actorId: number, key: string, patch: RulePatch): Promise<RuleRecord> {

@@ -5,7 +5,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import type pg from "pg";
 import type { LoadedSchema } from "../meta/meta.ts";
 import { convertRollup } from "../automation/from-rollup.ts";
-import { createRule, deleteRule, getRule, listRules, listRuns, orderRules, recentErrors, testRule, updateRule, type RuleInput, type RulePatch } from "../automation/service.ts";
+import { IMPORT_LIMIT, createRule, deleteRule, getRule, importRules, listRules, listRuns, orderRules, recentErrors, testRule, updateRule, type RuleInput, type RulePatch } from "../automation/service.ts";
 
 interface Context {
   pool: pg.Pool;
@@ -107,6 +107,41 @@ export function registerAutomationRoutes(api: FastifyInstance, ctx: Context): vo
     async (req) => {
       const actor = ctx.requireAdmin(req);
       return ctx.withMeta((schema) => testRule(ctx.pool, schema, actor, req.body as Parameters<typeof testRule>[3]));
+    },
+  );
+
+  // A set of rules at once (ADR-0096), such as templates/automation-rules.json: taken keys and rules that do not fit
+  // the schema are skipped with the reason, so a second import adds only what is new.
+  api.post(
+    "/automation/import",
+    {
+      schema: {
+        body: {
+          type: "object",
+          required: ["rules"],
+          additionalProperties: false,
+          properties: {
+            rules: {
+              type: "array",
+              maxItems: IMPORT_LIMIT,
+              items: {
+                type: "object",
+                required: ["key", "name", "type", "definition"],
+                additionalProperties: false,
+                properties: { key: KEY, name: NAME, description: DESCRIPTION, type: KEY, enabled: { type: "boolean" }, definition: { type: "object" } },
+              },
+            },
+            dryRun: { type: "boolean" },
+            enabled: { type: "boolean" },
+          },
+        },
+      },
+    },
+    async (req, reply) => {
+      const actor = ctx.requireAdmin(req);
+      const { rules, dryRun, enabled } = req.body as { rules: RuleInput[]; dryRun?: boolean; enabled?: boolean };
+      const out = await ctx.withMeta((schema) => importRules(ctx.pool, schema, actor, rules, { dryRun: dryRun === true, ...(enabled === false ? { enabled: false } : {}) }), !dryRun);
+      return reply.code(dryRun || out.created.length === 0 ? 200 : 201).send(out);
     },
   );
 
