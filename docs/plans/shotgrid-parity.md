@@ -27,7 +27,7 @@ Gap: none / S (one PR) / M (2–3 PRs) / L (4+ PRs). Advice: take, rethink, skip
 | 11 | Email notifications and digests | Email per rule, daily digest | In-app only (bell, inbox, ADR-0023); no mail code | M | take, but not now (owner, 2026-12-23); one SMTP adapter, digest per person, as notification rules data |
 | 12 | Event triggers, webhooks, scripts | Event daemon (Python), webhooks, action menu items calling URLs | API keys and the CLI (`ct-account.js`, ADR-0012); the journal is the event stream; no webhooks, no automations | M–L | rethink: built-in rules first (owner, 2026-12-23; ADR-0087, `stage/p32-automation-*`), run in the write transaction, then webhooks on journal events with a filter (data); custom menu items calling a URL later; skip a Python daemon |
 | 13 | Client review links | Client Review Site, share a playlist by link | None (no guest accounts or signed share links) | M | take later (owner's 2026-12-02 answer 4); signed read-only link to a playlist on the review screen |
-| 14 | Calculated (formula) fields | Calculated fields with formulas over own fields | Query fields over links (ADR-0070) and summaries; no formula over own fields (e.g. `bid - logged`) | M | take a small expression language in `packages/shared` (same evaluator on server, web, agent; rule 4 spirit), computed on read like query fields |
+| 14 | Calculated (formula) fields | Calculated fields with formulas over own fields | Query fields over links (ADR-0070) and summaries; no formula over own fields (e.g. `bid - logged`) | M | take a small expression language in `packages/shared` (same evaluator on server, web, agent; rule 4 spirit), computed on read like query fields; designed in ADR-0093 (`stage/p36-formula-*`) |
 | 15 | Conditional formatting | Highlight rows or cells by rule | Status pills and colours only | S | take as a page config rule (filter → colour), evaluated with the shared filter evaluator |
 | 16 | Hierarchy navigation | Tree of episodes / sequences / shots beside the grid; "Link" drill-down | Facets by link in the Filters panel, record pages with linked tabs; no tree | S–M | rethink: a "Tree" section kind in the Filters panel (paths already exist) instead of a separate left tree |
 | 17 | Favourite projects and recent records | Favourites, recent projects | Project list from `/api/me/projects`, global search; no favourites or recents | S | take |
@@ -68,7 +68,7 @@ Best practice taken from ShotGrid (menu on the selection), Airtable (right-click
 | 5 | `stage/p31-webhooks-*` (ADR-0091) | (1) ADR; (2) hook model, API, CLI; (3) dispatcher and sender: journal follower, signed, retried by pg-boss, SSRF guard; (4) admin screen |
 | – | `stage/p30-email` | not now (owner, 2026-12-23): (1) SMTP adapter and per-person email setting; (2) digests and email for notification rules |
 | 6 | `stage/p32-grid-polish` | (1) conditional formatting rules; (2) file drop on cells and thumbnails; (3) favourite projects and recents |
-| 7 | `stage/p33-formulas` | ADR; (1) shared expression language with shared test cases; (2) calculated fields in the schema editor |
+| 7 | `stage/p36-formula-*` (ADR-0093) | (1) ADR; (2) shared expression language with shared test cases; (3) formula fields on the server; (4) admin editor; (5) formula values in automation |
 | 8 | later | tree section in the Filters panel, Gantt milestones and critical path, client review links, rates and cost (if the owner wants) |
 
 ### Questions for the owner
