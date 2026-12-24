@@ -24,7 +24,7 @@ import { openSharedLayout } from "./record-layout-editor.js";
 import { linkedColumns, linkFilter, linkingFields, needsProjectSchema, recordHref } from "../../lib/record-paths.js";
 import { saveField } from "../../lib/save.js";
 import { isRolledUp, noteRollupFilter, SIDE_PANEL_MIN } from "../../lib/record-rollup.js";
-import { entityType, loadSchema } from "../../lib/schema.js";
+import { entityType, loadSchema, rereadFields } from "../../lib/schema.js";
 import { keepScroll, navigate, restoredScroll } from "../../lib/router.js";
 import { canDuplicate, hasRelated } from "../../lib/duplicate.js";
 import { duplicateRecords, duplicateWithRelated } from "./duplicate.js";
@@ -325,7 +325,7 @@ export class CtRecordView extends HTMLElement {
         fetchRecords: async (ids) => (await api("POST", "/query", { type: type.key, filter: { field: "id", op: "in", value: ids }, limit: ids.length, ...(columns.length ? { columns } : {}) })).records,
         fetchColumns: columns.length ? async (ids) => (await api("POST", "/columns", { type: type.key, ids, columns })).values : null,
         pool: "record",
-        computed: type.fields.filter((f) => f.computed).map((f) => f.key),
+        computed: rereadFields(type.fields),
       },
     );
     view.addEventListener(CHANGE_EVENT, this.onChange);
@@ -430,8 +430,9 @@ export class CtRecordView extends HTMLElement {
    * @param {unknown} filter
    */
   watch(typeKey, filter) {
-    // The linked type's query fields (ADR-0070): kept through deltas, read again after `columns_stale`.
-    const computed = (/** @type {RecordProps} */ (this.props).schema.entityTypes.find((t) => t.key === typeKey)?.fields ?? []).filter((f) => f.computed).map((f) => f.key);
+    // The linked type's query fields (ADR-0070) and "read" formulas (ADR-0093): kept through deltas, read again after
+    // `columns_stale`. Row-local formulas come with every delta.
+    const computed = rereadFields((/** @type {RecordProps} */ (this.props).schema.entityTypes.find((t) => t.key === typeKey)?.fields ?? []));
     const { view, release } = views.open(
       { type: typeKey, filter, sort: [{ field: "id", dir: "asc" }] },
       {

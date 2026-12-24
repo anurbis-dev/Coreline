@@ -387,30 +387,103 @@ describe("realtime views", { skip: skipWithoutDb }, () => {
     c.close();
   });
 
-  test("formula fields: an edit of the row names it in columns_stale, a filter on one is judged in SQL (ADR-0093)", async () => {
+  test("row-local formula values ride in deltas, catch-up and the write answer, per reader; filters on them in memory (ADR-0093)", async () => {
     const meta = new MetaService(db.pool);
     await meta.createField(null, "task", { key: "double", label: "Double", settings: { formula: "cost * 2" } } as never);
+    await meta.createField(null, "task", { key: "quad", label: "Quad", settings: { formula: "double * 2" } } as never);
+    await meta.createField(null, "task", { key: "label", label: "Label", settings: { formula: "name & \"!\"" } } as never);
+    schema = await meta.load();
+    // A reader who sees the formulas but not the cost they read: null for those, the value for the one over the name.
+    const auth = new AuthService(db.pool);
+    const perms = new PermissionService(db.pool);
+    const bea = await auth.createUser({ login: "bea", name: "Bea", password: "bea-password-1" });
+    await perms.saveRole("lead", "Lead", [{ entityType: "task", ops: ["view"], fields: { view: ["name", "double", "quad", "label"] } }]);
+    await perms.assignRole("lead", { userId: bea.id });
+    tokens.bea = (await auth.login("bea", "bea-password-1"))!.token;
+    const row = async () => Number((await db.pool.query("SELECT version FROM e_task WHERE id = $1", [task1.id])).rows[0].version);
+    // Earlier tests may have renamed the task.
+    const label = `${(await db.pool.query("SELECT data->>'name' AS n FROM e_task WHERE id = $1", [task1.id])).rows[0].n}!`;
+
+    const c = await connect("admin");
+    // The hub notices the new role with the next batch; views start after that.
+    await write([{ op: "create", type: "person", fields: {} }]);
+    await c.next((m) => m.t === "seq" || m.t === "delta");
+    const b = await connect("bea");
+    c.send({ t: "sub", sub: "dear", type: "task", filter: { field: "double", op: "gt", value: 100 } });
+    const start = await c.next((m) => m.t === "view" && m.sub === "dear");
+    assert.equal((start.ids as number[]).includes(task1.id), false);
+    b.send({ t: "sub", sub: "all", type: "task" });
+    await b.next((m) => m.t === "view" && m.sub === "all");
+
+    // The write answer carries the values the evaluator gives, nested formulas included.
+    const w = await write([{ op: "update", type: "task", id: task1.id, version: await row(), fields: { cost: 60 } }]);
+    assert.deepEqual([w.records[0]!.fields.double, w.records[0]!.fields.quad, w.records[0]!.fields.label], [120, 240, label]);
+    // cost 5 → 60: judged in memory, the row comes in with its values and no columns_stale for it.
+    const d = await c.delta("dear");
+    const up = changesOf(d, "dear").find((x) => x.id === task1.id)!;
+    assert.equal(up.op, "upsert");
+    assert.deepEqual([up.record!.fields.double, up.record!.fields.quad], [120, 240]);
+    const bd = changesOf(await b.delta("all"), "all").find((x) => x.id === task1.id)!;
+    assert.equal(bd.record!.fields.cost, undefined);
+    assert.deepEqual([bd.record!.fields.double, bd.record!.fields.quad, bd.record!.fields.label], [null, null, label]);
+
+    // An empty result is an explicit null, so a client does not keep the old value; the row leaves the filtered view.
+    await write([{ op: "update", type: "task", id: task1.id, version: await row(), fields: { cost: null } }]);
+    const gone = await c.delta("dear");
+    assert.deepEqual(changesOf(gone, "dear").map((x) => x.op), ["remove"]);
+    const cleared = changesOf(await b.delta("all"), "all").find((x) => x.id === task1.id)!;
+    assert.ok("double" in cleared.record!.fields && cleared.record!.fields.double === null);
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(c.inbox.some((m) => m.t === "columns_stale" && m.sub === "dear"), false);
+
+    // Catch-up: a re-subscription with `since` brings the changed records stamped.
+    const since = Number((await db.pool.query("SELECT seq FROM journal_counter")).rows[0].seq);
+    await write([{ op: "update", type: "task", id: task1.id, version: await row(), fields: { cost: 7 } }]);
+    await c.delta("dear").catch(() => null);
+    c.send({ t: "sub", sub: "again", type: "task", since });
+    await c.next((m) => m.t === "view" && m.sub === "again");
+    const caught = changesOf(await c.delta("again"), "again").find((x) => x.id === task1.id)!;
+    assert.deepEqual([caught.record!.fields.double, caught.record!.fields.quad], [14, 28]);
+
+    // The values equal what a fresh read gives.
+    const read = await app.inject({ method: "POST", url: "/api/query", headers: { authorization: `Bearer ${tokens.admin}` }, payload: { type: "task", filter: { field: "id", op: "is", value: task1.id } } });
+    const fresh = read.json().records[0].fields;
+    assert.deepEqual([fresh.double, fresh.quad, fresh.label], [caught.record!.fields.double, caught.record!.fields.quad, caught.record!.fields.label]);
+
+    await write([{ op: "update", type: "task", id: task1.id, version: await row(), fields: { cost: 5 } }]);
+    await meta.retireField(null, "task", "quad");
+    await meta.retireField(null, "task", "double");
+    await meta.retireField(null, "task", "label");
+    schema = await meta.load();
+    c.close();
+    b.close();
+  });
+
+  test("formulas through links: an edit of the row names it in columns_stale, a filter on one is judged in SQL (ADR-0093)", async () => {
+    const meta = new MetaService(db.pool);
     await meta.createField(null, "task", { key: "shot_code", label: "Shot code", settings: { formula: "entity.code" } } as never);
     schema = await meta.load();
     const c = await connect("admin");
-    c.send({ t: "sub", sub: "dear", type: "task", filter: { field: "double", op: "gt", value: 100 } });
-    const start = (await c.next((m) => m.t === "view" && m.sub === "dear")).ids as number[];
+    c.send({ t: "sub", sub: "codes", type: "task", filter: { field: "shot_code", op: "is", value: "sh010b" } });
+    const start = (await c.next((m) => m.t === "view" && m.sub === "codes")).ids as number[];
     assert.equal(start.includes(task1.id), false);
+    c.send({ t: "sub", sub: "all", type: "task" });
+    await c.next((m) => m.t === "view" && m.sub === "all");
     const row = async () => Number((await db.pool.query("SELECT version FROM e_task WHERE id = $1", [task1.id])).rows[0].version);
-    // cost 5 → 60: the formula's value is not in the record, so membership comes from SQL.
-    await write([{ op: "update", type: "task", id: task1.id, version: await row(), fields: { cost: 60 } }]);
-    await c.next((m) => (m.t === "delta" && changesOf(m, "dear").some((x) => x.op === "upsert" && x.id === task1.id)) || (m.t === "view" && m.sub === "dear" && (m.ids as number[]).includes(task1.id)));
-    const own = await c.next((m) => m.t === "columns_stale" && m.sub === "dear" && Array.isArray(m.ids) && (m.ids as number[]).includes(task1.id), 4000);
+    // A delta carries no value for it: the client re-reads the row.
+    await write([{ op: "update", type: "task", id: task1.id, version: await row(), fields: { cost: 6 } }]);
+    const d = changesOf(await c.delta("all"), "all").find((x) => x.id === task1.id)!;
+    assert.equal("shot_code" in d.record!.fields, false);
+    const own = await c.next((m) => m.t === "columns_stale" && m.sub === "all" && Array.isArray(m.ids) && (m.ids as number[]).includes(task1.id), 4000);
     assert.ok(own);
-    // A formula through a link goes stale with the linked type.
-    c.send({ t: "sub", sub: "codes", type: "task" });
-    await c.next((m) => m.t === "view" && m.sub === "codes");
+    // A formula through a link goes stale with the linked type, and a view filtered by it is sent again.
     const shotRow = (await db.pool.query("SELECT id, version FROM e_shot WHERE id = 1")).rows[0];
     await write([{ op: "update", type: "shot", id: Number(shotRow.id), version: Number(shotRow.version), fields: { code: "sh010b" } }]);
-    const linked = await c.next((m) => m.t === "columns_stale" && m.sub === "codes" && Array.isArray(m.types) && (m.types as string[]).includes("shot"), 4000);
+    const linked = await c.next((m) => m.t === "columns_stale" && m.sub === "all" && Array.isArray(m.types) && (m.types as string[]).includes("shot"), 4000);
     assert.ok(linked);
+    const again = await c.next((m) => m.t === "view" && m.sub === "codes" && (m.ids as number[]).includes(task1.id), 4000);
+    assert.ok(again);
     await write([{ op: "update", type: "task", id: task1.id, version: await row(), fields: { cost: 5 } }]);
-    await meta.retireField(null, "task", "double");
     await meta.retireField(null, "task", "shot_code");
     schema = await meta.load();
     c.close();

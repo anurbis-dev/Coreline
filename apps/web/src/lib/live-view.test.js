@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { LiveView } from "./live-view.js";
+import { rereadFields } from "./schema.js";
 
 /** @param {number} id @param {number} version @param {string} [name] */
 const rec = (id, version, name = `r${id}`) => ({ type: "task", id, version, projectId: 1, fields: { name } });
@@ -147,6 +148,40 @@ test("query field values survive deltas and the shown rows are read again when s
   view.apply({ t: "columns_stale", ids: [2] });
   await new Promise((r) => setTimeout(r, 0));
   assert.deepEqual(asked[2], [2]);
+});
+
+test("row-local formula values are taken from deltas, read formulas are kept and read again (ADR-0093)", async () => {
+  const fields = /** @type {import("./schema.js").Field[]} */ ([
+    { key: "name", type: "text" },
+    { key: "double", type: "number", computed: true, formula: "local" },
+    { key: "shot_code", type: "text", computed: true, formula: "read" },
+    { key: "n_notes", type: "number", computed: true },
+  ]);
+  const computed = rereadFields(fields);
+  assert.deepEqual(computed, ["shot_code", "n_notes"]);
+  /** @type {number[][]} */
+  const asked = [];
+  const view = new LiveView(
+    async (ids) => {
+      asked.push(ids);
+      return ids.map((id) => ({ ...rec(id, 3), fields: { name: "r", double: null, shot_code: "sh020", n_notes: 1 } }));
+    },
+    null,
+    computed,
+  );
+  view.active = true;
+  view.apply({ t: "view", seq: 1, ids: [1] });
+  view.put({ ...rec(1, 1), fields: { name: "r", double: 10, shot_code: "sh010", n_notes: 1 } });
+  view.shown = [0, 1];
+  // A delta with the stamped value (an explicit null when empty) replaces it; the read formula keeps its old value.
+  view.apply({ t: "delta", seq: 2, changes: [{ sub: "v1", op: "upsert", id: 1, record: { ...rec(1, 2), fields: { name: "r", double: null } } }] });
+  assert.deepEqual(view.records.get(1)?.fields, { name: "r", double: null, shot_code: "sh010", n_notes: 1 });
+  assert.equal(view.unverified.has(1), true);
+  // The server names the edited row for the read formula: only then is it read again.
+  view.apply({ t: "columns_stale", ids: [1] });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(asked, [[1]]);
+  assert.equal(view.records.get(1)?.fields.shot_code, "sh020");
 });
 
 test("query field values are read again after a reconnect and after a stale notice during a read (ADR-0070)", async () => {

@@ -132,13 +132,22 @@ export function computedFieldTypes(schema: LoadedSchema, access: Access | undefi
 }
 
 /**
- * Types behind the computed fields a filter names, on the record or at the end of a path: for a formula field the type
- * that holds it too, since its value changes with an edit of the record itself.
+ * A condition on a row-local formula of the record itself, not at the end of a path (ADR-0093, step 3b): realtime
+ * stamps its value into the record, so it is judged in memory like a stored field.
  */
-export function filterComputedTypes(schema: LoadedSchema, access: Access | undefined, filter: ResolvedFilter): Set<string> {
+export function rowLocalCondition(c: ResolvedCondition): boolean {
+  return c.steps.length === 0 && c.field.formula === "local";
+}
+
+/**
+ * Types behind the computed fields a filter names, on the record or at the end of a path: for a formula field the type
+ * that holds it too, since its value changes with an edit of the record itself. With `rowLocal: false`, conditions on
+ * the record's own row-local formulas are left out (realtime judges those in memory).
+ */
+export function filterComputedTypes(schema: LoadedSchema, access: Access | undefined, filter: ResolvedFilter, opts: { rowLocal?: boolean } = {}): Set<string> {
   const out = new Set<string>();
   for (const c of conditions(filter)) {
-    if (!c.field.computed) continue;
+    if (!c.field.computed || (opts.rowLocal === false && rowLocalCondition(c))) continue;
     for (const t of computedFieldTypes(schema, access, c.owner, c.field.key)) out.add(t);
     if (c.field.formula) out.add(c.owner);
   }

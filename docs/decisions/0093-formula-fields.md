@@ -275,6 +275,18 @@ Step 3 is delivered in two PRs: **3a** (`stage/p36-formula-fields`: migration, m
 - **Schema import** creates formula fields after query fields, in rounds, so one reading another in the same document waits for it.
 - **The SQL of nested computed fields**: one `computedSql(ctx, alias, owner, def)` (`apps/server/src/data/computed.ts`) serves query and formula fields to the select list, filters, sorts, aggregation and nested references, with the per-reader null decided transitively (`formulaReadable`, cached per access).
 
+## Amendment 2026-12-24: row-local formulas in realtime (step 3b)
+
+Built as the Realtime section describes; where it and this section differ, this section holds.
+
+- **One helper module**, `apps/server/src/data/formula-values.ts`: `withFormulaValues(type, record)` stamps every row-local formula of the type into a stored record with the shared evaluator and `formulaValue` (nested formulas first, so an outer one reads their rounded values as the SQL does), every key present, `null` for an empty result; `recordForReader(schema, access, record)` cuts a stamped record to the reader's fields and nulls the row-local formulas whose operands they may not all see (`formulaReadable`; the list is cached per reader, schema version and type); `servedRecord` does both.
+- **Where**: the hub stamps in `loadRecords`, once per batch for every subscriber, and every record it sends (deltas, catch-up after `since`, membership refreshes, recomputed views) goes through `recordForReader`. The write answer and the record in a 409 go through `servedRecord` (`write.ts`), with or without an access. The agent caches what deltas carry, so it holds the values too.
+- **Filters on the record's own row-local formulas are judged in memory**, on the reader's record (so a hidden operand gives null, as in SQL); a filter or sort on them no longer makes the view re-sent after a change (`filterComputedTypes(…, { rowLocal: false })`). A sort by one behaves as a sort by a stored field: a changed row stays in place until the view is subscribed again. A row-local formula at the end of a path is still judged in SQL.
+- **`formulaOwn`** (the edited row named in `columns_stale`) now covers only formulas of kind `read`.
+- **The web client** keeps old values and re-reads only for `rereadFields(type.fields)` (`apps/web/src/lib/schema.js`): query fields and `read` formulas. `formula: "local" | "read"` is in the client's field type.
+- **Measured** (`docs/benchmarks/2026-12-24-formula-realtime.md`): delivery with five row-local formulas for 500 clients within the noise of the same run without them; stamping 3.5–5.7 µs a record.
+- **Not in 3b**: the client re-reading `today()` formulas and re-subscribing views filtered by one when the reader's local date changes (they refresh on the next subscription and after a change of the row, as before).
+
 ## Consequences
 
 - One expression language serves formula fields and automation values; filters stay the one condition language. The JavaScript evaluator and the SQL compiler are held together by shared cases, as the filter language is.

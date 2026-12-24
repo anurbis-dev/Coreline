@@ -11,6 +11,8 @@ import { facetCounts, runAggregates } from "./aggregate.ts";
 import { exportSchema, importSchema } from "../meta/transfer.ts";
 import { checkFormulaValues } from "./formula-check.ts";
 import { computedFieldTypes, todayIn } from "./computed.ts";
+import { localFormulas, servedRecord } from "./formula-values.ts";
+import { rowToRecord, selectColumns } from "./records.ts";
 import { compileRule } from "../automation/rules.ts";
 import { AuthService, type User } from "../auth/auth.ts";
 import { adminAccess, PermissionService, type Access } from "../auth/permissions.ts";
@@ -266,6 +268,43 @@ describe("formula fields", { skip: skipWithoutDb }, () => {
     assert.deepEqual([...event.types].sort(), ["shot", "task"]);
     await meta.updateField(null, "task", "shot_frames", { settings: { formula: "entity.frames" } });
     await reload();
+  });
+
+  test("stamped row-local values equal the SQL read for every reader (step 3b)", async () => {
+    // As realtime and the write answer serve them: stored records stamped by the shared evaluator, cut per reader.
+    for (const type of ["shot", "task"]) {
+      const meta_ = schema.types.get(type)!;
+      const local = [...localFormulas(meta_)].map((f) => f.def.key);
+      assert.ok(local.length >= 2, type);
+      const rows = (await db.pool.query(`SELECT ${selectColumns(meta_)} FROM "${meta_.table}" ORDER BY id`)).rows;
+      for (const who of [undefined, "nobid", "money", "noshots"]) {
+        const a = who ? await access(who) : undefined;
+        const fresh = await read(type, a);
+        // Rows the reader may see (a row condition hides some); realtime only serves those.
+        const byId = new Map(rows.map((r) => [Number(r.id), r]));
+        const served = fresh.map((f) => servedRecord(schema, a, rowToRecord(meta_, byId.get(Number(f.id))!)).fields);
+        for (const [i, f] of fresh.entries())
+          for (const key of local) {
+            assert.equal(key in served[i]!, key in f, `${type}.${key} for ${who ?? "everyone"}: present`);
+            if (key in f) assert.deepEqual(served[i]![key], f[key], `${type}.${key} #${i} for ${who ?? "everyone"}`);
+          }
+      }
+    }
+    // Nested formulas are stamped after what they read; read formulas are left out (deltas carry none).
+    const shot = servedRecord(schema, undefined, rowToRecord(schema.types.get("shot")!, (await db.pool.query(`SELECT ${selectColumns(schema.types.get("shot")!)} FROM e_shot WHERE id = $1`, [ids.s1])).rows[0]));
+    assert.deepEqual([shot.fields.frames, shot.fields.label, "busy" in shot.fields], [100, "s1-100", false]);
+    // A reader who sees a formula but not an operand gets an explicit null, never the value.
+    const nobid = await access("nobid");
+    const task = rowToRecord(schema.types.get("task")!, (await db.pool.query(`SELECT ${selectColumns(schema.types.get("task")!)} FROM e_task WHERE id = $1`, [ids.anim])).rows[0]);
+    const cut = servedRecord(schema, nobid, task).fields;
+    assert.ok("remaining" in cut && cut.remaining === null && cut.over === null && !("bid" in cut) && !("margin" in cut));
+    assert.equal(cut.done, false);
+    // The write answer is stamped the same way (servedRecord, as for a reader with an access).
+    const w = await applyBatch(db.pool, schema, null, [{ op: "update", type: "task", id: ids.light!, fields: { spent: 0.25 } }]);
+    assert.deepEqual([w.records[0]!.fields.remaining, w.records[0]!.fields.over, w.records[0]!.fields.done], [0.75, false, false]);
+    const admin = await applyBatch(db.pool, schema, null, [{ op: "update", type: "task", id: ids.light!, fields: { spent: null } }]);
+    assert.deepEqual([admin.records[0]!.fields.remaining, admin.records[0]!.fields.over], [1, null]);
+    assert.ok("over" in admin.records[0]!.fields);
   });
 
   test("formula fields cannot trigger rules or webhooks", () => {
