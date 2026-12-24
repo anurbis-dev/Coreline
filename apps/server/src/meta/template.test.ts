@@ -14,7 +14,7 @@ const readTemplate = () => readJson("../../../../templates/production-schema.jso
 const readPreviousTemplate = () => readJson("./fixtures/production-schema-0044.json");
 const ADDED_LISTS: string[] = [];
 const ADDED_TYPES: string[] = ["task_template", "task_template_item", "booking"]; // ADR-0058, ADR-0064
-const ADDED_FIELDS: string[] = ["note.links", "project.banner", "task.dependency_terms", "task.milestone", "task.pauses", "time_log.cost", "project.budget", "shot.budget", "asset.budget", ...["shot", "asset", "task"].flatMap((t) => [`${t}.latest_version_code`, `${t}.latest_version_status`])]; // ADR-0096: latest version query fields; ADR-0088: money fields; ADR-0067: several links per note; ADR-0071: split tasks; ADR-0075: dependency types, milestones; ADR-0078: project banner
+const ADDED_FIELDS: string[] = ["note.links", "project.banner", "task.dependency_terms", "task.milestone", "task.pauses", "time_log.cost", "project.budget", "shot.budget", "asset.budget", ...["shot", "asset", "task"].flatMap((t) => [`${t}.latest_version_code`, `${t}.latest_version_status`, `${t}.latest_version`])]; // ADR-0097: latest version link; ADR-0096: latest version query fields; ADR-0088: money fields; ADR-0067: several links per note; ADR-0071: split tasks; ADR-0075: dependency types, milestones; ADR-0078: project banner
 // Types switched on in new projects since: an import adds, it does not change an existing type's switch, so an upgraded
 // server keeps it off until an administrator turns it on.
 const SWITCHED_ON: string[] = ["time_log"]; // ADR-0059
@@ -80,7 +80,7 @@ describe("production schema template", { skip: skipWithoutDb }, () => {
     assert.equal(field("version", "first_frame").filterable, true);
     assert.equal(field("version", "last_frame").filterable, true);
     // New fields come after the old ones, as createField places them on an upgraded server.
-    assert.deepEqual(type("shot").fields.slice(-6).map((f) => f.key), ["head_in", "tail_out", "cut_order", "budget", "latest_version_code", "latest_version_status"]);
+    assert.deepEqual(type("shot").fields.slice(-7).map((f) => f.key), ["head_in", "tail_out", "cut_order", "budget", "latest_version_code", "latest_version_status", "latest_version"]);
     // Money (ADR-0088): the cost only finance holders see and only the server writes.
     assert.deepEqual(field("time_log", "cost").settings, { currency: "USD", finance: true, readOnly: true });
   });
@@ -97,6 +97,10 @@ describe("production schema template", { skip: skipWithoutDb }, () => {
       // The derived status field takes the version's status list, so pills and filters match the version page.
       assert.equal(status.def.type, "status");
       assert.equal(status.settings.statusList, "version_status");
+      // The latest version itself, as a link (ADR-0097).
+      const link = fields.get("latest_version")!;
+      assert.deepEqual([link.def.computed, link.def.type, link.def.targets], [true, "entity", ["version"]]);
+      assert.deepEqual(link.settings.query, { type: "version", via, op: "latest" });
     }
   });
 

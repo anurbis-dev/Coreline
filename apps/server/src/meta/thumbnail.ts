@@ -56,7 +56,8 @@ export function checkThumbnailSources(schema: LoadedSchema, typeKey: string, sou
       const via = child?.fields.get(String(l.via));
       const field = child?.fields.get(String(l.field));
       if (!child) errors.push(`${at}: unknown entity type "${String(l.type)}"`);
-      else if (!via || (via.def.type !== "entity" && via.def.type !== "multi_entity") || !via.def.targets?.includes(typeKey))
+      // A computed link (a query field's latest record, ADR-0097) has no stored value to look records up by.
+      else if (!via || via.def.computed || (via.def.type !== "entity" && via.def.type !== "multi_entity") || !via.def.targets?.includes(typeKey))
         errors.push(`${at}: "${String(l.type)}.${String(l.via)}" is not a link to "${typeKey}"`);
       else if (!field || !FILE_TYPES.has(field.def.type)) errors.push(`${at}: "${String(l.field)}" is not an image or file field of "${String(l.type)}"`);
       else if (l.filter !== undefined) {

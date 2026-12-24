@@ -29,7 +29,7 @@ import { keepScroll, navigate, restoredScroll } from "../../lib/router.js";
 import { canDuplicate, hasRelated } from "../../lib/duplicate.js";
 import { duplicateRecords, duplicateWithRelated } from "./duplicate.js";
 import { currentUser } from "../../lib/session.js";
-import { THUMBNAIL_COLUMN, THUMBNAIL_KEY } from "../../lib/thumbnails.js";
+import { THUMBNAIL_COLUMN, THUMBNAIL_KEY, isLatestRecord, linkPicture, linkThumbnailColumn } from "../../lib/thumbnails.js";
 import { checkItem, chip, iconButton } from "../../ui/controls.js";
 import { editField, fieldText, fieldView, formulaMarker, isEditable } from "../../ui/fields.js";
 import { icon } from "../../ui/icons.js";
@@ -300,6 +300,8 @@ export class CtRecordView extends HTMLElement {
         this.editing = false;
         this.schedule();
       },
+      // Only for the page's own record: rows of other types in its tabs share this context, not its columns.
+      linkPicture: (record, field) => (record.type === type.key ? linkPicture(this.view?.columns, record.id, field.key) : undefined),
     };
     this.failure = null;
     this.absence = null;
@@ -317,7 +319,13 @@ export class CtRecordView extends HTMLElement {
     this.layouts = loadLayouts(type, this.linkTabs().map((x) => x.tab));
     this.shared = null;
     void this.loadShared();
+    // The record's thumbnail, and those of the records its latest-record query fields link to (ADR-0097).
+    /** @type {object[]} */
     const columns = type.thumbnailSources?.length ? [THUMBNAIL_COLUMN] : [];
+    for (const f of usedFields(type.fields)) {
+      const spec = isLatestRecord(f) ? linkThumbnailColumn(schema, f) : null;
+      if (spec && columns.length < 10) columns.push(spec);
+    }
     // Records opened recently are still live in the view cache (ADR-0046): going back to one shows it at once.
     const { view, release } = views.open(
       { type: type.key, filter: { field: "id", op: "is", value: id }, ...(columns.length ? { columns } : {}) },

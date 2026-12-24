@@ -295,3 +295,14 @@ test("formulas reading formulas: classification, cycles, depth and size (ADR-009
   const sized = analyzeFormula(r.formula, "task", null, wideLookup);
   assert.ok(!sized.ok && sized.errors[0]!.code === "formula.error.expandedTooLarge" && sized.errors[0]!.params.max === FORMULA_EXPANDED_NODES);
 });
+
+test("a computed link (ADR-0097) is tested with isblank but is no path hop", () => {
+  const schema: Schema = {
+    shot: { key: "shot", fields: [{ key: "latest", type: "entity", targets: ["version"], computed: true }] },
+    version: { key: "version", fields: [{ key: "code", type: "text" }] },
+  };
+  assert.ok(checkFormula("isblank({latest})", schema, "shot").ok);
+  const hop = checkFormula("{latest.code}", schema, "shot");
+  assert.ok(!hop.ok);
+  assert.equal(hop.errors[0]!.code, "formula.error.computedLink");
+});

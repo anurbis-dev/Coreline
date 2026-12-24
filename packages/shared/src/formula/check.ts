@@ -283,6 +283,8 @@ export function checkFormula(source: string, schema: Schema, entityType: string)
         return { kind: "ref", type: formulaTypeOf(def), ...r, at: node.at, length: node.length };
       }
       if (def.type !== "entity") return fail(segment, "formula.error.notALink", { field: segment.key });
+      // A query field's latest record (ADR-0097) is computed per reader: paths do not go through it.
+      if (def.computed) return fail(segment, "formula.error.computedLink", { field: segment.key });
       const targets = def.targets ?? [];
       const to = segment.hint ?? (targets.length === 1 ? targets[0] : undefined);
       if (to === undefined) return fail(segment, "formula.error.linkNeedsType", { field: segment.key });

@@ -42,7 +42,7 @@ export function notesOf(schema) {
 export function noteAnchor(notes, typeKey) {
   if ((notes.about?.targets ?? []).includes(typeKey)) return notes.about;
   const others = notes.type.fields.filter(
-    (f) => f.enabled !== false && f.type === "entity" && ![NOTE.about, NOTE.author, NOTE.replyTo, "project"].includes(f.key) && (f.targets ?? []).includes(typeKey),
+    (f) => f.enabled !== false && f.type === "entity" && !f.computed && ![NOTE.about, NOTE.author, NOTE.replyTo, "project"].includes(f.key) && (f.targets ?? []).includes(typeKey),
   );
   return others.length === 1 ? (others[0] ?? null) : null;
 }

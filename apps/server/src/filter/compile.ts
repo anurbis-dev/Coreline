@@ -226,7 +226,8 @@ export function compileFilter(filter: ResolvedFilter, storage: StorageResolver, 
   }
 
   function entityLeaf(alias: string, owner: string, def: FieldDef, op: Operator, value: unknown): string {
-    const link = linkExprs(alias, owner, def);
+    // A query field's latest record (ADR-0097): its expression is the linked id, of its one target type.
+    const link = isComputedStorage(storage.field(owner, def)) ? { id: valueExpr(alias, owner, def).expr } : linkExprs(alias, owner, def);
     if (op === "is_null") return `(${link.id} IS NULL)`;
     const match = (ref: EntityRef) =>
       link.type ? `(${link.id} = ${param(ref.id, "bigint")} AND ${link.type} = ${param(ref.type, "text")})` : `(${link.id} = ${param(ref.id, "bigint")})`;

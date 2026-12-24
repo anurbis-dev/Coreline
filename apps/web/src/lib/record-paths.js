@@ -29,7 +29,8 @@ export function linkingFields(schema, typeKey) {
   for (const type of schema.entityTypes) {
     if (type.enabled === false) continue;
     for (const field of type.fields) {
-      if (field.builtin || field.enabled === false || (field.type !== "entity" && field.type !== "multi_entity")) continue;
+      // A computed link (a query field's latest record, ADR-0097) gives no tab: it repeats a stored link the other way.
+      if (field.builtin || field.computed || field.enabled === false || (field.type !== "entity" && field.type !== "multi_entity")) continue;
       if ((field.targets ?? []).includes(typeKey)) out.push({ type, field });
     }
   }
