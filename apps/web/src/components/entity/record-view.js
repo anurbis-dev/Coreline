@@ -31,7 +31,7 @@ import { duplicateRecords, duplicateWithRelated } from "./duplicate.js";
 import { currentUser } from "../../lib/session.js";
 import { THUMBNAIL_COLUMN, THUMBNAIL_KEY } from "../../lib/thumbnails.js";
 import { checkItem, chip, iconButton } from "../../ui/controls.js";
-import { editField, fieldText, fieldView, isEditable } from "../../ui/fields.js";
+import { editField, fieldText, fieldView, formulaMarker, isEditable } from "../../ui/fields.js";
 import { icon } from "../../ui/icons.js";
 import { openMenu } from "../../ui/popover.js";
 import { showError, showUndo } from "../../ui/toast.js";
@@ -1168,7 +1168,7 @@ export class CtRecordView extends HTMLElement {
         "dl",
         { class: "ct-record__fields" },
         // Each label opens its field's history (ADR-0068).
-        shown.map((f) => h("div", { class: "ct-record__field" }, h("dt", { class: "ct-record__label" }, h("span", { class: "ct-record__label-text" }, f.label), hasHistory(f) ? historyButton(ctx.schema, record, f) : null), this.valueCell(f, record, ctx, "dd"))),
+        shown.map((f) => h("div", { class: "ct-record__field" }, h("dt", { class: "ct-record__label" }, h("span", { class: "ct-record__label-text" }, f.label), formulaMarker(f), hasHistory(f) ? historyButton(ctx.schema, record, f) : null), this.valueCell(f, record, ctx, "dd"))),
       );
     // The shared layout's sections (ADR-0069); fields no section names come last, folded, so none is hidden.
     const sections = this.shared?.page?.layout.sections;

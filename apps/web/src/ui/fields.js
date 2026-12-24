@@ -41,6 +41,15 @@ export function isEditable(field) {
 }
 
 /**
+ * The small "ƒ" beside a formula field's label (ADR-0093): why its cells cannot be edited. Null for other fields.
+ * @param {Field} field
+ */
+export function formulaMarker(field) {
+  if (!field.formula && typeof field.settings?.formula !== "string") return null;
+  return h("span", { class: "ct-formula-marker", title: t("formulaField.marker"), "aria-label": t("formulaField.marker"), role: "img" }, "ƒ");
+}
+
+/**
  * The value as plain text.
  * @param {Schema} schema
  * @param {Field} field

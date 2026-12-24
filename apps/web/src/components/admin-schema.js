@@ -4,6 +4,7 @@ import { t } from "../i18n/index.js";
 import { api } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
 import { rollupEditor } from "./admin-rollup.js";
+import { addFormulaField, editFormulaField } from "./admin-formula-field.js";
 import { addQueryField, editQueryField, querySummary } from "./admin-query-field.js";
 import { choicesEditor, confirmAction, errorText, openForm, FormError } from "../lib/form.js";
 import { filterableBlock, JOB_POLL_MS, jobRunning, jobsByField, jobText, NOT_FILTERABLE } from "../lib/admin-settings.js";
@@ -21,6 +22,8 @@ import { defaultChoices, defaultKind, defaultShown, defaultToForm, formToDefault
 
 /** The choice, after the stored types, that adds a query field (ADR-0070): computed, with a derived type. */
 const QUERY_CHOICE = "query";
+/** The choice that adds a formula field (ADR-0093): computed from the record's own fields and its links. */
+const FORMULA_CHOICE = "formula";
 
 /** Field types offered when adding a field, in the order people look for them. */
 const FIELD_TYPES = ["text", "longtext", "number", "percent", "currency", "duration", "timecode", "checkbox", "date", "datetime", "date_ranges", "link_terms", "enum", "multi_enum", "status", "entity", "multi_entity", "tags", "url", "email", "color", "file", "image"];
@@ -381,7 +384,7 @@ export async function renderFields(el, typeKey) {
                 h("button", { type: "button", class: "ct-button ct-button--quiet", "data-reorder": "", "aria-label": t("form.moveDown"), disabled: i === own.length - 1, onclick: () => void move(i, 1) }, "↓"),
                 button(t("admin.edit"), () =>
                   void (f.settings?.formula !== undefined
-                    ? editFormulaField(type, f)
+                    ? editFormulaField(schema, type, f, typeLabel, projectDefaultInput)
                     : f.computed
                       ? editQueryField(schema, type, f, typeLabel, projectDefaultInput)
                       : editField(schema, type, f)
@@ -777,7 +780,7 @@ export async function addField(schema, type) {
         key: "type",
         label: t("admin.fieldTypeQuestion"),
         type: "select",
-        options: [...FIELD_TYPES.map((x) => ({ value: x, label: typeLabel(x) })), { value: QUERY_CHOICE, label: t("queryField.choice") }],
+        options: [...FIELD_TYPES.map((x) => ({ value: x, label: typeLabel(x) })), { value: QUERY_CHOICE, label: t("queryField.choice") }, { value: FORMULA_CHOICE, label: t("formulaField.choice") }],
       },
     ],
     submit: async (v) => {
@@ -786,6 +789,7 @@ export async function addField(schema, type) {
   });
   if (!picked) return false;
   if (fieldType === QUERY_CHOICE) return addQueryField(schema, type, typeLabel, projectDefaultInput);
+  if (fieldType === FORMULA_CHOICE) return addFormulaField(schema, type, typeLabel, projectDefaultInput);
   return openForm({
     title: t("admin.addFieldOfType", { type: typeLabel(fieldType) }),
     fields: [
@@ -816,23 +820,6 @@ export async function addField(schema, type) {
         ...(Object.keys(settings).length ? { settings } : {}),
       });
     },
-  });
-}
-
-/**
- * Label and description of a formula field (ADR-0093). The formula itself is edited from the CLI or the API until the
- * formula editor lands (step 4); it is sent only when asked, so this form never re-checks it.
- * @param {EntityType} type
- * @param {Field} field
- */
-function editFormulaField(type, field) {
-  return openForm({
-    title: t("admin.editField", { name: field.label }),
-    fields: [
-      { key: "label", label: t("admin.label"), type: "text", required: true, value: field.label },
-      { key: "description", label: t("admin.description"), type: "textarea", value: field.description, hint: t("formulaField.editHint") },
-    ],
-    submit: (v) => api("PATCH", `/schema/entity-types/${type.key}/fields/${field.key}`, { label: v.label, description: v.description }),
   });
 }
 
