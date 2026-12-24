@@ -187,6 +187,7 @@ class Parser {
     return { at: left.at, length: right.at + right.length - left.at };
   }
 
+  /** Each parenthesized expression and each function argument is one level of nesting (the whole formula is the first). */
   private expr(): FormulaNode {
     this.enter(this.peek());
     try {
@@ -215,13 +216,8 @@ class Parser {
   private not(): FormulaNode {
     if (this.keyword("not")) {
       const t = this.next();
-      this.enter(t);
-      try {
-        const arg = this.not();
-        return this.make({ kind: "unary", op: "not", arg, ...this.span(t, arg) });
-      } finally {
-        this.leave();
-      }
+      const arg = this.not();
+      return this.make({ kind: "unary", op: "not", arg, ...this.span(t, arg) });
     }
     return this.cmp();
   }
@@ -252,13 +248,8 @@ class Parser {
   private unary(): FormulaNode {
     if (this.isOp("-")) {
       const t = this.next();
-      this.enter(t);
-      try {
-        const arg = this.unary();
-        return this.make({ kind: "unary", op: "-", arg, ...this.span(t, arg) });
-      } finally {
-        this.leave();
-      }
+      const arg = this.unary();
+      return this.make({ kind: "unary", op: "-", arg, ...this.span(t, arg) });
     }
     return this.primary();
   }
@@ -306,22 +297,17 @@ class Parser {
 
   private call(): FormulaNode {
     const name = this.next();
-    this.enter(name);
-    try {
-      this.expect("(");
-      const args: FormulaNode[] = [];
-      if (!this.isOp(")")) {
-        for (;;) {
-          args.push(this.expr());
-          if (!this.isOp(",")) break;
-          this.next();
-        }
+    this.expect("(");
+    const args: FormulaNode[] = [];
+    if (!this.isOp(")")) {
+      for (;;) {
+        args.push(this.expr());
+        if (!this.isOp(",")) break;
+        this.next();
       }
-      const close = this.expect(")");
-      return this.make({ kind: "call", name: name.text.toLowerCase(), args, ...this.span(name, close) });
-    } finally {
-      this.leave();
     }
+    const close = this.expect(")");
+    return this.make({ kind: "call", name: name.text.toLowerCase(), args, ...this.span(name, close) });
   }
 
   private path(): PathSegment[] {

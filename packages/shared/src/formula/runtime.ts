@@ -45,6 +45,43 @@ export function numberText(x: number, digits: number): string | null {
   return x < 0 && k > 0 ? `-${body}` : body;
 }
 
+/**
+ * contains() ignores case by one fixed table on both sides, never by the database collation or the locale: ASCII,
+ * Latin-1, Greek (final sigma counts as sigma) and Cyrillic capitals map to their small letters, one code point to
+ * one. SQL applies it with translate(); everything outside the table compares exactly.
+ */
+function caseTable(): [string, string] {
+  let upper = "";
+  let lower = "";
+  const range = (from: number, to: number, shift: number, skip: readonly number[] = []) => {
+    for (let c = from; c <= to; c++) {
+      if (skip.includes(c)) continue;
+      upper += String.fromCodePoint(c);
+      lower += String.fromCodePoint(c + shift);
+    }
+  };
+  range(0x41, 0x5a, 0x20); // A–Z
+  range(0xc0, 0xde, 0x20, [0xd7]); // À–Þ without ×
+  range(0x391, 0x3a9, 0x20, [0x3a2]); // Α–Ω (U+03A2 is unassigned)
+  range(0x386, 0x386, 0x26); // Ά
+  range(0x388, 0x38a, 0x25); // Έ Ή Ί
+  range(0x38c, 0x38c, 0x40); // Ό
+  range(0x38e, 0x38f, 0x3f); // Ύ Ώ
+  range(0x3c2, 0x3c2, 0x1); // ς → σ
+  range(0x400, 0x40f, 0x50); // Ѐ–Џ
+  range(0x410, 0x42f, 0x20); // А–Я
+  range(0x490, 0x490, 0x1); // Ґ
+  return [upper, lower];
+}
+export const [CASE_UPPER, CASE_LOWER] = caseTable();
+const CASE_MAP: ReadonlyMap<string, string> = new Map([...CASE_UPPER].map((c, i) => [c, [...CASE_LOWER][i]!]));
+
+export function foldCase(t: string): string {
+  let out = "";
+  for (const c of t) out += CASE_MAP.get(c) ?? c;
+  return out;
+}
+
 // Dates: "YYYY-MM-DD" text in years 1–9999, counted as days since 0001-01-01 (day 0) without the Date object, which
 // maps years 0–99 to 1900–1999.
 

@@ -4,7 +4,7 @@
 import { isEntityRef, type EntityRecord } from "../schema.ts";
 import type { RecordLookup } from "../filter/evaluate.ts";
 import type { Checked, FormulaRef } from "./check.ts";
-import { addDays, datetimeMicros, dayNumber, digitsOf, normalizeNumber, numberText, roundHalfAway, secondsBetween, dateOfDay } from "./runtime.ts";
+import { addDays, foldCase, datetimeMicros, dayNumber, digitsOf, normalizeNumber, numberText, roundHalfAway, secondsBetween, dateOfDay } from "./runtime.ts";
 
 export interface EvaluateOptions {
   /** What today() is, as YYYY-MM-DD (the reader's or the writer's date in their time zone); default: the UTC date. */
@@ -94,7 +94,9 @@ export function evaluateFormula(expr: Checked, record: EntityRecord, lookup: Rec
         return null;
       }
       case "isblank": {
-        const v = a[0]!.kind === "ref" ? raw(a[0]!) : ev(a[0]!);
+        // Lists, links and files are tested as stored; values as their formula type, as everywhere else.
+        const x = a[0]!;
+        const v = x.kind === "ref" && (x.type === "list" || x.type === "link" || x.type === "file") ? raw(x) : ev(x);
         return v === null || v === undefined || v === "" || (Array.isArray(v) && v.length === 0);
       }
       case "min":
@@ -138,7 +140,7 @@ export function evaluateFormula(expr: Checked, record: EntityRecord, lookup: Rec
         const t = str(a[0]!);
         const part = str(a[1]!);
         if (t === null || part === null) return null;
-        return t.toLowerCase().includes(part.toLowerCase());
+        return foldCase(t).includes(foldCase(part));
       }
       case "text": {
         const x = num(a[0]!);

@@ -1,6 +1,6 @@
 export * from "./messages.ts";
 export * from "./parse.ts";
-export { LAST_DAY, MAX_DIGITS, NUMBER_MAX, POW10, SCALE_DOWN, SCALE_UP, canonicalDatetime, datetimeMicros, digitsOf, formulaValue, normalizeNumber, numberText, roundHalfAway } from "./runtime.ts";
+export { CASE_LOWER, CASE_UPPER, foldCase, LAST_DAY, MAX_DIGITS, NUMBER_MAX, POW10, SCALE_DOWN, SCALE_UP, canonicalDatetime, datetimeMicros, digitsOf, formulaValue, normalizeNumber, numberText, roundHalfAway } from "./runtime.ts";
 export * from "./check.ts";
 export * from "./evaluate.ts";
 export * from "./print.ts";

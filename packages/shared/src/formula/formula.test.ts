@@ -68,6 +68,11 @@ test("limits: length, parts, nesting and hops", () => {
   const deep = checkFormula(`${"(".repeat(33)}1${")".repeat(33)}`, FORMULA_SCHEMA, "task");
   assert.ok(!deep.ok && deep.errors[0]!.code === "formula.error.tooDeep");
   assert.ok(checkFormula(`${"(".repeat(31)}1${")".repeat(31)}`, FORMULA_SCHEMA, "task").ok);
+  const ifs = (n: number) => `${"if(approved, 1, ".repeat(n)}0${")".repeat(n)}`;
+  assert.ok(checkFormula(ifs(31), FORMULA_SCHEMA, "task").ok, "31 nested calls");
+  const tooMany = checkFormula(ifs(32), FORMULA_SCHEMA, "task");
+  assert.ok(!tooMany.ok && tooMany.errors[0]!.code === "formula.error.tooDeep");
+  assert.ok(checkFormula(`${"-".repeat(100)}1 = 1 and ${"not ".repeat(100)}true`, FORMULA_SCHEMA, "task").ok, "unary operators do not nest");
   const chain: Schema = { node: { key: "node", fields: [{ key: "up", type: "entity", targets: ["node"] }, { key: "n", type: "number" }] } };
   assert.ok(checkFormula("up.up.up.n", chain, "node").ok);
   const hops = checkFormula("up.up.up.up.n", chain, "node");

@@ -167,7 +167,7 @@ for (const variant of ["json", "columns"] as const) {
     });
 
     test("stored numbers outside the domain never raise", async () => {
-      for (const formula of ["logged * logged", "ratio * ratio", "bid / ratio", "round(logged, 2)", "text(bid, 10)", "add_days(due, logged)", "left(name, bid)"]) {
+      for (const formula of ["logged * logged", "ratio * ratio", "bid / ratio", "round(logged, 2)", "text(bid, 10)", "add_days(due, logged)", "left(name, bid)", "isblank(logged)", "isblank(ratio)", "isblank(bid + 1)"]) {
         const checked = checkFormula(formula, FORMULA_SCHEMA, "task");
         assert.ok(checked.ok);
         const field = { type: FIELD_TYPES_FOR_RESULT[checked.formula.type][0]! };

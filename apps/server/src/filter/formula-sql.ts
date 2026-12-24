@@ -9,6 +9,8 @@
 // - an operand used more than once is bound once in a subquery when it is not a small expression (`bind`).
 
 import {
+  CASE_LOWER,
+  CASE_UPPER,
   LAST_DAY,
   MAX_DIGITS,
   NUMBER_MAX,
@@ -171,8 +173,9 @@ export function compileFormula(formula: CheckedFormula, storage: StorageResolver
       case "right":
         return `${e.fn}(${arg(0, "text")}, ${clampInt(arg(1, "number"), 0, 2147483647)})`;
       case "contains": {
-        const pattern = `replace(replace(replace(${arg(1, "text")}, '\\', '\\\\'), '%', '\\%'), '_', '\\_')`;
-        return `(${arg(0, "text")} ILIKE ('%' || ${pattern} || '%'))`;
+        // The fixed case table of runtime.ts, not ILIKE: the collation's case mapping differs from JavaScript's.
+        const fold = (t: string) => `translate(${t}, '${CASE_UPPER}', '${CASE_LOWER}')`;
+        return `(strpos(${fold(arg(0, "text"))}, ${fold(arg(1, "text"))}) > 0)`;
       }
       case "text":
         return bind([arg(0, "number"), arg(1, "number")], ([x, digits]) => {
