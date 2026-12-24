@@ -71,6 +71,10 @@ services:
       DATABASE_URL: postgres://cuetrack:${POSTGRES_PASSWORD}@postgres:5432/cuetrack
       FILES_ROOT: /data/files
       WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-1}
+      # Outgoing webhooks (ADR-0091): the worker signs deliveries and connects to receivers.
+      SESSION_SECRET: ${SESSION_SECRET:?run deploy/install.sh}
+      WEBHOOK_ALLOW_PRIVATE: ${WEBHOOK_ALLOW_PRIVATE:-}
+      WEBHOOK_SENDERS: ${WEBHOOK_SENDERS:-4}
       <<: *storage-env
     volumes:
       - files:/data/files

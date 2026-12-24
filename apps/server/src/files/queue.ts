@@ -10,6 +10,12 @@ export const MOVE_QUEUE = "files.move";
 export const CLEANUP_QUEUE = "files.cleanup";
 /** Daily purge of Trash entries older than `trash.retentionDays` (ADR-0081). */
 export const RETENTION_QUEUE = "trash.retention";
+/** Sends a webhook's due deliveries (ADR-0091): one job per hook, at most one running and one waiting per hook. */
+export const WEBHOOK_SEND_QUEUE = "webhooks.send";
+/** Every minute: starts senders of hooks with due deliveries (retries, lost jobs) and expires old pending ones. */
+export const WEBHOOK_SWEEP_QUEUE = "webhooks.sweep";
+/** Daily: removes finished deliveries older than 14 days. */
+export const WEBHOOK_PRUNE_QUEUE = "webhooks.prune";
 
 /** Media jobs: three retries with backoff; one may run six hours. */
 const MEDIA_RETRY = { retryLimit: 3, retryDelay: 30, retryBackoff: true, expireInSeconds: 6 * 3600 } as const;
@@ -36,6 +42,10 @@ export class PgBossMediaQueue implements MediaQueue {
       await this.boss.createQueue(MOVE_QUEUE);
       await this.boss.createQueue(CLEANUP_QUEUE);
       await this.boss.createQueue(RETENTION_QUEUE);
+      // "stately": per hook (singleton key) one job may run and one wait, so a hook never has two senders.
+      await this.boss.createQueue(WEBHOOK_SEND_QUEUE, { name: WEBHOOK_SEND_QUEUE, policy: "stately" });
+      await this.boss.createQueue(WEBHOOK_SWEEP_QUEUE);
+      await this.boss.createQueue(WEBHOOK_PRUNE_QUEUE);
     })();
     return this.started;
   }
@@ -66,6 +76,12 @@ export class PgBossMediaQueue implements MediaQueue {
   async enqueueCleanup(): Promise<void> {
     await this.start();
     await this.boss.send(CLEANUP_QUEUE, {}, { retryLimit: 5, retryDelay: 60, retryBackoff: true, singletonKey: "files-cleanup" });
+  }
+
+  /** Starts a webhook's sender (ADR-0091); a sender already waiting for the hook makes this a no-op. */
+  async wakeWebhook(hookId: number): Promise<void> {
+    await this.start();
+    await this.boss.send(WEBHOOK_SEND_QUEUE, { hookId }, { singletonKey: String(hookId), retryLimit: 0, expireInSeconds: 15 * 60 });
   }
 
   async stop(): Promise<void> {

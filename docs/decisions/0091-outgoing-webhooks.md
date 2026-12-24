@@ -185,3 +185,15 @@ Admin → Webhooks, following `docs/ui-states.md`:
 - Rotating `SESSION_SECRET` means rotating every webhook secret; the admin screen says so.
 - Not done in this decision: system events (settings, roles, schema), one delivery per transaction instead of per event, payload templates (Slack-formatted messages: a receiver or a small bridge formats them), action-menu items that call URLs (ShotGrid's "action menu items", a later ADR), non-administrators managing hooks, mutual TLS.
 - Built in steps, each its own pull request: (1) migration 0040, the hook model, validation, API, CLI, journaled config; (2) dispatcher, sender, signing, network safety, retries, auto-disable, pruning, measurements; (3) admin screen.
+
+## Amendment: building the sender (2026-12-24, part 3)
+
+Decided while building the dispatcher and the sender; the rest of the decision holds.
+
+- **No self-scheduling with `startAfter`.** pg-boss's `stately` queue (one running and one waiting job per singleton key, used for `webhooks.send`) would let a job delayed to a retry time block an earlier wake for new deliveries. A sender run sends until nothing is due (or a minute has passed, then it queues itself again); retries, all at least a minute away, are started by the minute sweep. A delivery is also **claimed with a lease** (its `next_attempt_at` moved a minute ahead under `FOR UPDATE SKIP LOCKED`) before it is sent, so two senders of one hook can never send it twice, whatever pg-boss does.
+- **The backlog limit is counted by the minute sweep**, not in every dispatcher batch: counting every hook's queue per 500 events made an import's fan-out quadratic. A hook over 50,000 is turned off up to a minute later.
+- **Deleted, then purged.** The dispatcher checks a `delete` against the record in the Trash; if the record was purged before the dispatcher read the event, the `delete` has no row to match and is not sent (the `purge` is, to hooks whose service user sees purged records). A `delete` dispatched before the purge and sent after it goes with `record: null` to service users who see purged records of the type, and is `skipped` for the others.
+- **Payload additions:** `record_in_trash: true` when the record is in the Trash at send time (a retry of an update made before the delete); `event.rule: { key, name }` for an administrator service user (the decision's "named only when the service user is an administrator").
+- **The key `deliveries` is reserved:** `/api/webhooks/deliveries/:id` reads the delivery log.
+- **Admin notice:** auto-disable writes the `_webhook` event (actor null, with `detail`) and a notification row per active administrator on that event; the Inbox shows it to administrators only ("Coreline turned off the webhook …" with the reason). The Admin → Webhooks screen (part 4) links it.
+- **Measured** (`webhooks-bench.test.ts`): dispatcher 2,370–2,570 events per second with 20 hooks writing 125,000 deliveries; first attempt 13–15 ms p50 after commit for dispatch and send, plus the worker's 1 s job polling.

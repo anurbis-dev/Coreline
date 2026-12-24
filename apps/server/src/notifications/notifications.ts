@@ -226,6 +226,27 @@ export async function listNotifications(
   const notifications: Notification[] = [];
   for (const x of r.rows) {
     const key = `${x.entity_type}:${x.entity_id}`;
+    // A webhook turned off on its own (ADR-0091): to administrators, with the hook and the reason from its event.
+    if (x.entity_type === "_webhook") {
+      if (!access.admin) continue;
+      const c = (x.changes ?? {}) as Record<string, unknown>;
+      const reason = Array.isArray(c.disabled_reason) ? c.disabled_reason[1] : null;
+      notifications.push({
+        id: Number(x.id),
+        seq: Number(x.seq),
+        at: String(x.created_at),
+        read: x.read_at !== null,
+        reasons: x.reasons,
+        op: x.op,
+        type: x.entity_type,
+        recordId: Number(x.entity_id),
+        display: typeof c.name === "string" ? c.name : null,
+        project: null,
+        actor: null,
+        changes: { key: c.key ?? null, disabled_reason: reason, detail: c.detail ?? null },
+      });
+      continue;
+    }
     if (!visible.has(key)) continue;
     const fields = access.schema.types.get(x.entity_type)!.fields;
     notifications.push({
