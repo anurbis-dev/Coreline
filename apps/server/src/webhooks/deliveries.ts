@@ -119,7 +119,8 @@ export class WebhookDeliveries {
 
   /**
    * Sends a delivery again: it becomes pending with a fresh attempt count and keeps its id (receivers deduplicate on
-   * it). The payload is built anew at send time, as every attempt is. A test send is not redelivered: send a new one.
+   * it). The payload is built anew at send time, as every attempt is. Its `created_at` starts again, so it tops the log
+   * and the 7-day expiry and 14-day pruning count from the redelivery. A test send is not redelivered: send a new one.
    */
   async redeliver(id: string): Promise<DeliveryDetail> {
     const r = await this.deps.pool.query(
@@ -132,7 +133,7 @@ export class WebhookDeliveries {
     if (row.op === "ping") throw new WebhookError(400, "a test send is not redelivered; send a new test");
     if (row.state === "pending") throw new WebhookError(409, "the delivery is already waiting to be sent");
     await this.deps.pool.query(
-      "UPDATE webhook_deliveries SET state = 'pending', attempts = 0, next_attempt_at = now(), updated_at = now() WHERE id = $1 AND state <> 'pending'",
+      "UPDATE webhook_deliveries SET state = 'pending', attempts = 0, next_attempt_at = now(), created_at = now(), updated_at = now() WHERE id = $1 AND state <> 'pending'",
       [id],
     );
     await this.deps.wake?.(Number(row.hook_id)).catch((e: unknown) => console.error("webhook wake failed", e));

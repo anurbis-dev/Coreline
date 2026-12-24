@@ -6,7 +6,8 @@
 import pg from "pg";
 import type { PermissionService } from "../auth/permissions.ts";
 import type { SchemaCache } from "../api/schema-cache.ts";
-import { prepare, QueryError } from "../data/query.ts";
+import { prepare } from "../data/query.ts";
+import { inTransaction } from "../journal.ts";
 import { seesPurged } from "../data/trash-purge.ts";
 import type { LoadedSchema } from "../meta/meta.ts";
 import { autoDisable, hookContext, usersById, type HookContext, type LiveHookRow } from "./runtime.ts";
@@ -116,6 +117,7 @@ export class WebhookDispatcher {
   }
 
   private async batch(): Promise<{ created: number; woken: number[]; more: boolean }> {
+    let off: Array<{ id: number; detail: string }> = [];
     const c = await this.deps.pool.connect();
     try {
       await c.query("BEGIN");
@@ -131,7 +133,8 @@ export class WebhookDispatcher {
         return { created: 0, woken: [], more: false };
       }
       const schema = await this.deps.schemas.get();
-      const hooks = await this.liveHooks(c, schema);
+      const { hooks, gone } = await this.liveHooks(c, schema);
+      off = gone;
       const watched = [...new Set(hooks.flatMap((h) => h.definition.types))];
       let next = upto;
       let more = false;
@@ -144,12 +147,15 @@ export class WebhookDispatcher {
         more = r.rowCount === BATCH;
         if (more) next = Number(r.rows[r.rows.length - 1].seq);
         for (const hook of hooks) {
+          // A filter the query layer or PostgreSQL refuses after all: that hook gets nothing from this batch, the
+          // others go on (a savepoint keeps the batch's transaction usable).
+          await c.query("SAVEPOINT hook_match");
           try {
             deliveries.push(...(await this.matches(c, schema, hook, r.rows as EventRow[])));
+            await c.query("RELEASE SAVEPOINT hook_match");
           } catch (e) {
-            // A filter the query layer refuses after all: that hook gets nothing from this batch, the others go on.
-            if (!(e instanceof QueryError)) throw e;
-            console.warn(`webhook ${hook.row.key}: events up to ${next} not matched: ${e.message}`);
+            await c.query("ROLLBACK TO SAVEPOINT hook_match");
+            console.warn(`webhook ${hook.row.key}: events up to ${next} not matched: ${(e as Error).message}`);
           }
         }
       }
@@ -172,20 +178,24 @@ export class WebhookDispatcher {
       throw e;
     } finally {
       c.release();
+      // Each in its own short transaction, after the batch: turning a hook off writes the journal, whose counter row
+      // must not stay locked while the batch matches its events.
+      for (const g of off) await inTransaction(this.deps.pool, (t) => autoDisable(t, g.id, "run_as", g.detail)).catch((e: unknown) => console.error("webhook disable failed", e));
     }
   }
 
-  /** Enabled hooks that can run; those whose service user is gone or deactivated are turned off (`run_as`). */
-  private async liveHooks(c: pg.ClientBase, schema: LoadedSchema): Promise<Ready[]> {
+  /** Enabled hooks that can run, and those whose service user is gone or deactivated (turned off after the batch). */
+  private async liveHooks(c: pg.ClientBase, schema: LoadedSchema): Promise<{ hooks: Ready[]; gone: Array<{ id: number; detail: string }> }> {
     const rows = (await c.query("SELECT * FROM webhooks WHERE enabled AND deleted_at IS NULL ORDER BY id")).rows as LiveHookRow[];
     const users = await usersById(c, rows.flatMap((r) => (r.run_as === null ? [] : [Number(r.run_as)])));
-    const out: Ready[] = [];
+    const hooks: Ready[] = [];
+    const gone: Array<{ id: number; detail: string }> = [];
     for (const row of rows) {
       const ctx = await hookContext(this.deps.perms, schema, row, row.run_as === null ? undefined : users.get(Number(row.run_as)));
-      if (ctx.ok) out.push(ctx);
-      else if (ctx.reason === "run_as") await autoDisable(c, Number(row.id), "run_as", ctx.detail);
+      if (ctx.ok) hooks.push(ctx);
+      else if (ctx.reason === "run_as") gone.push({ id: Number(row.id), detail: ctx.detail });
     }
-    return out;
+    return { hooks, gone };
   }
 
   /**

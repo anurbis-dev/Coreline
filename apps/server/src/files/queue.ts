@@ -10,7 +10,7 @@ export const MOVE_QUEUE = "files.move";
 export const CLEANUP_QUEUE = "files.cleanup";
 /** Daily purge of Trash entries older than `trash.retentionDays` (ADR-0081). */
 export const RETENTION_QUEUE = "trash.retention";
-/** Sends a webhook's due deliveries (ADR-0091): one job per hook, at most one running and one waiting per hook. */
+/** Sends a webhook's due deliveries (ADR-0091): one job per hook, at most one waiting per hook. */
 export const WEBHOOK_SEND_QUEUE = "webhooks.send";
 /** Every minute: starts senders of hooks with due deliveries (retries, lost jobs) and expires old pending ones. */
 export const WEBHOOK_SWEEP_QUEUE = "webhooks.sweep";
@@ -42,8 +42,10 @@ export class PgBossMediaQueue implements MediaQueue {
       await this.boss.createQueue(MOVE_QUEUE);
       await this.boss.createQueue(CLEANUP_QUEUE);
       await this.boss.createQueue(RETENTION_QUEUE);
-      // "stately": per hook (singleton key) one job may run and one wait, so a hook never has two senders.
-      await this.boss.createQueue(WEBHOOK_SEND_QUEUE, { name: WEBHOOK_SEND_QUEUE, policy: "stately" });
+      // "short": one waiting job per hook (singleton key). Not "stately": its fetch stalls the whole queue while the
+      // oldest waiting job's hook still has one running. Two runs of one hook are harmless: deliveries are claimed under
+      // a lease with head of line per record, so none is sent twice or out of order.
+      await this.boss.createQueue(WEBHOOK_SEND_QUEUE, { name: WEBHOOK_SEND_QUEUE, policy: "short" });
       await this.boss.createQueue(WEBHOOK_SWEEP_QUEUE);
       await this.boss.createQueue(WEBHOOK_PRUNE_QUEUE);
     })();

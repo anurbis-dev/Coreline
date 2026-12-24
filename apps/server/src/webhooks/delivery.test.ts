@@ -346,6 +346,8 @@ describe("webhook delivery (ADR-0091)", { skip: skipWithoutDb }, () => {
     assert.equal((await call("ann", "POST", `/api/webhooks/deliveries/${id}/redeliver`)).status, 403);
     const again = await call("admin", "POST", `/api/webhooks/deliveries/${id}/redeliver`);
     assert.deepEqual([again.body.delivery.state, again.body.delivery.attempts], ["pending", 0]);
+    // It starts again in the log: expiry and pruning count from the redelivery.
+    assert.ok(again.body.delivery.createdAt > one.body.delivery.createdAt);
     assert.equal((await call("admin", "POST", `/api/webhooks/deliveries/${id}/redeliver`)).status, 409);
     received.length = 0;
     await sender.runHook(hook.id);
