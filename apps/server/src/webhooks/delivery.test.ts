@@ -48,7 +48,11 @@ describe("webhook delivery (ADR-0091)", { skip: skipWithoutDb }, () => {
   let receiver: Server;
   let url = "";
   const received: Received[] = [];
-  /** Statuses the receiver answers in turn (then 200), by path. */
+  /**
+   * Statuses the receiver answers in turn (then 200), by path, or by path and delivery (`/order sh100.create`), which
+   * wins. A hook sends several records' deliveries at once (ADR-0091, IN_FLIGHT), so a test that fails one record's
+   * delivery among several keys it by delivery: arrival order between records is not defined.
+   */
   const answers = new Map<string, number[]>();
   const tokens: Record<string, string> = {};
   let admin = 0;
@@ -103,7 +107,9 @@ describe("webhook delivery (ADR-0091)", { skip: skipWithoutDb }, () => {
       req.on("data", (c) => (body += c));
       req.on("end", () => {
         received.push({ headers: req.headers, body, json: JSON.parse(body) });
-        const queue = answers.get(req.url ?? "") ?? [];
+        const json = received.at(-1)!.json;
+        const exact = answers.get(`${req.url} ${json.record?.code}.${json.event?.op}`);
+        const queue = exact?.length ? exact : (answers.get(req.url ?? "") ?? []);
         const status = queue.shift() ?? 200;
         res.writeHead(status, status === 429 ? { "Retry-After": "120" } : {});
         res.end(status === 200 ? "ok" : "no");
@@ -164,14 +170,17 @@ describe("webhook delivery (ADR-0091)", { skip: skipWithoutDb }, () => {
 
   test("one record's deliveries go in order: a failed head holds its record back, other records go on", async () => {
     const hook = await createHook("order", { types: ["shot"], ops: ["create", "update"] });
-    answers.set("/order", [500]);
+    // Keyed by delivery: sh100's create and sh101's create are in flight together and may arrive in either order.
+    answers.set("/order sh100.create", [500]);
     const made = await write([{ op: "create", type: "shot", fields: { code: "sh100", status: "ip" } }]);
     const r = made.records[0]!;
     await write([{ op: "update", type: "shot", id: r.id, version: r.version, fields: { status: "fin" } }]);
     await write([{ op: "create", type: "shot", fields: { code: "sh101", status: "ip" } }]);
     await flush(hook.id);
-    // The create of sh100 failed; its update waits; sh101 went.
-    assert.deepEqual(received.map((x) => [x.json.record.code, x.json.event.op]), [["sh100", "create"], ["sh101", "create"]]);
+    // The create of sh100 failed; its update waits (never sent before the create succeeds); sh101 went. Records do not
+    // wait on each other, so only the set is compared across records.
+    const sent = received.map((x) => `${x.json.record.code}.${x.json.event.op}`);
+    assert.deepEqual([...sent].sort(), ["sh100.create", "sh101.create"]);
     let rows = await deliveriesOf(hook.id);
     assert.deepEqual(rows.map((x) => [x.op, x.state, x.attempts]), [["create", "pending", 1], ["update", "pending", 0], ["create", "delivered", 1]]);
     const wait = (new Date(rows[0].next_attempt_at).getTime() - Date.now()) / 1000;
