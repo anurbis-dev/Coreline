@@ -154,7 +154,7 @@ export function prepareColumns(
     if (spec && typeof spec === "object" && "field" in spec && typeof spec.field === "string") return queryFieldColumn(schema, access, type, key, spec.field, i);
     if (spec && typeof spec === "object" && "thumbnail" in spec && spec.thumbnail === true) return thumbnailColumn(pool, schema, access, type, key, timeZone, pictures);
     if (spec && typeof spec === "object" && "picture" in spec) return pictureColumn(access, type, key, spec.picture, i, pictures);
-    if (spec && typeof spec === "object" && "path" in spec && typeof spec.path === "string") return pathColumn(pool, access, type, key, spec.path, i);
+    if (spec && typeof spec === "object" && "path" in spec && typeof spec.path === "string") return pathColumn(pool, schema, access, type, key, spec.path, i, timeZone);
     if (spec && typeof spec === "object" && "summary" in spec && spec.summary) return summaryColumn(pool, schema, access, type, key, spec.summary, i, timeZone);
     if (spec && typeof spec === "object" && "stepTasks" in spec && spec.stepTasks) return stepTasksColumn(pool, schema, access, type, key, spec.stepTasks, i, timeZone);
     if (spec && typeof spec === "object" && "rollup" in spec && typeof spec.rollup === "string") return rollupColumn(pool, schema, access, type, key, spec.rollup, i);
@@ -178,7 +178,7 @@ function queryFieldColumn(schema: LoadedSchema, access: Access, type: string, ke
   };
 }
 
-function pathColumn(pool: pg.Pool, access: Access, type: string, key: string, path: string, i: number): PreparedColumn {
+function pathColumn(pool: pg.Pool, schema: LoadedSchema, access: Access, type: string, key: string, path: string, i: number, timeZone?: string): PreparedColumn {
   // A path column is the field a filter path names; the validator resolves hops and checks visibility.
   const v = validateFilter({ field: path, op: "is_null" }, access.schema.schema, type);
   if (!v.ok) throw new QueryError(`column ${i}: ${v.errors.map((e) => e.message).join("; ")}`);
@@ -186,7 +186,8 @@ function pathColumn(pool: pg.Pool, access: Access, type: string, key: string, pa
   if (!c.steps.length) throw new QueryError(`column ${i}: "${path}" is a field of the record itself; read it from the record`);
   return {
     key,
-    dependsOn: c.steps.map((s) => s.to),
+    // A computed field at the end (ADR-0070, ADR-0093) also changes with what it reads, and a formula with its record.
+    dependsOn: [...new Set([...c.steps.map((s) => s.to), ...(c.field.computed ? [c.owner, ...computedFieldTypes(schema, access, c.owner, c.field.key)] : [])])],
     async compute(ids, records) {
       // Walk hop by hop: one query per hop for the whole page, through the reader's permissions.
       let current = new Map<number, StoredRecord | undefined>(ids.map((id) => [id, records.get(id)]));
@@ -200,7 +201,7 @@ function pathColumn(pool: pg.Pool, access: Access, type: string, key: string, pa
         const list = [...want];
         for (let k = 0; k < list.length; k += 1000) {
           const chunk = list.slice(k, k + 1000);
-          const r = await queryRecords(pool, access.schema, { type: step.to, filter: { field: "id", op: "in", value: chunk }, limit: chunk.length }, access);
+          const r = await queryRecords(pool, access.schema, { type: step.to, filter: { field: "id", op: "in", value: chunk }, limit: chunk.length, ...(timeZone ? { timeZone } : {}) }, access);
           for (const rec of r.records) loaded.set(rec.id, rec);
         }
         const next = new Map<number, StoredRecord | undefined>();
@@ -504,7 +505,7 @@ function thumbnailColumn(
         if (!f || !FILE_TYPES.has(f.def.type)) continue;
         parts.push(fromFiles([], async (ids, records) => new Map(ids.map((id) => [id, records.get(id)?.fields[source.field]]))));
       } else if ("path" in source) {
-        const col = pathColumn(pool, access, type, key, source.path, i);
+        const col = pathColumn(pool, schema, access, type, key, source.path, i, timeZone);
         parts.push(fromFiles(col.dependsOn, (ids, records) => col.compute(ids, records)));
       } else if ("latest" in source) {
         const l = source.latest;

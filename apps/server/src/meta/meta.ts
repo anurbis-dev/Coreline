@@ -419,7 +419,8 @@ export class MetaService {
       if (!sets.length) throw new MetaError("nothing to change");
       await c.query(`UPDATE fields SET ${sets.map(([k], i) => `${k} = $${i + 3}`).join(", ")}, updated_at = now() WHERE entity_type = $1 AND key = $2`, [entityType, key, ...sets.map(([, v]) => v)]);
       const before = current.storage.kind === "formula" && current.storage.checked ? { reads: current.storage.reads, hops: current.storage.hops } : { reads: [], hops: [] };
-      const types = [...formulaTypes(entityType, def), ...before.reads.map((r) => r.type), ...before.hops];
+      // And the types of formulas that read this one: their values change with it (ADR-0060).
+      const types = [...formulaTypes(entityType, def), ...before.reads.map((r) => r.type), ...before.hops, ...readers.map((r) => r.split(".")[0]!)];
       await schemaEvent(
         c,
         actorId,
@@ -575,7 +576,9 @@ export class MetaService {
       if (derived) sets.push(["settings", { query: derived.spec }], ["type", derived.type]);
       if (!sets.length) throw new MetaError("nothing to change");
       await c.query(`UPDATE fields SET ${sets.map(([k], i) => `${k} = $${i + 3}`).join(", ")}, updated_at = now() WHERE entity_type = $1 AND key = $2`, [entityType, key, ...sets.map(([, v]) => v)]);
-      const types = [entityType, (f.settings as { query: QuerySpec }).query.type, ...(derived ? [derived.spec.type] : [])];
+      // Formulas that read the field change with it too (ADR-0093).
+      const readers = formulasReading(loaded, entityType, key).map((r) => r.split(".")[0]!);
+      const types = [entityType, (f.settings as { query: QuerySpec }).query.type, ...(derived ? [derived.spec.type] : []), ...readers];
       await schemaEvent(
         c,
         actorId,
@@ -601,10 +604,13 @@ export class MetaService {
   async restoreField(actorId: number | null, entityType: string, key: string): Promise<void> {
     // A query field comes back only if its definition still checks (ADR-0070): what it reads may have been retired or
     // unindexed while it was retired.
-    const retired = (await this.pool.query("SELECT storage, settings FROM fields WHERE entity_type = $1 AND key = $2 AND deleted_at IS NOT NULL", [entityType, key])).rows[0];
+    const retired = (await this.pool.query("SELECT storage, type, settings FROM fields WHERE entity_type = $1 AND key = $2 AND deleted_at IS NOT NULL", [entityType, key])).rows[0];
     const query = retired?.storage === "query" ? checkQuery(await this.load(), entityType, (retired.settings as { query: unknown }).query).spec : null;
     // So does a formula field (ADR-0093), and what it reads moves too.
     const formula = retired?.storage === "formula" ? formulaDefinition(await this.load(), entityType, key, key, (retired.settings as { formula: unknown }).formula) : null;
+    // Its result may have changed type meanwhile (a nested formula edited): the field's type must still be allowed.
+    if (formula && !formula.allowedTypes.includes(retired.type))
+      throw new MetaError(`"${key}" cannot be restored: its formula now gives values for ${formula.allowedTypes.join(", ")} fields, not ${retired.type}; change what it reads first`);
     await inTransaction(this.pool, async (c) => {
       await this.liveType(c, entityType);
       const r = await c.query("UPDATE fields SET deleted_at = NULL, updated_at = now() WHERE entity_type = $1 AND key = $2 AND deleted_at IS NOT NULL RETURNING type, settings", [entityType, key]);

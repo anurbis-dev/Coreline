@@ -1184,18 +1184,24 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
         },
       );
 
-      api.get("/records/:type/:id", { schema: { params: { type: "object", properties: { type: KEY, id: { type: "integer", minimum: 1 } } } } }, async (req, reply) => {
-        const { type, id } = req.params as { type: string; id: number };
-        const access = await accessOf(req);
-        const res = await queryRecords(deps.pool, await schemas.get(), { type, filter: { field: "id", op: "is", value: id }, limit: 1, includeDeleted: true }, access);
-        const record = res.records[0];
-        if (!record) {
-          // Deleted for good (ADR-0081): when and, for a reader who may see it, its name, so a link says so.
-          const purged = access.rows(type, "view") === "deny" ? null : await purgedRecord(deps.pool, await schemas.get(), access, type, id);
-          return reply.code(404).send({ error: { code: "not_found", message: purged ? `${type} ${id} was deleted permanently` : `${type} ${id} does not exist`, ...(purged ? { details: { purged } } : {}) } });
-        }
-        return record;
-      });
+      api.get(
+        "/records/:type/:id",
+        // timeZone: the reader's, for formula fields with today() (ADR-0093), as /api/query takes it.
+        { schema: { params: { type: "object", properties: { type: KEY, id: { type: "integer", minimum: 1 } } }, querystring: { type: "object", properties: { timeZone: { type: "string", maxLength: 64 } } } } },
+        async (req, reply) => {
+          const { type, id } = req.params as { type: string; id: number };
+          const { timeZone } = req.query as { timeZone?: string };
+          const access = await accessOf(req);
+          const res = await queryRecords(deps.pool, await schemas.get(), { type, filter: { field: "id", op: "is", value: id }, limit: 1, includeDeleted: true, ...(timeZone ? { timeZone } : {}) }, access);
+          const record = res.records[0];
+          if (!record) {
+            // Deleted for good (ADR-0081): when and, for a reader who may see it, its name, so a link says so.
+            const purged = access.rows(type, "view") === "deny" ? null : await purgedRecord(deps.pool, await schemas.get(), access, type, id);
+            return reply.code(404).send({ error: { code: "not_found", message: purged ? `${type} ${id} was deleted permanently` : `${type} ${id} does not exist`, ...(purged ? { details: { purged } } : {}) } });
+          }
+          return record;
+        },
+      );
     },
     { prefix: "/api" },
   );

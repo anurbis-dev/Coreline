@@ -2421,6 +2421,8 @@
   "history.op.restore": "The record was restored",
   "queryField.choice": "Query field (computed from linked records)",
   "queryField.badge": "Query field",
+  "formulaField.badge": "Formula",
+  "formulaField.editHint": "The formula is changed with “coreline schema update-field --formula” until the formula editor arrives.",
   "queryField.add": "Add a query field",
   "queryField.definition": "Computed from",
   "queryField.link": "Records linking here",

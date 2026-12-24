@@ -354,7 +354,7 @@ export async function renderFields(el, typeKey) {
             h("code", { class: "ct-muted" }, f.key),
             flags([
               typeLabel(f.type),
-              f.computed ? t("queryField.badge") : "",
+              f.computed ? t(f.settings?.formula !== undefined ? "formulaField.badge" : "queryField.badge") : "",
               f.builtin ? t("admin.builtin") : "",
               f.required ? t("admin.required") : "",
               f.unique ? t("admin.unique") : "",
@@ -366,6 +366,7 @@ export async function renderFields(el, typeKey) {
             f.type === "enum" || f.type === "multi_enum" || f.type === "status" ? h("span", { class: "ct-muted ct-admin__choices" }, choicesOf(schema, f).map((c) => c.label ?? c.key).join(", ")) : null,
             f.targets ? h("span", { class: "ct-muted ct-admin__choices" }, t("admin.linksTo", { types: f.targets.join(", ") })) : null,
             f.settings?.query ? h("span", { class: "ct-muted ct-admin__choices" }, querySummary(schema, f.settings.query)) : null,
+            typeof f.settings?.formula === "string" ? h("code", { class: "ct-muted ct-admin__choices" }, f.settings.formula) : null,
             f.builtin || f.computed ? null : filterable.status(f),
           ),
           f.builtin
@@ -379,7 +380,12 @@ export async function renderFields(el, typeKey) {
                 h("button", { type: "button", class: "ct-button ct-button--quiet", "data-reorder": "", "aria-label": t("form.moveUp"), disabled: i === 0, onclick: () => void move(i, -1) }, "↑"),
                 h("button", { type: "button", class: "ct-button ct-button--quiet", "data-reorder": "", "aria-label": t("form.moveDown"), disabled: i === own.length - 1, onclick: () => void move(i, 1) }, "↓"),
                 button(t("admin.edit"), () =>
-                  void (f.computed ? editQueryField(schema, type, f, typeLabel, projectDefaultInput) : editField(schema, type, f)).then((ok) => ok && redraw()),
+                  void (f.settings?.formula !== undefined
+                    ? editFormulaField(type, f)
+                    : f.computed
+                      ? editQueryField(schema, type, f, typeLabel, projectDefaultInput)
+                      : editField(schema, type, f)
+                  ).then((ok) => ok && redraw()),
                 ),
                 type.displayField === f.key
                   ? null
@@ -810,6 +816,23 @@ export async function addField(schema, type) {
         ...(Object.keys(settings).length ? { settings } : {}),
       });
     },
+  });
+}
+
+/**
+ * Label and description of a formula field (ADR-0093). The formula itself is edited from the CLI or the API until the
+ * formula editor lands (step 4); it is sent only when asked, so this form never re-checks it.
+ * @param {EntityType} type
+ * @param {Field} field
+ */
+function editFormulaField(type, field) {
+  return openForm({
+    title: t("admin.editField", { name: field.label }),
+    fields: [
+      { key: "label", label: t("admin.label"), type: "text", required: true, value: field.label },
+      { key: "description", label: t("admin.description"), type: "textarea", value: field.description, hint: t("formulaField.editHint") },
+    ],
+    submit: (v) => api("PATCH", `/schema/entity-types/${type.key}/fields/${field.key}`, { label: v.label, description: v.description }),
   });
 }
 

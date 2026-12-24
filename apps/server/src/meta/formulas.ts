@@ -93,7 +93,9 @@ export function formulasReading(schema: Pick<LoadedSchema, "types">, type: strin
   for (const t of schema.types.values())
     for (const f of t.fields.values()) {
       if (f.storage.kind !== "formula" || !f.storage.checked || (except && t.key === except.type && f.def.key === except.key)) continue;
-      const hit = field === null ? t.key === type || f.storage.hops.includes(type) || f.storage.reads.some((r) => r.type === type) : f.storage.reads.some((r) => r.type === type && r.field === field);
+      // A type's own formulas go with it when the type is retired.
+      if (field === null && t.key === type) continue;
+      const hit = field === null ? f.storage.hops.includes(type) || f.storage.reads.some((r) => r.type === type) : f.storage.reads.some((r) => r.type === type && r.field === field);
       if (hit) out.push(`${t.key}.${f.def.key}`);
     }
   return out;

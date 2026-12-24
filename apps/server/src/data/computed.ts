@@ -2,7 +2,7 @@
 // used in the select list, filters, sorts, group counts and summaries, so all of them agree for each reader and none
 // of them reveals a field the reader may not see (rule 3).
 
-import { formatLocalDate, localDateOf, type FieldDef, type ResolvedCondition, type ResolvedFilter } from "@coreline/shared";
+import { NUMBER_TYPES, formatLocalDate, localDateOf, type FieldDef, type ResolvedCondition, type ResolvedFilter } from "@coreline/shared";
 import type { Access } from "../auth/permissions.ts";
 import type { FieldMeta, LoadedSchema } from "../meta/meta.ts";
 import { compileFormula, formulaOutputSql } from "../filter/formula-sql.ts";
@@ -18,12 +18,11 @@ export function todayIn(timeZone?: string, now: number = Date.now()): string {
   }
 }
 
-/** The SQL type of a formula field's value, for a typed NULL. */
+/** The SQL type of a formula field's value, for a typed NULL: from the field's own type, which filters cast to. */
 function formulaSqlType(f: FieldMeta): string {
-  switch (f.storage.kind === "formula" ? f.storage.checked?.type : undefined) {
-    case "number":
-      return "float8";
-    case "boolean":
+  if (NUMBER_TYPES.has(f.def.type)) return "float8";
+  switch (f.def.type) {
+    case "checkbox":
       return "boolean";
     case "date":
       return "date";
@@ -83,7 +82,8 @@ export function computedSelectSql(ctx: QuerySqlContext, alias: string, owner: st
 export function formulaReadable(schema: LoadedSchema, access: Access | undefined, owner: string, key: string): boolean {
   if (!access) return true;
   const f = schema.types.get(owner)?.fields.get(key);
-  if (!f || f.storage.kind !== "formula") return false;
+  // A formula whose source no longer checks reads as null, and what it names is unknown: nothing of it is shown.
+  if (!f || f.storage.kind !== "formula" || !f.storage.checked) return false;
   let cache = readableCache.get(access);
   if (!cache) readableCache.set(access, (cache = new Map()));
   const id = `${owner}.${key}`;
