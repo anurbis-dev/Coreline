@@ -24,6 +24,8 @@ test("stored defaults survive the form unchanged", () => {
   for (const [type, stored] of /** @type {[string, unknown][]} */ ([
     ["text", "Hero"],
     ["number", 0],
+    ["duration", 5400],
+    ["duration", 45],
     ["checkbox", true],
     ["checkbox", false],
     ["status", "wtg"],
@@ -48,6 +50,13 @@ test("form input becomes the JSON the server expects", () => {
   assert.deepEqual(formToDefault("number", { mode: "value", value: "2.5" }), { ok: true, value: 2.5 });
   assert.deepEqual(formToDefault("number", { mode: "value", value: null }), { ok: true, value: null });
   assert.deepEqual(formToDefault("number", { mode: "value", value: "x" }), { ok: false, error: "admin.defaultNumberInvalid" });
+  // A duration default is typed as in the grid: a plain number is minutes.
+  assert.equal(defaultKind("duration"), "duration");
+  assert.deepEqual(defaultToForm("duration", 5400), { mode: "value", value: "1h 30m" });
+  assert.deepEqual(formToDefault("duration", { mode: "value", value: "1h 30m" }), { ok: true, value: 5400 });
+  assert.deepEqual(formToDefault("duration", { mode: "value", value: "60" }), { ok: true, value: 3600 });
+  assert.deepEqual(formToDefault("duration", { mode: "value", value: " " }), { ok: true, value: null });
+  assert.deepEqual(formToDefault("duration", { mode: "value", value: "2d" }), { ok: false, error: "admin.defaultDurationInvalid" });
   assert.deepEqual(formToDefault("checkbox", { mode: "value", value: false }), { ok: true, value: false });
   assert.deepEqual(formToDefault("checkbox", { mode: "none" }), { ok: true, value: null });
   assert.deepEqual(formToDefault("status", { mode: "value", value: "" }), { ok: true, value: null });

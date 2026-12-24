@@ -200,6 +200,7 @@
   "admin.defaultTagsPlaceholder": "Tags, separated by commas",
   "admin.defaultNoChoices": "Add choices first.",
   "admin.defaultNumberInvalid": "The default value must be a number.",
+  "admin.defaultDurationInvalid": "The default value must be a duration, like 1h 30m.",
   "admin.defaultRecordInvalid": "Choose a record type and enter the record id.",
   "admin.addStatusList": "Add status list",
   "admin.editStatusList": "Edit {name}",

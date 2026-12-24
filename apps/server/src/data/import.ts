@@ -157,8 +157,9 @@ function convert(schema: LoadedSchema, f: FieldMeta, text: string, timeZone: str
       return n !== null ? ok(n) : fail(/^-?\d+,\d{3}$/.test(s.replace(/\s/g, "")) ? `"${s}" could be a thousand or a fraction: write it without the comma, or with a point` : `"${s}" is not a number`);
     }
     case "duration": {
-      // The shared parser (packages/shared/src/duration.ts): a plain number is seconds, as the export writes them.
-      const n = parseDuration(s);
+      // The shared parser (packages/shared/src/duration.ts): a plain number is seconds, as the export writes them, and
+      // a value is kept exact, so a stored fraction written back (fill down, paste, CSV) does not change.
+      const n = parseDuration(s, { whole: false });
       return n === null ? fail(`"${s}" is not a duration (seconds, or like 1h 30m)`) : ok(n);
     }
     case "timecode": {

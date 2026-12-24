@@ -268,6 +268,9 @@ export class ViewCache {
       // The id list that comes back makes every row with computed fields be read again (`LiveView.apply`).
       if (movesWithDate(entry.spec, volatile)) entry.resend();
       else entry.view.rereadVolatile();
+      // Columns through links (ADR-0020) that show such a formula of another type are fetched again.
+      const columns = /** @type {{ columns?: unknown }} */ (entry.spec).columns;
+      if (columns !== undefined && namesAny(columns, volatile)) entry.view.markColumnsStale([...entry.view.records.keys()]);
     }
   }
 
@@ -326,24 +329,35 @@ export class ViewCache {
 const RELATIVE_OPS = new Set(["in_last", "not_in_last", "in_next", "not_in_next", "in_calendar", "not_in_calendar"]);
 
 /**
+ * Whether a value holds a string naming one of `keys`, whole or as a step of a path ("shot.days_left",
+ * "entity:shot>days_left").
+ * @param {unknown} node
+ * @param {Set<string>} keys
+ * @returns {boolean}
+ */
+function namesAny(node, keys) {
+  if (typeof node === "string") return node.split(/[.:>]/).some((step) => keys.has(step));
+  if (Array.isArray(node)) return node.some((x) => namesAny(x, keys));
+  return !!node && typeof node === "object" && Object.values(node).some((x) => namesAny(x, keys));
+}
+
+/**
  * Whether a view's filter or sort moves with the reader's date: it names a formula field that uses today() (by key, or
- * as a step of a path), or a relative date (a relative operator, or a value like `{ "unit": "day" }`, today).
- * Over-matching only costs one extra id list a day.
+ * as a step of a path), or a relative date (a relative operator, or a bound like `{ "unit": "day" }`, alone or in a
+ * `between` pair). Over-matching only costs one extra id list a day.
  * @param {ViewSpec} spec
  * @param {Set<string>} volatile
  * @returns {boolean}
  */
 export function movesWithDate(spec, volatile) {
-  const names = (/** @type {unknown} */ field) => typeof field === "string" && field.split(".").some((step) => volatile.has(step));
   /** @param {unknown} node */
   const walk = (node) => {
     if (Array.isArray(node)) return node.some(walk);
     if (!node || typeof node !== "object") return false;
     const o = /** @type {Record<string, unknown>} */ (node);
-    if (names(o.field)) return true;
+    if (typeof o.field === "string" && namesAny(o.field, volatile)) return true;
     if (typeof o.op === "string" && RELATIVE_OPS.has(o.op)) return true;
-    const v = o.value;
-    if (v && typeof v === "object" && !Array.isArray(v) && typeof (/** @type {{ unit?: unknown }} */ (v).unit) === "string") return true;
+    if (typeof o.unit === "string") return true;
     return Object.values(o).some(walk);
   };
   const s = /** @type {{ filter?: unknown, sort?: unknown }} */ (spec);

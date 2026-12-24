@@ -60,6 +60,7 @@ test("parseDuration: units, clocks and plain numbers", () => {
     ["\u22121h 30m", -5400],
     ["- 90", -90],
     ["1.25s", 1],
+    ["1,25h", 4500],
   ];
   for (const [text, seconds] of cases) assert.equal(parseDuration(text), seconds, text);
 });
@@ -72,7 +73,7 @@ test("parseDuration: a plain number in the bare unit", () => {
 });
 
 test("parseDuration: what is not a duration is null", () => {
-  for (const bad of ["", "   ", "-", "h", "abc", "1d", "2w", "1h 1h", "30m 1h", "1s 1m", "1s30", "30 1h", "1:60", "1:5", "1:30:60", ":30", "1h-30m", "1..5h", "1h 30m extra", "1e3", "Infinity", "NaN", "1 2"]) {
+  for (const bad of ["", "   ", "-", "h", "abc", "1d", "2w", "1h 1h", "30m 1h", "1s 1m", "1s30", "30 1h", "1:60", "1:5", "1:30:60", ":30", "1h-30m", "1..5h", "1h 30m extra", "1e3", "Infinity", "NaN", "1 2", "1,500", "1,500h", "1,5,5h", "1h, 30m", ","]) {
     assert.equal(parseDuration(bad), null, JSON.stringify(bad));
   }
 });
@@ -87,4 +88,11 @@ test("formatDuration and parseDuration round trip", () => {
   for (const seconds of [0, 1, 59, 60, 61, 3599, 3600, 3601, 5400, 86399, 360000, 1234567, -1, -5400]) {
     assert.equal(parseDuration(formatDuration(seconds)), seconds, String(seconds));
   }
+});
+
+test("parseDuration: exact values on request (the import), whole seconds by default", () => {
+  assert.equal(parseDuration("1234.6"), 1235);
+  assert.equal(parseDuration("1234.6", { whole: false }), 1234.6);
+  assert.equal(parseDuration("1.1h", { whole: false }), 3960);
+  assert.equal(parseDuration("-0.25", { whole: false }), -0.25);
 });

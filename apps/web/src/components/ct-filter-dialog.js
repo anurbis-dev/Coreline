@@ -458,7 +458,8 @@ export function editFilter({ schema, type, filter, related = false }) {
           disabled: mine,
           value: Array.isArray(cond.value) ? cond.value.map((v) => formatInput(kind.input, v)).join(", ") : "",
           oninput: (e) => {
-            const parts = /** @type {HTMLInputElement} */ (e.target).value.split(",");
+            // A duration may hold a decimal comma ("1,5h"): it does not separate items.
+            const parts = /** @type {HTMLInputElement} */ (e.target).value.split(kind.input === "duration" ? /(?<!\d),|,(?!\d)/ : ",");
             cond.value = parts.map((p) => parseInput(kind.input, p)).filter((v) => v !== null);
           },
         });

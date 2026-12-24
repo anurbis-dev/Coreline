@@ -468,6 +468,8 @@ test("a view moves with the date when its filter or sort names a today() formula
   assert.equal(movesWithDate({ type: "task", filter: { field: "due", op: "in_last", value: { n: 7, unit: "day" } } }, VOLATILE), true);
   assert.equal(movesWithDate({ type: "task", filter: { field: "due", op: "lt", value: { unit: "day" } } }, VOLATILE), true);
   assert.equal(movesWithDate({ type: "task", filter: { field: "due", op: "lt", value: "2026-12-24" } }, VOLATILE), false);
+  assert.equal(movesWithDate({ type: "task", filter: { field: "due", op: "between", value: [{ unit: "week" }, { unit: "week", offset: 1 }] } }, VOLATILE), true);
+  assert.equal(movesWithDate({ type: "task", filter: { field: "due", op: "between", value: ["2026-12-01", "2026-12-24"] } }, VOLATILE), false);
   assert.equal(movesWithDate({ type: "task", filter: { field: "days_left_note", op: "is_null" } }, VOLATILE), false, "a key is matched whole");
 });
 
@@ -567,4 +569,28 @@ test("a read on its way at midnight does not count: the row is read once more", 
   pending.shift()?.([{ type: "task", id: 1, version: 1, projectId: 1, fields: { days_left: 1 } }]);
   await flush();
   assert.equal(view.records.get(1)?.fields.days_left, 1);
+});
+
+test("columns through links that show a today() formula are fetched again when the date changes", async () => {
+  const rt = fakeRealtime();
+  const cache = new ViewCache(rt.subscribe.bind(rt));
+  const fetched = /** @type {number[][]} */ ([]);
+  const columnsSource = {
+    ...source,
+    fetchColumns: async (/** @type {number[]} */ ids) => {
+      fetched.push(ids);
+      return Object.fromEntries(ids.map((id) => [id, { "entity:shot.days_left": 1 }]));
+    },
+  };
+  const { view } = cache.open({ type: "task", columns: [{ key: "entity:shot.days_left", path: "entity:shot.days_left" }] }, columnsSource);
+  const other = cache.open({ type: "task", filter: { field: "status", op: "is", value: "ip" }, columns: [{ key: "entity:shot.code", path: "entity:shot.code" }] }, columnsSource);
+  rt.sendAll({ t: "view", seq: 1, ids: [1, 2] });
+  await view.ensure(0, 2);
+  await other.view.ensure(0, 2);
+  await flush();
+  const before = fetched.length;
+  cache.dayChanged(VOLATILE);
+  await flush();
+  assert.equal(fetched.length, before + 1, "only the view whose column shows the formula");
+  assert.equal(rt.resent, 0);
 });

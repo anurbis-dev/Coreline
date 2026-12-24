@@ -38,6 +38,11 @@ export interface ParseDurationOptions {
   bare?: "seconds" | "minutes";
   /** More suffixes to accept, for a translated client: those its formatter writes. */
   units?: DurationUnits;
+  /**
+   * Whole seconds (true, the default: what people type) or the exact value (false: the import, so a stored 1234.6
+   * written back through it stays 1234.6; kept to the millisecond against float noise such as 1.1h).
+   */
+  whole?: boolean;
 }
 
 const WORDS: Record<string, "h" | "m" | "s"> = {
@@ -68,11 +73,16 @@ const NUMBER = "(\\d+(?:\\.\\d+)?|\\.\\d+)";
  * - a number after hours is minutes, after minutes seconds: "1h30", "1m30";
  * - a clock: "1:30" (hours and minutes), "1:30:00", "0:00:45";
  * - a plain number in the `bare` unit;
- * - a decimal comma ("1,5h") and a leading minus ("-1h", "−1h").
+ * - a decimal comma with one or two digits ("1,5h", "1,25"), and a leading minus ("-1h", "−1h"); "1,500" could be
+ *   a thousand or a fraction, so it is refused, as the import's numbers are.
  * Days and weeks are not accepted: their length is a studio setting, not part of the value.
  */
 export function parseDuration(text: string, options: ParseDurationOptions = {}): number | null {
-  let s = String(text).trim().toLowerCase().replace(/(\d),(\d)/g, "$1.$2");
+  let s = String(text)
+    .trim()
+    .toLowerCase()
+    .replace(/(\d),(\d{1,2})(?!\d)/g, "$1.$2");
+  if (s.includes(",")) return null;
   let sign = 1;
   if (s.startsWith("-") || s.startsWith("\u2212")) {
     sign = -1;
@@ -81,8 +91,8 @@ export function parseDuration(text: string, options: ParseDurationOptions = {}):
   if (!s) return null;
   const seconds = unsigned(s, options);
   if (seconds === null || !Number.isFinite(seconds) || seconds > Number.MAX_SAFE_INTEGER) return null;
-  const whole = Math.round(seconds);
-  return whole === 0 ? 0 : sign * whole;
+  const value = options.whole === false ? Math.round(seconds * 1000) / 1000 : Math.round(seconds);
+  return value === 0 ? 0 : sign * value;
 }
 
 function unsigned(s: string, options: ParseDurationOptions): number | null {
