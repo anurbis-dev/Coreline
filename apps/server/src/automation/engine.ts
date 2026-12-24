@@ -61,10 +61,10 @@ export interface EngineOptions {
   /** Adjusts rule operations before they are written (the write path's invariants: link terms, milestones). */
   prepare?: (ops: readonly WriteOp[]) => Promise<readonly WriteOp[]>;
   /**
-   * An undo's settle pass (ADR-0087): seed results that revert rules' writes, with every rule whose write they revert;
-   * those rules are not triggered by them.
+   * An undo's settle pass (ADR-0087): per record (`type:id`) of the batch, the fields it reverts and the rules that wrote
+   * them in the undone transaction. Those rules do not see those fields change.
    */
-  revertedRules?: ReadonlyMap<OpResult, ReadonlySet<number>>;
+  hidden?: ReadonlyMap<string, ReadonlyMap<string, ReadonlySet<number>>>;
   /** `type:id:field` entries rules leave as they are: fields a person changed since the undone transaction. */
   keep?: ReadonlySet<string>;
 }
@@ -77,8 +77,8 @@ interface Change {
   after: StoredRecord;
   /** Fields changed, with their earlier values. */
   changes: Record<string, unknown>;
-  /** Rules this change of the batch itself does not trigger (an undo reverting their writes). */
-  hiddenFrom?: ReadonlySet<number>;
+  /** Per field, the rules that do not see it change (an undo reverting their writes). */
+  hidden?: ReadonlyMap<string, ReadonlySet<number>>;
 }
 
 /** An action refused by a limit of ADR-0087; rolled back like a refused write. */
@@ -112,7 +112,7 @@ export async function runAutomation(client: pg.ClientBase, schema: LoadedSchema,
   let written = 0;
   // An undo reverting (or a redo putting back) rules' writes does not trigger those rules (ADR-0087, settle pass), so a
   // rule does not redo its own write because the undo took it back.
-  let changes = changesOf(seed, options.revertedRules);
+  let changes = changesOf(seed, options.hidden);
 
   for (let round = 1; ; round++) {
     const plan: Array<{ rule: CompiledRule; ids: number[] }> = [];
@@ -359,11 +359,11 @@ export async function runAutomation(client: pg.ClientBase, schema: LoadedSchema,
 }
 
 /** The changes of a batch's results (only those that wrote an event). */
-function changesOf(results: readonly OpResult[], hidden?: ReadonlyMap<OpResult, ReadonlySet<number>>): Change[] {
+function changesOf(results: readonly OpResult[], hidden?: ReadonlyMap<string, ReadonlyMap<string, ReadonlySet<number>>>): Change[] {
   return results.flatMap((r) => {
     if (!r.event) return [];
-    const from = hidden?.get(r);
-    return [{ type: r.record.type, id: r.record.id, op: r.event.op, after: r.record, changes: r.event.changes, ...(from ? { hiddenFrom: from } : {}) }];
+    const fields = hidden?.get(`${r.record.type}:${r.record.id}`);
+    return [{ type: r.record.type, id: r.record.id, op: r.event.op, after: r.record, changes: r.event.changes, ...(fields ? { hidden: fields } : {}) }];
   });
 }
 
@@ -385,16 +385,18 @@ function subjectsFor(rule: CompiledRule, changes: readonly Change[]): Set<number
     for (const x of Array.isArray(v) ? v : [v]) if (isEntityRef(x) && x.type === rule.type) ids.add(x.id);
   };
   for (const c of changes) {
-    if (c.hiddenFrom?.has(rule.id)) continue;
+    // The fields this rule sees change: an undo's reverts of its own writes are left out.
+    const keys = Object.keys(c.changes).filter((k) => !c.hidden?.get(k)?.has(rule.id));
+    if (c.op === "update" && !keys.length) continue;
     for (const t of rule.triggers) {
       if (t.on === "create") {
         if (c.type === rule.type && c.op === "create") ids.add(c.id);
       } else if (t.on === "update") {
         if (c.type !== rule.type) continue;
-        if (c.op === "restore" || (c.op === "update" && (t.fields === null || Object.keys(c.changes).some((k) => t.fields!.has(k))))) ids.add(c.id);
+        if (c.op === "restore" || (c.op === "update" && (t.fields === null || keys.some((k) => t.fields!.has(k))))) ids.add(c.id);
       } else if (c.type === t.type) {
-        const linkChanged = t.via.key in c.changes;
-        const relevant = c.op !== "update" || linkChanged || t.fields === null || Object.keys(c.changes).some((k) => t.fields!.has(k));
+        const linkChanged = keys.includes(t.via.key);
+        const relevant = c.op !== "update" || linkChanged || t.fields === null || keys.some((k) => t.fields!.has(k));
         if (!relevant) continue;
         pointedAt(c.after.fields[t.via.key]);
         if (linkChanged) pointedAt((c.changes[t.via.key] as unknown[] | undefined)?.[0]);

@@ -357,25 +357,47 @@ describe("automation rules (ADR-0087)", { skip: skipWithoutDb }, () => {
     // The undo's settle pass runs the rule again (the due date changed), but leaves the field the administrator edited.
     s = await one("shot", shot.id);
     assert.equal(s.fields.secret, "changed");
+    // A write by the server (no actor) since is not a person's edit: the settle pass sets the field as the rule says.
+    const t = await one("task", tasks[0]!.id);
+    const again = await batch("ann", [{ op: "update", type: "task", id: t.id, version: t.version, fields: { due: "2027-01-06" } }]);
+    const { applyBatch } = await import("../data/write.ts");
+    await applyBatch(db.pool, await meta.load(), null, [{ op: "update", type: "shot", id: shot.id, fields: { secret: "by the server" } }]);
+    assert.equal((await call("ann", "POST", "/api/undo", { tx: again.seq!.first })).status, 200);
+    assert.equal((await one("shot", shot.id)).fields.secret, "marked");
     await disable("mark_secret");
   });
 
   test("Undo's settle pass: a rule is not triggered by the revert of its own write, and counts dates in the undoer's zone", async () => {
     // A rule that pins n6 to 1 whenever it changes.
     const pin = await rule({ key: "pin_n6", name: "Pin n6", type: "shot", definition: { triggers: [{ on: "update", fields: ["n6"] }], actions: [{ target: "self", set: { n6: 1 } }] } });
-    const { shot } = await shotWith([]);
-    const { applyBatch } = await import("../data/write.ts");
-    // An undo reverting the rule's write journals the revert as the rule's (systemOps): it does not trigger the rule again.
-    const reverted = await applyBatch(db.pool, await meta.load(), 1, [], undefined, { systemOps: [{ op: { op: "update", type: "shot", id: shot.id, fields: { n6: 7 } }, ruleId: pin.id }] });
-    assert.equal(reverted.automation, undefined);
-    assert.equal((await one("shot", shot.id)).fields.n6, 7);
-    // A revert journaled as another rule's, or anyone's change, does.
-    const other = await applyBatch(db.pool, await meta.load(), 1, [], undefined, { systemOps: [{ op: { op: "update", type: "shot", id: shot.id, fields: { n6: 8 } }, ruleId: pin.id + 1000 }] });
-    assert.equal(other.automation?.changed, 1);
+    let { shot } = await shotWith([]);
+    // The administrator sets n6 and the rule pins it in the same transaction; the undo puts back the value before both,
+    // and the rule does not see that revert of its own write.
+    const set = await batch("admin", [{ op: "update", type: "shot", id: shot.id, version: shot.version, fields: { n6: 3 } }]);
     assert.equal((await one("shot", shot.id)).fields.n6, 1);
-    // Two rules wrote the field in the undone transaction (journaled as the last): the revert triggers neither.
+    const undone = await call("admin", "POST", "/api/undo", { tx: set.seq!.first });
+    assert.equal(undone.status, 200, JSON.stringify(undone.body));
+    assert.equal(undone.body.automation, undefined);
+    assert.equal((await one("shot", shot.id)).fields.n6 ?? null, null);
+    // The same revert seen by the rule would pin it again; only the rules named for the field are blind to it.
+    ({ shot } = await shotWith([]));
+    const { applyBatch } = await import("../data/write.ts");
+    const schema = await meta.load();
+    const run = (n6: number, rules: number[]) =>
+      applyBatch(db.pool, schema, 1, [], undefined, {
+        systemOps: [{ op: { op: "update", type: "shot", id: shot.id, fields: { n6 } }, ruleId: rules[0] ?? pin.id }],
+        automationHidden: new Map([[`shot:${shot.id}`, new Map([["n6", new Set(rules)]])]]),
+      });
+    assert.equal((await run(7, [pin.id])).automation, undefined);
+    assert.equal((await one("shot", shot.id)).fields.n6, 7);
+    assert.equal((await run(8, [])).automation?.changed, 1);
+    assert.equal((await one("shot", shot.id)).fields.n6, 1);
+    // Two rules wrote the field in the undone transaction (journaled as the last): neither sees the revert.
     const five = await rule({ key: "pin_n6_five", name: "Pin n6 to 5", type: "shot", definition: { triggers: [{ on: "update", fields: ["n6"] }], actions: [{ target: "self", set: { n6: 5 } }] } });
-    const both = await applyBatch(db.pool, await meta.load(), 1, [], undefined, { systemOps: [{ op: { op: "update", type: "shot", id: shot.id, fields: { n6: 9 } }, ruleId: five.id, rules: [pin.id, five.id] }] });
+    const both = await applyBatch(db.pool, await meta.load(), 1, [], undefined, {
+      systemOps: [{ op: { op: "update", type: "shot", id: shot.id, fields: { n6: 9 } }, ruleId: five.id }],
+      automationHidden: new Map([[`shot:${shot.id}`, new Map([["n6", new Set([pin.id, five.id])]])]]),
+    });
     assert.equal(both.automation, undefined);
     assert.equal((await one("shot", shot.id)).fields.n6, 9);
     await disable("pin_n6");

@@ -146,8 +146,12 @@ export async function applyBatch(
      * Updates written as the system after the batch's own operations, each journaled as written by `ruleId` (ADR-0087:
      * undoing fields only rules changed, without the undoer's permission checks).
      */
-    systemOps?: ReadonlyArray<{ op: WriteOp; ruleId: number; /** Every rule whose write it reverts; they are not triggered by it. */ rules?: readonly number[] }>;
-    /** `type:id:field` entries automation rules leave as they are in this batch (ADR-0087: an undo's settle pass). */
+    systemOps?: ReadonlyArray<{ op: WriteOp; ruleId: number }>;
+    /**
+     * An undo's settle pass (ADR-0087): per record (`type:id`), the fields it reverts and the rules that wrote them,
+     * which do not see those fields change; and `type:id:field` entries rules leave as they are.
+     */
+    automationHidden?: ReadonlyMap<string, ReadonlyMap<string, ReadonlySet<number>>>;
     automationKeep?: ReadonlySet<string>;
     /**
      * A dry run that goes on past a refused operation and returns every refusal in `refused` (ADR-0085): operations
@@ -252,18 +256,12 @@ async function applyBatchOnce(
         options.extend!.failed?.(e);
       }
     }
-    const revertedRules = new Map<OpResult, ReadonlySet<number>>();
     if (options.systemOps?.length) {
       const sysOps = options.systemOps.map((s) => s.op);
       const system = await applyOpsIn(client, schema, actorId, sysOps, undefined, { timeZone, current: { index: 0 } });
       const loop = await dependencyCycle(client, schema, sysOps, system.map((r) => r.record.id));
       if (loop) throw new WriteError(ops.length + loop.index, "these dependencies would make a cycle: a task would wait for itself", loop.field, "cycle");
-      for (const [i, r] of system.entries()) {
-        if (!r.event) continue;
-        const s = options.systemOps[i]!;
-        r.event = { ...r.event, source: "automation", ruleId: s.ruleId };
-        revertedRules.set(r, new Set([s.ruleId, ...(s.rules ?? [])]));
-      }
+      for (const [i, r] of system.entries()) if (r.event) r.event = { ...r.event, source: "automation", ruleId: options.systemOps[i]!.ruleId };
       allOps = [...allOps, ...options.systemOps.map((s) => s.op)];
       all = [...all, ...system];
     }
@@ -272,7 +270,7 @@ async function applyBatchOnce(
     if (schema.automation.rules.length && all.some((r) => r.event && schema.automation.watched.has(r.event.entityType))) {
       automation = await runAutomation(client, schema, actorId, all, {
         timeZone,
-        revertedRules,
+        ...(options.automationHidden ? { hidden: options.automationHidden } : {}),
         ...(options.automationKeep ? { keep: options.automationKeep } : {}),
         prepare: async (more) => alignMilestones(client, schema, await pruneLinkTerms(client, schema, more, undefined, tasksModel), undefined, tasksModel),
       });
