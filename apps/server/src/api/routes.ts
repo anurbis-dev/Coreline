@@ -8,7 +8,7 @@ import { FormulaCheckError, MetaError, PROJECT_TYPE, type FieldMeta, type Loaded
 import { applyBatch, ConflictError, MAX_BATCH, StaleSchemaError, WriteError, type WriteOp } from "../data/write.ts";
 import { countRecords, MAX_LIMIT, queryRecords, QueryError, type QueryInput } from "../data/query.ts";
 import { CountsCache } from "../data/counts-cache.ts";
-import { AGGREGATE_OPS, facetCounts, groupCountsWithLimit, MAX_AGGREGATES, MAX_FACET_LIMIT, MAX_GROUP_LIMIT, MAX_LEVELS, MAX_SECTIONS, runAggregates, sectionKey, sectionProblem, type FacetSection, type AggregateQuery } from "../data/aggregate.ts";
+import { AGGREGATE_OPS, facetCounts, groupCountsWithLimit, MAX_AGGREGATES, MAX_FACET_LIMIT, MAX_GROUP_LIMIT, MAX_LEVELS, MAX_SECTIONS, runAggregates, panelSectionProblem, sectionKey, type FacetSection, type AggregateQuery } from "../data/aggregate.ts";
 import { SchemaCache } from "./schema-cache.ts";
 import { checkTasksModel, isTasksModel, modelFor, type TasksModel } from "../tasks/model.ts";
 import { checkWorkloadModel, isWorkloadModel, workloadFor } from "../people/workload-model.ts";
@@ -230,7 +230,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
           const keys = new Set<string>();
           const usable = list.filter((s) => {
             const key = sectionKey(s as FacetSection);
-            if (keys.has(key) || sectionProblem(access.schema, type, s) !== null) return false;
+            if (keys.has(key) || panelSectionProblem(access.schema, type, s) !== null) return false;
             keys.add(key);
             return true;
           });
@@ -1085,6 +1085,8 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
                       field: { type: "string", minLength: 1, maxLength: 400 },
                       bucket: BUCKET,
                       selection: filterSchema,
+                      within: filterSchema,
+                      group: { type: "string", minLength: 1, maxLength: 400 },
                       order: { type: "string", enum: ["value", "count"] },
                       limit: { type: "integer", minimum: 1, maximum: MAX_FACET_LIMIT },
                     },

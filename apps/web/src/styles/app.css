@@ -2223,6 +2223,86 @@ ct-record-view {
   opacity: 0.45;
 }
 
+/* A tree section (ADR-0094): one flat list of nodes, each indented by its level, with an open/close arrow. */
+.ct-tree {
+  display: grid;
+}
+
+.ct-tree__item {
+  display: flex;
+  align-items: center;
+  gap: var(--ct-space-1);
+  min-height: var(--ct-tool);
+  padding: 0.125rem 0.375rem 0.125rem calc(var(--ct-tree-level, 0) * 1rem);
+  font-size: var(--ct-text-sm);
+  color: var(--ct-text-secondary);
+  border-radius: var(--ct-radius);
+  cursor: pointer;
+}
+
+.ct-tree__item:hover {
+  color: var(--ct-menu-hover-text);
+  background: var(--ct-menu-hover-bg);
+}
+
+.ct-tree__item:focus-visible {
+  outline: 2px solid var(--ct-accent-highlight);
+  outline-offset: -2px;
+}
+
+/* Under a ticked node: already in, shown checked but quiet. */
+.ct-tree__item--covered .ct-check-item__box {
+  opacity: 0.45;
+}
+
+.ct-tree__toggle {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  color: var(--ct-text-muted);
+  border-radius: var(--ct-radius);
+}
+
+.ct-tree__toggle:not(.ct-tree__toggle--leaf):hover {
+  color: var(--ct-text);
+  background: var(--ct-bg-tertiary, var(--ct-menu-hover-bg));
+}
+
+.ct-tree__arrow {
+  transition: transform 0.12s ease;
+}
+
+.ct-tree__arrow--open {
+  transform: rotate(90deg);
+}
+
+.ct-tree__note {
+  padding: 0.25rem 0.375rem 0.25rem calc(var(--ct-tree-level, 0) * 1rem + 2rem);
+  font-size: var(--ct-text-xs);
+}
+
+/* Ticked nodes whose parent is not open: listed above the tree, so nothing filters out of sight. */
+.ct-tree__hidden {
+  padding-bottom: 0.25rem;
+  margin-bottom: 0.25rem;
+  border-bottom: 1px solid var(--ct-border);
+}
+
+/* Fingers: the rows and the arrow get a full touch target. */
+@media (pointer: coarse) {
+  .ct-tree__item {
+    min-height: 2.75rem;
+  }
+
+  .ct-tree__toggle {
+    width: 2.5rem;
+    height: 2.5rem;
+  }
+}
+
 /* Windowed lists. The thin scrollbar is deliberate: dragging it is the way to a far row. */
 .ct-window {
   position: relative;
