@@ -10,14 +10,13 @@ import {
   copySources,
   editableAsForm,
   atPointer,
-  caretLines,
   formulaErrors,
-  formulaTargetError,
   emptyDefinition,
   keyFromName,
   linkPaths,
   moved,
   relatedLinks,
+  ruleFormulaProblems,
   ruleSummary,
   takesAdd,
   targetType,
@@ -28,14 +27,15 @@ import {
 } from "../lib/automation.js";
 import { h, render } from "../lib/dom.js";
 import { durationText, readDuration } from "../lib/duration.js";
-import { checkInBrowser, lineColumn } from "../lib/formula-editor.js";
+import { previewInput, targetFormat } from "../lib/formula-editor.js";
 import { formatDateTime } from "../lib/format.js";
 import { confirmAction, errorText, FormError, openForm } from "../lib/form.js";
 import { recordHref } from "../lib/record-paths.js";
 import { choicesOf, entityType, forgetSchema, loadSchema } from "../lib/schema.js";
-import { button, reload } from "./admin-schema.js";
+import { button, reload, typeLabel } from "./admin-schema.js";
 import { loadProjects } from "./admin-projects.js";
 import { editFilter } from "./ct-filter-dialog.js";
+import { formulaInput, formulaPreview, formulaReference } from "./formula-input.js";
 
 /**
  * @typedef {import("../lib/automation.js").Rule} Rule
@@ -183,7 +183,7 @@ async function editRule(schema, rule) {
         throw e;
       }
     },
-  });
+  }).finally(() => editor.close());
 }
 
 /**
@@ -191,7 +191,7 @@ async function editRule(schema, rule) {
  * @param {Schema} schema
  * @param {Rule | null} rule
  * @param {{ id: number, name: string }[]} projects
- * @returns {{ element: HTMLElement, read: () => { type: string, definition: Definition }, peek: () => unknown, showErrors: (errors: unknown) => void }}
+ * @returns {{ element: HTMLElement, read: () => { type: string, definition: Definition }, peek: () => unknown, showErrors: (errors: unknown) => void, close: () => void }}
  */
 function ruleEditor(schema, rule, projects) {
   const state = {
@@ -223,7 +223,16 @@ function ruleEditor(schema, rule, projects) {
     }
   };
 
+  /** The formula previews on screen, closed when the editor is drawn anew or closed (their requests stop). */
+  /** @type {Set<{ close: () => void }>} */
+  const previews = new Set();
+  const closePreviews = () => {
+    for (const p of previews) p.close();
+    previews.clear();
+  };
+
   const draw = () => {
+    closePreviews();
     const typeSelect = h(
       "select",
       {
@@ -550,7 +559,7 @@ function ruleEditor(schema, rule, projects) {
       modeSelect,
       mode === "value" ? literalInput(field, set[field.key], (v) => (set[field.key] = v)) : null,
       mode === "copy" ? copyInput(field, set[field.key], sources, (v) => (set[field.key] = v)) : null,
-      mode === "formula" ? formulaInput(field, set[field.key], `/actions/${state.definition.actions.indexOf(action)}/set/${field.key.replace(/~/g, "~0").replace(/\//g, "~1")}/formula`, (v) => (set[field.key] = v)) : null,
+      mode === "formula" ? formulaValue(field, set[field.key], `/actions/${state.definition.actions.indexOf(action)}/set/${field.key.replace(/~/g, "~0").replace(/\//g, "~1")}/formula`, (v) => (set[field.key] = v)) : null,
       mode === "add" && field.type === "duration"
         ? durationInput({ class: "ct-input ct-filter__number", "aria-label": t("automation.addBy", { field: field.label }) }, action.compute?.[field.key]?.add ?? 60, (n) => {
             if (action.compute) action.compute[field.key] = { add: n ?? 0 };
@@ -706,69 +715,52 @@ function ruleEditor(schema, rule, projects) {
   };
 
   /**
-   * A formula on the record that triggered the rule (ADR-0093, step 5): the expression in a code box, checked as it is
-   * typed by the shared checker in the browser (and the target's type), and the server's errors from the last save
-   * while the formula is unchanged; each error names its line and column and shows the line with a caret.
+   * A formula on the record that triggered the rule (ADR-0093, step 5), in the formula field editor's input: checked
+   * as it is typed by the shared checker in the browser (and the target's type), with suggestions, the errors
+   * underlined, and the server's errors from the last save while the formula is unchanged. Under it, the value it would
+   * write on five records of the subject type, and the function reference, closed.
    * @param {Field} field
    * @param {any} value
    * @param {string} pointer where the server reports this formula's errors
    * @param {(v: unknown) => void} set
    */
-  const formulaInput = (field, value, pointer, set) => {
-    const errorId = `ct-automation-formula-${pointer.replace(/[^a-z0-9]+/gi, "-")}`;
-    const errors = h("div", { class: "ct-automation__formula-errors", id: errorId, role: "alert" });
-    /** The errors of this formula: the save's while it is the formula saved, else the browser's own check. */
-    const problemsOf = (/** @type {string} */ source) => {
-      const saved = formulaProblems.get(pointer);
-      if (saved && saved.source === source) return saved.list.map((p) => p.formula);
-      if (!source.trim()) return [];
-      const r = checkInBrowser(schema, state.type, null, source);
-      if (!r.ok) return r.errors;
-      const target = formulaTargetError(source, r.resultType, field);
-      return target ? [target] : [];
-    };
-    const show = (/** @type {string} */ source) => {
-      const list = problemsOf(source);
-      render(
-        errors,
-        list.map((p) => {
-          const { line, column } = lineColumn(source, p.at);
-          return h(
-            "div",
-            { class: "ct-form__error" },
-            h("p", {}, t("automation.formulaAt", { line, column, message: t(p.code, p.params) })),
-            h("pre", { class: "ct-automation__caret", "aria-hidden": "true" }, caretLines(source, p)),
-          );
-        }),
-      );
-      if (list.length) {
-        input.setAttribute("aria-invalid", "true");
-        input.setAttribute("aria-describedby", errorId);
-      } else {
-        input.removeAttribute("aria-invalid");
-        input.removeAttribute("aria-describedby");
-      }
-    };
+  const formulaValue = (field, value, pointer, set) => {
+    const subject = entityType(schema, state.type);
     const source = typeof value?.formula === "string" ? value.formula : "";
-    // A text area, so a formula written with line breaks (CLI, JSON) keeps them.
-    const input = /** @type {HTMLTextAreaElement} */ (
-      h("textarea", {
-        class: "ct-input ct-input--code ct-automation__formula-input",
-        rows: Math.min(6, Math.max(1, source.split("\n").length)),
-        spellcheck: "false",
-        autocomplete: "off",
-        "aria-label": t("automation.formulaFor", { field: field.label }),
-        placeholder: t("automation.formulaPlaceholder"),
-        oninput: (e) => {
-          const next = /** @type {HTMLTextAreaElement} */ (e.target).value;
-          set({ formula: next });
-          show(next);
-        },
-      })
+    /** @type {import("../lib/formula-editor.js").FormulaFormat} */
+    let format = { type: "text" };
+    const preview = subject
+      ? formulaPreview({ schema, type: subject, format: () => format, hint: t("automation.formulaPreviewHint", { field: field.label }) })
+      : null;
+    if (preview) previews.add(preview);
+    const editor = formulaInput({
+      schema,
+      type: state.type,
+      typeLabel,
+      id: `ct-automation-formula${pointer.replace(/[^a-z0-9]+/gi, "-")}`,
+      value: source,
+      label: t("automation.formulaFor", { field: field.label }),
+      placeholder: t("automation.formulaPlaceholder"),
+      rows: Math.min(6, Math.max(2, source.split("\n").length)),
+      problems: (next, check) => ruleFormulaProblems(next, check, field, formulaProblems.get(pointer)),
+      onChange: (next, check, problems) => {
+        set({ formula: next });
+        if (!preview) return;
+        if (!next.trim()) return preview.update(null);
+        // A formula with errors, the server's from the last save included, is not previewed.
+        if (!check.ok || problems.length) return preview.update(null, { invalid: true });
+        format = targetFormat(field, check.allowedTypes);
+        preview.update(previewInput({ type: state.type, source: next, format }));
+      },
+    });
+    return h(
+      "div",
+      { class: "ct-automation__formula" },
+      editor.element,
+      h("p", { class: "ct-form__hint ct-muted" }, t("automation.formulaHint")),
+      preview?.element ?? null,
+      formulaReference(editor.insert, { open: false }),
     );
-    input.value = source;
-    show(source);
-    return h("div", { class: "ct-automation__formula" }, input, errors, h("p", { class: "ct-form__hint ct-muted" }, t("automation.formulaHint")));
   };
 
   const projectsPart = () => {
@@ -815,6 +807,7 @@ function ruleEditor(schema, rule, projects) {
     },
     // The rule as it stands, JSON box included, for "discard your edits?".
     peek: () => [state.type, state.json ? jsonArea.value : state.definition],
+    close: closePreviews,
     showErrors: (errors) => {
       const had = formulaProblems.size > 0;
       formulaProblems.clear();

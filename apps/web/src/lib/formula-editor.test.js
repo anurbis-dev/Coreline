@@ -19,8 +19,10 @@ import {
   formulaSchema,
   lineColumn,
   pathTarget,
+  previewInput,
   previewRows,
   sameFormat,
+  targetFormat,
 } from "./formula-editor.js";
 
 const en = JSON.parse(readFileSync(new URL("../locales/en.json", import.meta.url), "utf8"));
@@ -425,4 +427,34 @@ test("format: inputs per type, defaults, the field's format, comparison", () => 
   assert.deepEqual(formatFrom(field({ key: "x", type: "currency", settings: { formula: "1", currency: "EUR", decimals: 0 } })), { type: "currency", currency: "EUR", decimals: 0 });
   assert.ok(sameFormat({ type: "number", decimals: 1 }, { type: "number", decimals: 1 }));
   assert.ok(!sameFormat({ type: "number", decimals: 1 }, { type: "number" }));
+});
+
+test("the preview request: the format's type, decimals only when valid, the field edited, the time zone", () => {
+  assert.deepEqual(previewInput({ type: "shot", source: "cut_in", self: "frames", format: { type: "currency", currency: "EUR", decimals: 2 }, timeZone: "Europe/Moscow" }), {
+    type: "shot",
+    formula: "cut_in",
+    field: "frames",
+    fieldType: "currency",
+    decimals: 2,
+    timeZone: "Europe/Moscow",
+  });
+  assert.deepEqual(previewInput({ type: "shot", source: "1", format: { type: "number", decimals: 200 }, timeZone: "UTC" }), { type: "shot", formula: "1", fieldType: "number", timeZone: "UTC" }, "decimals still being typed are left out; no field for a rule");
+  assert.equal(typeof previewInput({ type: "shot", source: "1", format: { type: "number" } }).timeZone, "string", "the browser's time zone by default");
+});
+
+test("an automation formula is previewed as its target field shows it, when the result can be one (ADR-0093, step 5)", () => {
+  const money = field({ key: "cost", type: "currency", settings: { currency: "EUR", decimals: 0 } });
+  assert.deepEqual(targetFormat(money, ["number", "percent", "currency", "duration", "timecode"]), { type: "currency", currency: "EUR", decimals: 0 });
+  assert.deepEqual(targetFormat(field({ key: "tc", type: "timecode", settings: { fps: 25 } }), ["number", "timecode"]), { type: "timecode", fps: 25 });
+  assert.deepEqual(targetFormat(field({ key: "status", type: "status" }), ["text"]), { type: "text" }, "text into a choice field shows the key written");
+  assert.deepEqual(targetFormat(field({ key: "x", type: "date" }), []), { type: "text" });
+});
+
+test("the field editor and the rule editor draw formulas with the one shared input (no copy)", () => {
+  const read = (/** @type {string} */ path) => readFileSync(new URL(path, import.meta.url), "utf8");
+  for (const file of ["../components/admin-formula-field.js", "../components/admin-automation.js"]) {
+    const source = read(file);
+    assert.match(source, /from "\.\/formula-input\.js"/, `${file} uses components/formula-input.js`);
+    for (const piece of ["caretContext", "applyCompletion", "errorRuns", "createPreview", "FUNCTION_REFERENCE"]) assert.ok(!source.includes(piece), `${file} does not redo ${piece}`);
+  }
 });

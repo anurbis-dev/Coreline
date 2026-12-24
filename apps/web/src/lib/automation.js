@@ -168,6 +168,23 @@ export function formulaTargetError(source, resultType, field) {
 }
 
 /**
+ * The errors a formula value shows in the rule editor (ADR-0093, step 5): the server's from the last save while the
+ * formula is the one saved (choice keys, finance, anything the browser does not check), else the browser check's, else
+ * the target type's.
+ * @param {string} source
+ * @param {import("./formula-editor.js").BrowserCheck} check the browser check of `source`
+ * @param {Field} field the field the formula is written into
+ * @param {{ source: string, list: FormulaProblem[] } | undefined} saved
+ * @returns {{ at: number, length: number, code: string, params?: Record<string, unknown> }[]}
+ */
+export function ruleFormulaProblems(source, check, field, saved) {
+  if (saved && saved.source === source) return saved.list.map((p) => p.formula);
+  if (!check.ok) return check.errors;
+  const target = formulaTargetError(source, check.resultType, field);
+  return target ? [target] : [];
+}
+
+/**
  * The value at a JSON pointer ("/actions/0/set/n/formula") in a definition; undefined when it is not there.
  * @param {unknown} root
  * @param {string} pointer
@@ -223,21 +240,6 @@ export function valueFor(mode, copyFrom = "") {
 export function formulaErrors(errors) {
   if (!Array.isArray(errors)) return [];
   return errors.filter((e) => e && typeof e.at === "string" && e.formula && typeof e.formula.at === "number" && typeof e.formula.code === "string");
-}
-
-/**
- * The formula's line that holds an error's place and a caret line under it, for a monospace box (a zero length points
- * at one character; the caret stops at the end of the line).
- * @param {string} source
- * @param {{ at: number, length: number }} place
- */
-export function caretLines(source, place) {
-  const at = Math.min(Math.max(place.at, 0), source.length);
-  const start = source.lastIndexOf("\n", at - 1) + 1;
-  const end = source.indexOf("\n", at) < 0 ? source.length : source.indexOf("\n", at);
-  const line = source.slice(start, end);
-  const col = at - start;
-  return `${line}\n${" ".repeat(col)}${"^".repeat(Math.max(1, Math.min(place.length, line.length - col)))}`;
 }
 
 /** An empty rule definition: on change, no condition, one action on the record itself. */
