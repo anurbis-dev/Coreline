@@ -16,7 +16,7 @@ describe("related records", { skip: skipWithoutDb }, () => {
   let app: FastifyInstance;
   const tokens: Record<string, string> = {};
   const ids: Record<string, number> = {};
-  const call = async (who: string, method: "GET" | "POST", url: string, json?: unknown) => {
+  const call = async (who: string, method: "GET" | "POST" | "PATCH", url: string, json?: unknown) => {
     const res = await app.inject({ method, url, headers: { authorization: `Bearer ${tokens[who]}` }, ...(json !== undefined ? { payload: json as object } : {}) });
     return { status: res.statusCode, body: res.body ? (res.json() as Record<string, any>) : {} };
   };
@@ -38,6 +38,10 @@ describe("related records", { skip: skipWithoutDb }, () => {
     await perms.assignRole("no_notes", { userId: ann.id });
     app = buildApp({ checkDatabase: async () => {}, version: "test", api: { pool: db.pool, meta, auth, perms, secureCookies: false } });
     for (const [who, pw] of [["admin", "admin-password"], ["ann", "ann-password-1"]] as const) tokens[who] = (await auth.login(who, pw))!.token;
+    // The starter's review status rules (ADR-0096) would add shot and task updates to the feeds this file counts.
+    for (const rule of (await call("admin", "GET", "/api/automation/rules")).body.rules as Array<{ key: string; version: number }>) {
+      assert.equal((await call("admin", "PATCH", `/api/automation/rules/${rule.key}`, { version: rule.version, enabled: false })).status, 200);
+    }
     const p = { type: "project", ref: "p" };
     const plan: Array<[string, string, Record<string, unknown>]> = [
       ["project", "p", { name: "Moon", code: "moon" }],
