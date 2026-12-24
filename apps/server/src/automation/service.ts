@@ -82,7 +82,7 @@ export async function getRule(db: pg.Pool | pg.ClientBase, schema: LoadedSchema,
   return toRuleRecord(r.rows[0], brokenOf(schema, r.rows[0]));
 }
 
-async function inTx<T>(pool: pg.Pool, schema: LoadedSchema, fn: (c: pg.PoolClient) => Promise<T>): Promise<T> {
+export async function inTx<T>(pool: pg.Pool, schema: LoadedSchema, fn: (c: pg.PoolClient) => Promise<T>): Promise<T> {
   const c = await pool.connect();
   try {
     await c.query("BEGIN");
@@ -107,22 +107,30 @@ async function journal(c: pg.ClientBase, actorId: number, id: number, op: "creat
 }
 
 export async function createRule(pool: pg.Pool, schema: LoadedSchema, actorId: number, input: RuleInput): Promise<RuleRecord> {
+  checkInput(schema, input);
+  return inTx(pool, schema, (c) => insertRule(c, actorId, input));
+}
+
+/** Refuses a rule input whose key or definition does not fit the schema, before a transaction starts. */
+export function checkInput(schema: LoadedSchema, input: RuleInput): void {
   if (!KEY_RE.test(input.key)) throw new AutomationError(400, "a rule key is lowercase letters, digits and _, starting with a letter, at most 40 characters");
   check(schema, { id: 0, key: input.key, name: input.name, type: input.type, position: 0 }, input.definition);
-  return inTx(pool, schema, async (c) => {
-    const taken = await c.query("SELECT deleted_at FROM automation_rules WHERE key = $1", [input.key]);
-    if (taken.rowCount) throw new AutomationError(409, taken.rows[0].deleted_at ? `the key "${input.key}" belonged to a deleted rule; choose another` : `a rule with the key "${input.key}" exists`);
-    const position = input.position ?? Number((await c.query("SELECT coalesce(max(position), 0) + 10 AS p FROM automation_rules WHERE deleted_at IS NULL")).rows[0].p);
-    const definition = normal(input.definition);
-    const r = await c.query(
-      `INSERT INTO automation_rules (key, name, description, entity_type, enabled, position, definition, created_by, updated_by)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8) RETURNING *`,
-      [input.key, input.name, input.description ?? "", input.type, input.enabled ?? true, position, JSON.stringify(definition), actorId],
-    );
-    const row = r.rows[0] as RuleRow;
-    await journal(c, actorId, Number(row.id), "create", { key: [null, row.key], name: [null, row.name], type: [null, row.entity_type], enabled: [null, row.enabled], position: [null, row.position], definition: [null, definition] });
-    return toRuleRecord(row, null);
-  });
+}
+
+/** Inserts a checked rule and journals it, in the caller's transaction (which holds meta_version, see `inTx`). */
+export async function insertRule(c: pg.ClientBase, actorId: number, input: RuleInput): Promise<RuleRecord> {
+  const taken = await c.query("SELECT deleted_at FROM automation_rules WHERE key = $1", [input.key]);
+  if (taken.rowCount) throw new AutomationError(409, taken.rows[0].deleted_at ? `the key "${input.key}" belonged to a deleted rule; choose another` : `a rule with the key "${input.key}" exists`);
+  const position = input.position ?? Number((await c.query("SELECT coalesce(max(position), 0) + 10 AS p FROM automation_rules WHERE deleted_at IS NULL")).rows[0].p);
+  const definition = normal(input.definition);
+  const r = await c.query(
+    `INSERT INTO automation_rules (key, name, description, entity_type, enabled, position, definition, created_by, updated_by)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8) RETURNING *`,
+    [input.key, input.name, input.description ?? "", input.type, input.enabled ?? true, position, JSON.stringify(definition), actorId],
+  );
+  const row = r.rows[0] as RuleRow;
+  await journal(c, actorId, Number(row.id), "create", { key: [null, row.key], name: [null, row.name], type: [null, row.entity_type], enabled: [null, row.enabled], position: [null, row.position], definition: [null, definition] });
+  return toRuleRecord(row, null);
 }
 
 export async function updateRule(pool: pg.Pool, schema: LoadedSchema, actorId: number, key: string, patch: RulePatch): Promise<RuleRecord> {

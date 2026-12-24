@@ -4,6 +4,7 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type pg from "pg";
 import type { LoadedSchema } from "../meta/meta.ts";
+import { convertRollup } from "../automation/from-rollup.ts";
 import { createRule, deleteRule, getRule, listRules, listRuns, orderRules, recentErrors, testRule, updateRule, type RuleInput, type RulePatch } from "../automation/service.ts";
 
 interface Context {
@@ -106,6 +107,18 @@ export function registerAutomationRoutes(api: FastifyInstance, ctx: Context): vo
     async (req) => {
       const actor = ctx.requireAdmin(req);
       return ctx.withMeta((schema) => testRule(ctx.pool, schema, actor, req.body as Parameters<typeof testRule>[3]));
+    },
+  );
+
+  // A status rollup (ADR-0058) turned into rules, its `auto` switched off, in one transaction; `dryRun` only lists them.
+  api.post(
+    "/automation/from-rollup",
+    { schema: { body: { type: "object", required: ["type", "field"], additionalProperties: false, properties: { type: KEY, field: KEY, dryRun: { type: "boolean" } } } } },
+    async (req, reply) => {
+      const actor = ctx.requireAdmin(req);
+      const { type, field, dryRun } = req.body as { type: string; field: string; dryRun?: boolean };
+      const out = await ctx.withMeta((schema) => convertRollup(ctx.pool, schema, actor, type, field, dryRun === true), !dryRun);
+      return reply.code(dryRun ? 200 : 201).send(out);
     },
   );
 
