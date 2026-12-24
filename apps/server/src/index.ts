@@ -1,6 +1,7 @@
 import { envVar } from "@coreline/shared/node";
 import { pruneRuns } from "./automation/service.ts";
 import { buildApp } from "./app.ts";
+import { parseAllowList } from "./webhooks/net.ts";
 import { createPool } from "./db/pool.ts";
 import { migrate } from "./db/migrate.ts";
 import { MetaService } from "./meta/meta.ts";
@@ -79,7 +80,7 @@ const app = buildApp({
     await pool.query("SELECT 1");
   },
   version: serverVersion(envVar(process.env, "VERSION")),
-  api: { pool, meta, auth, perms, secureCookies, files, decks, cleanupQueue: mediaQueue, ...(localSignIn ? { localSignIn } : {}) },
+  api: { pool, meta, auth, perms, secureCookies, files, decks, cleanupQueue: mediaQueue, sessionSecret, webhookAllow: parseAllowList(process.env.WEBHOOK_ALLOW_PRIVATE), ...(localSignIn ? { localSignIn } : {}) },
   trustProxy: process.env.TRUST_PROXY === "true",
   webRoot: process.env.WEB_ROOT ?? DEFAULT_WEB_ROOT,
   webConnectSources: storages.directOrigins(),
