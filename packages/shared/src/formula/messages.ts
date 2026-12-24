@@ -44,6 +44,8 @@ export const FORMULA_MESSAGES = {
   "formula.error.nestedTooDeep": "Formulas can read other formulas at most {max} levels deep.",
   "formula.error.expandedTooLarge": "With the formulas it reads, the formula has more than {max} parts.",
   "formula.error.brokenFormula": "“{field}” is a formula that no longer checks; fix it first.",
+  "formula.error.targetType": "A formula that gives {result} cannot be written into a field of type {type}.",
+  "formula.error.targetFinance": "“{field}” is a finance field: a formula that reads it can be written only into a finance field.",
 } as const;
 
 export type FormulaErrorCode = keyof typeof FORMULA_MESSAGES;
