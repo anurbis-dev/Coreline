@@ -2,7 +2,7 @@
 // Import only adds: items that already exist must match, otherwise the import stops before changing anything.
 
 import type pg from "pg";
-import { isEntityRef, type FieldType } from "@coreline/shared";
+import { FIELD_TYPES_FOR_RESULT, checkFormula, isEntityRef, type FieldDef, type FieldType, type Schema } from "@coreline/shared";
 import { canonical } from "../data/records.ts";
 import { MetaError, PROJECT_TYPE, type MetaService } from "./meta.ts";
 import type { ThumbnailSource } from "./thumbnail.ts";
@@ -159,8 +159,19 @@ export async function planImport(pool: pg.Pool, doc: unknown): Promise<{ doc: Sc
         via.filterable &&
         Array.isArray(via.settings?.targets) &&
         (via.settings.targets as unknown[]).includes(type.key) &&
-        (q.field === undefined || (!!summarized && !isQuery(summarized)));
+        (q.field === undefined || (!!summarized && !isQuery(summarized) && !(!!summarized.settings && "formula" in summarized.settings)));
       if (!ok) plan.conflicts.push(`query field "${type.key}.${field.key}" reads a missing or unsuitable field`);
+    }
+  // Formula fields (ADR-0093) are checked against the document and the current schema together, so a formula that
+  // names a missing field stops the import before anything changes.
+  const isFormula = (f: ExportedField | undefined) => !!f?.settings && typeof f.settings === "object" && "formula" in f.settings;
+  const combined = combinedSchema(d, current);
+  for (const type of d.entityTypes)
+    for (const field of type.fields) {
+      if (!plan.fields.includes(`${type.key}.${field.key}`) || !isFormula(field)) continue;
+      const r = checkFormula(String(field.settings.formula), combined, type.key);
+      if (!r.ok) plan.conflicts.push(`formula field "${type.key}.${field.key}": ${r.errors.map((e) => e.message).join(" ")}`);
+      else if (!FIELD_TYPES_FOR_RESULT[r.formula.type].includes(field.type)) plan.conflicts.push(`formula field "${type.key}.${field.key}" gives values for ${FIELD_TYPES_FOR_RESULT[r.formula.type].join(", ")} fields, not ${field.type}`);
     }
   return { doc: d, plan };
 }
@@ -186,14 +197,34 @@ export async function importSchema(pool: pg.Pool, meta: MetaService, actorId: nu
       });
     }
   }
-  // Stored fields first, then query fields (ADR-0070), which read stored fields of other types.
-  const isQuery = (f: ExportedField) => !!f.settings && typeof f.settings === "object" && "query" in f.settings;
-  for (const pass of [false, true])
+  // Stored fields first, then query fields (ADR-0070), which read stored fields of other types, then formula fields
+  // (ADR-0093), which may read both and each other.
+  const kindOf = (f: ExportedField) => (!!f.settings && typeof f.settings === "object" ? ("query" in f.settings ? 1 : "formula" in f.settings ? 2 : 0) : 0);
+  const formulas: Array<{ type: string; field: ExportedField }> = [];
+  for (const pass of [0, 1])
     for (const type of d.entityTypes) {
       for (const field of type.fields) {
-        if (isQuery(field) === pass && plan.fields.includes(`${type.key}.${field.key}`)) await meta.createField(actorId, type.key, field);
+        if (!plan.fields.includes(`${type.key}.${field.key}`)) continue;
+        if (kindOf(field) === 2 && pass === 0) formulas.push({ type: type.key, field });
+        if (kindOf(field) === pass) await meta.createField(actorId, type.key, field);
       }
     }
+  // A formula reading another formula of the document waits for it: rounds until none is left or none can be made.
+  while (formulas.length) {
+    const before = formulas.length;
+    let refusal: MetaError | null = null;
+    for (const item of [...formulas]) {
+      try {
+        await meta.createField(actorId, item.type, item.field);
+        formulas.splice(formulas.indexOf(item), 1);
+      } catch (e) {
+        if (!(e instanceof MetaError)) throw e;
+        refusal ??= e;
+      }
+    }
+    // No progress in a full round: the first refusal says why.
+    if (formulas.length === before && refusal) throw refusal;
+  }
   // Thumbnail sources name fields and links, so they are set once every field exists.
   for (const type of d.entityTypes) {
     if (plan.entityTypes.includes(type.key) && type.thumbnail) await meta.updateEntityType(actorId, type.key, { thumbnail: type.thumbnail });
@@ -220,4 +251,31 @@ function checkDocument(doc: unknown): SchemaDocument {
   if (!Array.isArray(d.statusLists) || !Array.isArray(d.entityTypes)) throw new MetaError("statusLists and entityTypes must be arrays");
   for (const t of d.entityTypes) if (!Array.isArray(t?.fields)) throw new MetaError(`entity type "${String(t?.key)}" has no fields array`);
   return d as SchemaDocument;
+}
+
+/** The document's types and fields over the current schema's, as the formula checker reads a schema (ADR-0093). */
+function combinedSchema(d: SchemaDocument, current: SchemaDocument): Schema {
+  const statuses = new Map<string, string[]>();
+  for (const l of [...current.statusLists, ...d.statusLists]) statuses.set(l.key, l.statuses.map((x) => x.key));
+  const out: Record<string, { key: string; fields: FieldDef[] }> = {};
+  for (const t of [...current.entityTypes, ...d.entityTypes]) {
+    const fields = new Map<string, FieldDef>((out[t.key]?.fields ?? []).map((f) => [f.key, f]));
+    if (!out[t.key]) {
+      fields.set("id", { key: "id", type: "number" });
+      fields.set("created_at", { key: "created_at", type: "datetime" });
+      fields.set("updated_at", { key: "updated_at", type: "datetime" });
+      if (t.projectScoped) fields.set("project", { key: "project", type: "entity", targets: [PROJECT_TYPE] });
+    }
+    for (const f of t.fields) {
+      const st = f.settings ?? {};
+      const def: FieldDef = { key: f.key, type: f.type };
+      if (Array.isArray(st.targets)) def.targets = st.targets as string[];
+      if (Array.isArray(st.values)) def.values = (st.values as Array<{ key: string }>).map((v) => v.key);
+      if (f.type === "status" && typeof st.statusList === "string") def.values = statuses.get(st.statusList) ?? [];
+      if ("query" in st || "formula" in st) def.computed = true;
+      fields.set(f.key, def);
+    }
+    out[t.key] = { key: t.key, fields: [...fields.values()] };
+  }
+  return out;
 }

@@ -115,7 +115,7 @@ export function checkMoneyModel(schema: LoadedSchema, given: MoneyModel, tasks: 
     if (key === null) continue;
     const f = logType.fields.get(key);
     if (!f) return `${which}: "${logs.type}" has no field "${key}"`;
-    if (f.def.type !== "currency" || f.storage.kind === "query") return `${which}: "${logs.type}.${key}" is not a stored money field`;
+    if (f.def.type !== "currency" || f.def.computed) return `${which}: "${logs.type}.${key}" is not a stored money field`;
     if (!isFinanceField(f)) return `${which}: "${logs.type}.${key}" must be a finance field (settings.finance), so only finance holders see it`;
     if (!isReadOnlyField(f)) return `${which}: "${logs.type}.${key}" must be read-only (settings.readOnly): the server writes it`;
     if (which === "cost") currency = f.settings.currency as string;
@@ -131,7 +131,7 @@ export function checkMoneyModel(schema: LoadedSchema, given: MoneyModel, tasks: 
     if (!t) return `budgets: unknown entity type "${b.type}"`;
     const f = t.fields.get(b.field);
     if (!f) return `budgets: "${b.type}" has no field "${b.field}"`;
-    if (f.def.type !== "currency" || f.storage.kind === "query") return `budgets: "${b.type}.${b.field}" is not a stored money field`;
+    if (f.def.type !== "currency" || f.def.computed) return `budgets: "${b.type}.${b.field}" is not a stored money field`;
     if (f.settings.currency !== currency) return `budgets: "${b.type}.${b.field}" must be in ${currency}, the cost field's currency`;
     const w = walkPath(types, logs.type, b.path);
     if ("problem" in w) return `budgets: path "${b.path}": ${w.problem}`;

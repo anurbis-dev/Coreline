@@ -282,7 +282,26 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     // Kept: a retired field would show in later tests' list of retired fields.
   });
 
-  test("upload sends a file in chunks and attaches it to a record", async () => {
+  test("formula fields: check, add, read, filter, sort, redefine (ADR-0093)", async () => {
+    const checked = await ok("admin", ["formula", "check", "task", "cost * 2 +"]);
+    assert.equal(checked.ok, false);
+    assert.equal(checked.errors[0].code, "formula.error.unexpectedEnd");
+    assert.equal(checked.errors[0].pointer, "cost * 2 +\n          ^");
+    const good = await ok("admin", ["formula", "check", "task", "cost * 2"]);
+    assert.deepEqual([good.ok, good.resultType, good.allowedTypes[0]], [true, "number", "number"]);
+    assert.ok(good.values.length >= 1);
+    await ok("admin", ["schema", "add-field", "task", "double_cost", "--label", "Double", "--formula", "cost * 2", "--decimals", "1"]);
+    const rows = await ok("admin", ["query", "task", "--filter", '{"field":"double_cost","op":"gte","value":0}', "--sort=-double_cost"]);
+    assert.ok(rows.records.every((r: { fields: { cost: number | null; double_cost: number | null } }) => r.fields.double_cost === r.fields.cost! * 2));
+    await ok("admin", ["schema", "update-field", "task", "double_cost", "--formula", "cost * 3", "--type", "duration"]);
+    const field = (await ok("admin", ["schema", "show"])).entityTypes.find((t: { key: string }) => t.key === "task").fields.find((f: { key: string }) => f.key === "double_cost");
+    assert.deepEqual([field.type, field.computed, field.formula, field.settings.formula], ["duration", true, "local", "cost * 3"]);
+    const bad = await cli("admin", ["schema", "add-field", "task", "bad", "--label", "Bad", "--formula", "cost +"]);
+    assert.notEqual(bad.code, 0);
+    // Kept: a retired field would show in later tests' list of retired fields.
+  });
+
+    test("upload sends a file in chunks and attaches it to a record", async () => {
     await ok("admin", ["schema", "add-field", "task", "movie", "--label", "Movie", "--type", "file"]);
     const bytes = randomBytes(UPLOAD_CHUNK * 2 + 12345);
     const path = join(dir, "plate.mov");

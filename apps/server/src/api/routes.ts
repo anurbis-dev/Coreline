@@ -4,7 +4,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type pg from "pg";
 import { FIELD_TYPES } from "@coreline/shared";
-import { MetaError, PROJECT_TYPE, type LoadedSchema, type MetaService } from "../meta/meta.ts";
+import { FormulaCheckError, MetaError, PROJECT_TYPE, type FieldMeta, type LoadedSchema, type MetaService } from "../meta/meta.ts";
 import { applyBatch, ConflictError, MAX_BATCH, StaleSchemaError, WriteError, type WriteOp } from "../data/write.ts";
 import { countRecords, MAX_LIMIT, queryRecords, QueryError, type QueryInput } from "../data/query.ts";
 import { CountsCache } from "../data/counts-cache.ts";
@@ -23,6 +23,8 @@ import { inContext, overviewFor, READS, readRequest, type ReadKind } from "./ove
 const MAX_READS = 20;
 const READ_PARALLEL = 4;
 import { exportSchema, importSchema, planImport } from "../meta/transfer.ts";
+import { formulaReadable } from "../data/computed.ts";
+import { checkFormulaValues, FORMULA_SAMPLE, type FormulaCheckInput } from "../data/formula-check.ts";
 import { FieldJobs } from "../meta/field-jobs.ts";
 import { recordHistory } from "../data/history.ts";
 import { addHoliday, removeHoliday } from "../calendar.ts";
@@ -395,6 +397,33 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
         },
       );
 
+      // The formula editor's check (ADR-0093): errors, result type and sample values; nothing is saved.
+      api.post(
+        "/schema/formula/check",
+        {
+          schema: {
+            body: {
+              type: "object",
+              required: ["type", "formula"],
+              additionalProperties: false,
+              properties: {
+                type: KEY,
+                formula: { type: "string", maxLength: 10000 },
+                field: KEY,
+                sample: { type: "array", maxItems: FORMULA_SAMPLE, items: { type: "integer", minimum: 1 } },
+                fieldType: { enum: [...FIELD_TYPES] },
+                decimals: { type: "integer", minimum: 0, maximum: 10 },
+                timeZone: { type: "string", maxLength: 64 },
+              },
+            },
+          },
+        },
+        async (req) => {
+          requireAdmin(req);
+          const schema = await schemas.get();
+          return checkFormulaValues(deps.pool, schema, await accessOf(req), req.body as FormulaCheckInput);
+        },
+      );
       api.post(
         "/schema/entity-types/:type/fields",
         {
@@ -1155,18 +1184,24 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
         },
       );
 
-      api.get("/records/:type/:id", { schema: { params: { type: "object", properties: { type: KEY, id: { type: "integer", minimum: 1 } } } } }, async (req, reply) => {
-        const { type, id } = req.params as { type: string; id: number };
-        const access = await accessOf(req);
-        const res = await queryRecords(deps.pool, await schemas.get(), { type, filter: { field: "id", op: "is", value: id }, limit: 1, includeDeleted: true }, access);
-        const record = res.records[0];
-        if (!record) {
-          // Deleted for good (ADR-0081): when and, for a reader who may see it, its name, so a link says so.
-          const purged = access.rows(type, "view") === "deny" ? null : await purgedRecord(deps.pool, await schemas.get(), access, type, id);
-          return reply.code(404).send({ error: { code: "not_found", message: purged ? `${type} ${id} was deleted permanently` : `${type} ${id} does not exist`, ...(purged ? { details: { purged } } : {}) } });
-        }
-        return record;
-      });
+      api.get(
+        "/records/:type/:id",
+        // timeZone: the reader's, for formula fields with today() (ADR-0093), as /api/query takes it.
+        { schema: { params: { type: "object", properties: { type: KEY, id: { type: "integer", minimum: 1 } } }, querystring: { type: "object", properties: { timeZone: { type: "string", maxLength: 64 } } } } },
+        async (req, reply) => {
+          const { type, id } = req.params as { type: string; id: number };
+          const { timeZone } = req.query as { timeZone?: string };
+          const access = await accessOf(req);
+          const res = await queryRecords(deps.pool, await schemas.get(), { type, filter: { field: "id", op: "is", value: id }, limit: 1, includeDeleted: true, ...(timeZone ? { timeZone } : {}) }, access);
+          const record = res.records[0];
+          if (!record) {
+            // Deleted for good (ADR-0081): when and, for a reader who may see it, its name, so a link says so.
+            const purged = access.rows(type, "view") === "deny" ? null : await purgedRecord(deps.pool, await schemas.get(), access, type, id);
+            return reply.code(404).send({ error: { code: "not_found", message: purged ? `${type} ${id} was deleted permanently` : `${type} ${id} does not exist`, ...(purged ? { details: { purged } } : {}) } });
+          }
+          return record;
+        },
+      );
     },
     { prefix: "/api" },
   );
@@ -1201,6 +1236,16 @@ function jobView(j: Awaited<ReturnType<FieldJobs["get"]>>) {
  * The schema as a client gets it. With the reader's access, each field also says whether the reader may change it on
  * existing records (`editable`), so clients do not offer editors the server would refuse (rule 3).
  */
+/**
+ * A field's settings as a reader gets them: a formula's source only when they may read every field it reads, so the
+ * text names no field they may not see (ADR-0093).
+ */
+function formulaSettingsFor(s: LoadedSchema, access: Access | undefined, type: string, f: FieldMeta): Record<string, unknown> {
+  if (f.storage.kind !== "formula" || !access || access.admin || formulaReadable(s, access, type, f.def.key)) return f.settings;
+  const { formula: _hidden, ...rest } = f.settings;
+  return rest;
+}
+
 export function describeSchema(s: LoadedSchema, project?: number, access?: Access) {
   const editable = (type: string, field: { builtin: boolean; def: { key: string; computed?: boolean } }) =>
     !field.builtin && !field.def.computed && access !== undefined && access.rows(type, "edit") !== "deny" && access.canEditField(type, field.def.key);
@@ -1248,7 +1293,8 @@ export function describeSchema(s: LoadedSchema, project?: number, access?: Acces
         description: f.description,
         ...(f.def.targets ? { targets: f.def.targets } : {}),
         ...(f.def.values ? { values: f.def.values } : {}),
-        ...(Object.keys(f.settings).length ? { settings: f.settings } : {}),
+        ...(f.def.formula ? { formula: f.def.formula } : {}),
+        ...(Object.keys(f.settings).length ? { settings: formulaSettingsFor(s, access, t.key, f) } : {}),
         ...(t.projectScoped ? { projectDefault: f.projectDefault, alwaysOn: f.alwaysOn } : {}),
         ...(access ? { editable: editable(t.key, f), settable: settable(t.key, f) } : {}),
         ...(project !== undefined && t.projectScoped
@@ -1303,6 +1349,7 @@ function sendError(reply: FastifyReply, err: unknown): FastifyReply {
   if (err instanceof PathError) return reply.code(400).send({ error: { code: "invalid", message: err.message, ...(err.missing.length ? { details: { missing: err.missing } } : {}) } });
   if (err instanceof ConflictError) return reply.code(409).send({ error: { code: "conflict", message: err.message, index: err.index, current: err.current } });
   if (err instanceof WriteError) return reply.code(400).send({ error: { code: "invalid", message: err.message, index: err.index, field: err.field ?? null } });
+  if (err instanceof FormulaCheckError) return reply.code(400).send({ error: { code: "invalid", message: err.message, formulaErrors: err.errors } });
   if (err instanceof QueryError || err instanceof MetaError || err instanceof SettingsError || err instanceof JournalError) return reply.code(400).send({ error: { code: "invalid", message: err.message } });
   const e = err as { validation?: unknown; statusCode?: number; message?: string };
   if (e.validation) return reply.code(400).send({ error: { code: "invalid", message: e.message } });

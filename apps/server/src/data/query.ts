@@ -6,7 +6,8 @@ import { compileFilter, fieldValueExpr, linkExpressions } from "../filter/compil
 import type { EntityTypeMeta, LoadedSchema } from "../meta/meta.ts";
 import type { Access } from "../auth/permissions.ts";
 import { rowToRecord, selectColumns, type StoredRecord } from "./records.ts";
-import { querySql, selectiveTypes } from "./query-fields.ts";
+import { selectiveTypes } from "./query-fields.ts";
+import { computedSelectSql, computedSql } from "./computed.ts";
 
 export interface SortKey {
   field: string;
@@ -92,21 +93,25 @@ export function prepare(
   return { type, where, params };
 }
 
-/** Query field values (ADR-0070) for compiled filters: the reader's expression, with the filter's own parameters. */
+/**
+ * Query field (ADR-0070) and formula field (ADR-0093) values for compiled filters: the reader's expression, with the
+ * filter's own parameters.
+ */
 export function computedFor(schema: LoadedSchema, access: Access | undefined, timeZone?: string) {
-  return (alias: string, owner: string, def: FieldDef, params: unknown[], offset: number): string => querySql({ schema, access, params, offset, timeZone }, alias, owner, def);
+  return (alias: string, owner: string, def: FieldDef, params: unknown[], offset: number): string => computedSql({ schema, access, params, offset, timeZone }, alias, owner, def);
 }
 
 /**
- * Select-list entries with the values of the type's query fields the reader may see (ADR-0070), named "q:key";
- * rowToRecord puts them in the record's fields. PostgreSQL works them out after the sort and limit, for the page only.
+ * Select-list entries with the values of the type's computed fields the reader may see (query fields, ADR-0070;
+ * formula fields, ADR-0093), named "q:key"; rowToRecord puts them in the record's fields. PostgreSQL works them out
+ * after the sort and limit, for the page only.
  */
 export function querySelects(schema: LoadedSchema, type: EntityTypeMeta, access: Access | undefined, params: unknown[], alias = ALIAS, timeZone?: string): string[] {
   const view = (access?.schema ?? schema).types.get(type.key);
   const out: string[] = [];
   for (const f of type.fields.values()) {
-    if (f.storage.kind !== "query" || !view?.fields.has(f.def.key)) continue;
-    out.push(`${querySql({ schema, access, params, timeZone }, alias, type.key, f.def)} AS "q:${f.def.key}"`);
+    if (!f.def.computed || !view?.fields.has(f.def.key)) continue;
+    out.push(`${computedSelectSql({ schema, access, params, timeZone }, alias, type.key, f)} AS "q:${f.def.key}"`);
   }
   return out;
 }
@@ -201,10 +206,11 @@ function sortOrder(schema: LoadedSchema, type: EntityTypeMeta, sort: readonly So
       const f = type.fields.get(s.field);
       if (!f) throw new QueryError(`unknown sort field "${s.field}"`);
       if (!SORTABLE.has(f.def.type)) throw new QueryError(`cannot sort by ${f.def.type} field "${s.field}"`);
-      // A query field sorts by the reader's own value (ADR-0070); like a path, its value is read alongside the record.
-      if (f.storage.kind === "query") {
+      // A computed field sorts by the reader's own value (ADR-0070, ADR-0093); like a path, its value is read alongside
+      // the record.
+      if (f.def.computed) {
         if (!view.types.get(type.key)?.fields.has(f.def.key)) throw new QueryError(`unknown sort field "${s.field}"`);
-        return { def: f.def, desc, path: true, expr: querySql({ schema, access, params, timeZone }, ALIAS, type.key, f.def, { joins, scope: { table: type.table, where }, selective }), cast: sqlCast(f.def) };
+        return { def: f.def, desc, path: true, expr: computedSql({ schema, access, params, timeZone }, ALIAS, type.key, f.def, { joins, scope: { table: type.table, where }, selective }), cast: sqlCast(f.def) };
       }
       return { def: f.def, desc, path: false, ...fieldValueExpr(schema.storage, ALIAS, type.key, f.def) };
     }
@@ -224,7 +230,7 @@ function sortOrder(schema: LoadedSchema, type: EntityTypeMeta, sort: readonly So
 function pathExpr(schema: LoadedSchema, c: ResolvedCondition, access: Access | undefined, params: unknown[], key: number, timeZone?: string): { expr: string; cast: string } {
   const aliases = c.steps.map((_, i) => `s${key}_${i}`);
   const last = aliases[aliases.length - 1]!;
-  const value = c.field.computed ? { expr: querySql({ schema, access, params, timeZone }, last, c.owner, c.field), cast: sqlCast(c.field) } : fieldValueExpr(schema.storage, last, c.owner, c.field);
+  const value = c.field.computed ? { expr: computedSql({ schema, access, params, timeZone }, last, c.owner, c.field), cast: sqlCast(c.field) } : fieldValueExpr(schema.storage, last, c.owner, c.field);
   let expr = value.expr;
   for (let i = c.steps.length - 1; i >= 0; i--) {
     const step = c.steps[i]!;

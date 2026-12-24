@@ -10,7 +10,8 @@ import type { LoadedSchema } from "../meta/meta.ts";
 import type { Access } from "../auth/permissions.ts";
 import { prepare, QueryError } from "./query.ts";
 import { CountsCache } from "./counts-cache.ts";
-import { filterQueryTypes, querySql, selectiveTypes } from "./query-fields.ts";
+import { selectiveTypes } from "./query-fields.ts";
+import { computedSql, filterComputedTypes, todayIn } from "./computed.ts";
 
 export const DATE_BUCKETS = ["day", "week", "month", "year"] as const;
 export type Bucket = (typeof DATE_BUCKETS)[number] | { width: number };
@@ -290,10 +291,11 @@ export async function runAggregates(
     const valueOf = (c: ResolvedCondition): Native => {
       const { alias, owner } = hop(c.steps);
       const def = c.field;
-      // A query field (ADR-0070) groups and sums by the reader's own value: the expression shown, filtered and sorted by.
+      // A computed field (ADR-0070, ADR-0093) groups and sums by the reader's own value: the expression shown, filtered
+      // and sorted by.
       if (def.computed) {
         const joins: string[] = [];
-        const value = querySql({ schema, access, params, timeZone }, alias, owner, def, c.steps.length ? {} : { joins, scope: { table: type.table, where: base.where }, selective });
+        const value = computedSql({ schema, access, params, timeZone }, alias, owner, def, c.steps.length ? {} : { joins, scope: { table: type.table, where: base.where }, selective });
         // A grouped pass is a join like a hop: a part takes it only when one of its columns reads it.
         for (const sql of joins) hops.set(`query:${hops.size}`, { alias: /\) (qf\d+g) ON /.exec(sql)![1]!, sql });
         // Through a link, no linked record (or one the reader may not see) is no value, not a count of 0.
@@ -967,7 +969,8 @@ export async function facetCounts(
     const fp = access ? cache.fingerprint(access) : `unrestricted:${schema.version}`;
     missing = [];
     sections.forEach((s, i) => {
-      cacheKeys[i] = JSON.stringify([fp, input.type, input.timeZone ?? "UTC", filterOf(i) ?? null, s.field, s.bucket ?? null, s.limit ?? DEFAULT_FACET_LIMIT, s.order ?? "value"]);
+      // The reader's date too: a formula with today() (ADR-0093) counts differently from one day to the next.
+      cacheKeys[i] = JSON.stringify([fp, input.type, input.timeZone ?? "UTC", todayIn(input.timeZone), filterOf(i) ?? null, s.field, s.bucket ?? null, s.limit ?? DEFAULT_FACET_LIMIT, s.order ?? "value"]);
       const hit = cache.get<FacetCounts>(cacheKeys[i]!);
       if (hit) out[keys[i]!] = hit;
       else missing.push(i);
@@ -1003,7 +1006,7 @@ export async function facetCounts(
       if (!useCache || (resolved && !resolved.ok)) return;
       const path = validateFilter({ field: sections[i]!.field, op: "is_null" }, view.schema, input.type);
       // A filter on a query field (ADR-0070) depends on the records it counts, and so does a section over one.
-      const counted = [...(resolved?.ok ? filterQueryTypes(schema, access, resolved.filter) : []), ...(path.ok ? filterQueryTypes(schema, access, path.filter) : [])];
+      const counted = [...(resolved?.ok ? filterComputedTypes(schema, access, resolved.filter) : []), ...(path.ok ? filterComputedTypes(schema, access, path.filter) : [])];
       const deps = CountsCache.dependencies(access, [input.type, ...counted], [...(resolved?.ok ? [resolved.filter] : []), ...(path.ok ? [path.filter] : [])]);
       cache!.set(cacheKeys[i]!, deps, position, out[keys[i]!]);
     });

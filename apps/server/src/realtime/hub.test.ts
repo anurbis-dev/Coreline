@@ -386,4 +386,33 @@ describe("realtime views", { skip: skipWithoutDb }, () => {
     schema = await meta.load();
     c.close();
   });
+
+  test("formula fields: an edit of the row names it in columns_stale, a filter on one is judged in SQL (ADR-0093)", async () => {
+    const meta = new MetaService(db.pool);
+    await meta.createField(null, "task", { key: "double", label: "Double", settings: { formula: "cost * 2" } } as never);
+    await meta.createField(null, "task", { key: "shot_code", label: "Shot code", settings: { formula: "entity.code" } } as never);
+    schema = await meta.load();
+    const c = await connect("admin");
+    c.send({ t: "sub", sub: "dear", type: "task", filter: { field: "double", op: "gt", value: 100 } });
+    const start = (await c.next((m) => m.t === "view" && m.sub === "dear")).ids as number[];
+    assert.equal(start.includes(task1.id), false);
+    const row = async () => Number((await db.pool.query("SELECT version FROM e_task WHERE id = $1", [task1.id])).rows[0].version);
+    // cost 5 → 60: the formula's value is not in the record, so membership comes from SQL.
+    await write([{ op: "update", type: "task", id: task1.id, version: await row(), fields: { cost: 60 } }]);
+    await c.next((m) => (m.t === "delta" && changesOf(m, "dear").some((x) => x.op === "upsert" && x.id === task1.id)) || (m.t === "view" && m.sub === "dear" && (m.ids as number[]).includes(task1.id)));
+    const own = await c.next((m) => m.t === "columns_stale" && m.sub === "dear" && Array.isArray(m.ids) && (m.ids as number[]).includes(task1.id), 4000);
+    assert.ok(own);
+    // A formula through a link goes stale with the linked type.
+    c.send({ t: "sub", sub: "codes", type: "task" });
+    await c.next((m) => m.t === "view" && m.sub === "codes");
+    const shotRow = (await db.pool.query("SELECT id, version FROM e_shot WHERE id = 1")).rows[0];
+    await write([{ op: "update", type: "shot", id: Number(shotRow.id), version: Number(shotRow.version), fields: { code: "sh010b" } }]);
+    const linked = await c.next((m) => m.t === "columns_stale" && m.sub === "codes" && Array.isArray(m.types) && (m.types as string[]).includes("shot"), 4000);
+    assert.ok(linked);
+    await write([{ op: "update", type: "task", id: task1.id, version: await row(), fields: { cost: 5 } }]);
+    await meta.retireField(null, "task", "double");
+    await meta.retireField(null, "task", "shot_code");
+    schema = await meta.load();
+    c.close();
+  });
 });

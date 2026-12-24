@@ -101,7 +101,7 @@ interface Original {
 /** The fields a copy takes: the type's own, written by people, the reader may edit, not files, not unique. */
 export function copiedFields(type: EntityTypeMeta, access: Access): FieldMeta[] {
   return [...type.fields.values()].filter(
-    (f) => !f.builtin && f.storage.kind !== "query" && !FILE_TYPES.has(f.def.type) && (!f.unique || f.def.key === type.displayField) && access.canEditField(type.key, f.def.key),
+    (f) => !f.builtin && !f.def.computed && !FILE_TYPES.has(f.def.type) && (!f.unique || f.def.key === type.displayField) && access.canEditField(type.key, f.def.key),
   );
 }
 
@@ -115,7 +115,7 @@ export function relatedPairs(access: Access, parent: EntityTypeMeta): RelatedPai
   for (const t of access.schema.types.values()) {
     if (t.key === PROJECT_TYPE || access.rows(t.key, "create") === "deny") continue;
     for (const f of t.fields.values()) {
-      if (f.builtin || f.def.type !== "entity" || f.storage.kind === "query" || !(f.def.targets ?? []).includes(parent.key) || !access.canEditField(t.key, f.def.key)) continue;
+      if (f.builtin || f.def.type !== "entity" || f.def.computed || !(f.def.targets ?? []).includes(parent.key) || !access.canEditField(t.key, f.def.key)) continue;
       out.push({ type: t.key, link: f.def.key });
     }
   }

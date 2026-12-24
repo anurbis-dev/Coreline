@@ -5,3 +5,4 @@ export * from "./check.ts";
 export * from "./evaluate.ts";
 export * from "./print.ts";
 export { FORMULA_CASES, FORMULA_ERROR_CASES, FORMULA_RECORDS, FORMULA_SCHEMA, FORMULA_TODAY, type FormulaCase, type FormulaErrorCase } from "./cases.ts";
+export * from "./graph.ts";

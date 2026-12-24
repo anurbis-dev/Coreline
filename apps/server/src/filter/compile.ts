@@ -6,14 +6,33 @@
 // A negated leaf is written `(leaf) IS NOT TRUE`, which is never NULL.
 
 import type { QuerySpec } from "../data/query-fields.ts";
-import { LIST_TYPES, NEGATIVE_OF, NUMBER_TYPES, isEntityRef, type EntityRef, type FieldDef, type Operator, type ResolvedCondition, type ResolvedFilter, type ResolvedRelated } from "@coreline/shared";
+import { LIST_TYPES, NEGATIVE_OF, NUMBER_TYPES, isEntityRef, type CheckedFormula, type EntityRef, type FieldDef, type Operator, type ResolvedCondition, type ResolvedFilter, type ResolvedRelated } from "@coreline/shared";
 
 export type FieldStorage =
   | { kind: "json"; key: string }
   /** For a link field `column` holds the id; `typeColumn` holds the type when the link has several targets. */
   | { kind: "column"; column: string; typeColumn?: string }
   /** A query field (ADR-0070): no storage, a per-reader expression over the records linking to the row. */
-  | { kind: "query"; spec: QuerySpec };
+  | { kind: "query"; spec: QuerySpec }
+  /**
+   * A formula field (ADR-0093): no storage, a per-reader expression over the record's fields. `checked` is null when
+   * the stored source no longer checks against the schema (the value reads as null). `local`: reads only the record's
+   * own stored fields and is not volatile; `volatile`: uses today(), directly or through a nested formula. `reads`:
+   * every field it reads, nested formulas expanded (each nested formula and query field is listed itself, not what a
+   * query field reads); `hops`: the types its paths reach, nested formulas included.
+   */
+  | {
+      kind: "formula";
+      source: string;
+      checked: CheckedFormula | null;
+      local: boolean;
+      volatile: boolean;
+      reads: ReadonlyArray<{ type: string; field: string }>;
+      hops: readonly string[];
+    };
+
+/** A field without stored values: a query field or a formula field. */
+export const isComputedStorage = (s: FieldStorage): s is Extract<FieldStorage, { kind: "query" | "formula" }> => s.kind === "query" || s.kind === "formula";
 
 export interface StorageResolver {
   /** Quoted, schema-qualified table name for an entity type. */
@@ -155,8 +174,8 @@ export function compileFilter(filter: ResolvedFilter, storage: StorageResolver, 
   }
 
   function valueExpr(alias: string, owner: string, def: FieldDef): { expr: string; cast: string } {
-    if (storage.field(owner, def).kind === "query") {
-      if (!options.computed) throw new Error(`query field "${def.key}" needs the reader to be compiled`);
+    if (isComputedStorage(storage.field(owner, def))) {
+      if (!options.computed) throw new Error(`computed field "${def.key}" needs the reader to be compiled`);
       return { expr: options.computed(alias, owner, def, params, offset), cast: castFor(def) };
     }
     return fieldValueExpr(storage, alias, owner, def);
@@ -226,7 +245,7 @@ export function compileFilter(filter: ResolvedFilter, storage: StorageResolver, 
 /** SQL expressions for a single link's id and, when stored, its type (none when the link has one target and a column). */
 export function linkExpressions(storage: StorageResolver, alias: string, owner: string, def: FieldDef): { id: string; type?: string } {
   const s = storage.field(owner, def);
-  if (s.kind === "query") throw new Error(`query field "${def.key}" is not a link`);
+  if (isComputedStorage(s)) throw new Error(`computed field "${def.key}" is not a link`);
   if (s.kind === "json") {
     const key = jsonKey(def.key);
     return { id: `((${alias}.data->${key})->>'id')::bigint`, type: `((${alias}.data->${key})->>'type')` };
@@ -238,7 +257,7 @@ export function linkExpressions(storage: StorageResolver, alias: string, owner: 
 export function fieldValueExpr(storage: StorageResolver, alias: string, owner: string, def: FieldDef): { expr: string; cast: string } {
   const s = storage.field(owner, def);
   const cast = castFor(def);
-  if (s.kind === "query") throw new Error(`query field "${def.key}" has no stored value; compile it with the reader (ADR-0070)`);
+  if (isComputedStorage(s)) throw new Error(`computed field "${def.key}" has no stored value; compile it with the reader (ADR-0070, ADR-0093)`);
   if (s.kind === "column") return { expr: `${alias}.${ident(s.column)}`, cast };
   const key = jsonKey(def.key);
   if (LIST_TYPES.has(def.type)) return { expr: `(${alias}.data->${key})`, cast };

@@ -2,6 +2,7 @@
 // lists; switch entity types and fields per project. Every change is a schema event; clients reload the schema.
 
 import type { FastifyInstance, FastifyRequest } from "fastify";
+import { FIELD_TYPES } from "@coreline/shared";
 import { MetaError, type LoadedSchema, type MetaService } from "../meta/meta.ts";
 import { isRollupShape, rollupProblem } from "../tasks/rollups.ts";
 
@@ -86,6 +87,8 @@ export function registerSchemaAdminRoutes(api: FastifyInstance, ctx: Context): v
             required: { type: "boolean" },
             unique: { type: "boolean" },
             projectDefault: { type: "boolean" },
+            // A formula field's type (ADR-0093): one its result allows.
+            type: { enum: [...FIELD_TYPES] },
             settings: {
               type: "object",
               minProperties: 1,
@@ -93,6 +96,8 @@ export function registerSchemaAdminRoutes(api: FastifyInstance, ctx: Context): v
               properties: {
                 // A query field's new definition (ADR-0070), checked by MetaService.
                 query: { type: "object" },
+                // A formula field's new source (ADR-0093), checked by MetaService.
+                formula: { type: "string", maxLength: 10000 },
                 values: CHOICES,
                 targets: { type: "array", minItems: 1, maxItems: 50, items: KEY },
                 decimals: { type: ["integer", "null"] },

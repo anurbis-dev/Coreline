@@ -146,7 +146,12 @@ export function compileRule(schema: LoadedSchema, meta: { id: number; key: strin
   const fieldList = (v: unknown, type: string, at: string): Set<string> | null | undefined => {
     if (v === undefined) return null;
     if (!Array.isArray(v) || v.length === 0 || v.length > 50 || v.some((k) => typeof k !== "string")) return fail(at, "expected a list of field keys");
-    for (const [i, k] of (v as string[]).entries()) if (!findField(s, type, k)) return fail(`${at}/${i}`, `unknown field "${k}" on "${type}"`);
+    for (const [i, k] of (v as string[]).entries()) {
+      const def = findField(s, type, k);
+      if (!def) return fail(`${at}/${i}`, `unknown field "${k}" on "${type}"`);
+      // A formula's value writes no event (ADR-0093): a trigger on it would never fire.
+      if (def.formula) return fail(`${at}/${i}`, formulaTriggerRefusal(schema, type, k));
+    }
     return new Set(v as string[]);
   };
   /** A path of single links and a final field on `type`, resolved by the filter validator. */
@@ -399,4 +404,14 @@ export function toRuleRecord(row: RuleRow, broken: string | null): RuleRecord {
     updatedAt: new Date(row.updated_at).toISOString(),
     broken,
   };
+}
+
+/**
+ * Why a formula field cannot be a trigger (ADR-0093, rules and webhooks): its value writes no event. Names the stored
+ * fields of the record to watch instead, the formula's row-local operands.
+ */
+export function formulaTriggerRefusal(schema: LoadedSchema, type: string, key: string): string {
+  const f = schema.types.get(type)?.fields.get(key);
+  const own = f?.storage.kind === "formula" ? f.storage.reads.filter((r) => r.type === type && !schema.types.get(type)?.fields.get(r.field)?.def.computed).map((r) => r.field) : [];
+  return `"${key}" is a formula field: its value changes without an event, so it cannot trigger${own.length ? `; watch ${own.map((k) => `"${k}"`).join(", ")} instead` : ""}`;
 }

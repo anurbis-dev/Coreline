@@ -192,7 +192,7 @@ export async function runAutomation(client: pg.ClientBase, schema: LoadedSchema,
         }
         params.push(own);
         const mine = params.length;
-        const c = compileFilter(v.filter, schema.storage, { alias: "t", entityType: key, paramOffset: params.length, computed: computedFor(schema, undefined) });
+        const c = compileFilter(v.filter, schema.storage, { alias: "t", entityType: key, paramOffset: params.length, computed: computedFor(schema, undefined, options.timeZone) });
         params.push(...c.params);
         columns.push(`(t.id = ANY($${mine}::bigint[]) AND ${c.sql}) AS "c${i}"`);
       }
@@ -325,7 +325,7 @@ export async function runAutomation(client: pg.ClientBase, schema: LoadedSchema,
     if (t.where !== null) {
       const v = validateFilter(t.where, schema.schema, t.type, { related: true, now, me: await actorPerson() });
       if (!v.ok) throw new LimitError(`the target filter no longer fits the schema: ${v.errors[0]!.message}`);
-      const c = compileFilter(v.filter, schema.storage, { alias: "r", entityType: t.type, paramOffset: params.length, computed: computedFor(schema, undefined) });
+      const c = compileFilter(v.filter, schema.storage, { alias: "r", entityType: t.type, paramOffset: params.length, computed: computedFor(schema, undefined, options.timeZone) });
       params.push(...c.params);
       conds.push(c.sql);
     }

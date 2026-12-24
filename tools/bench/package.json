@@ -13,6 +13,7 @@
     "facets": "node src/facets.ts",
     "workload": "node src/workload.ts",
     "query-fields": "node src/query-fields.ts",
+    "formula-fields": "node src/formula-fields.ts",
     "regenerate": "node src/regenerate.ts",
     "board": "node src/board.ts",
     "dashboard": "node src/dashboard.ts",

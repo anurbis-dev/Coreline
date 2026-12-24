@@ -39,6 +39,10 @@ export const FORMULA_MESSAGES = {
   "formula.error.hasLinks": "has() works on tags and multiple choices, not on links.",
   "formula.error.resultType": "The result of a formula must be a number, text, a checkbox, a date or a date and time, not {type}.",
   "formula.error.resultNull": "The formula always gives an empty value, so its type cannot be told.",
+  "formula.error.cycle": "The formula reads itself: {chain}.",
+  "formula.error.nestedTooDeep": "Formulas can read other formulas at most {max} levels deep.",
+  "formula.error.expandedTooLarge": "With the formulas it reads, the formula has more than {max} parts.",
+  "formula.error.brokenFormula": "“{field}” is a formula that no longer checks; fix it first.",
 } as const;
 
 export type FormulaErrorCode = keyof typeof FORMULA_MESSAGES;

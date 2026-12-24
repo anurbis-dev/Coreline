@@ -62,6 +62,21 @@ describe("schema export and import", { skip: skipWithoutDb }, () => {
     assert.deepEqual((await planImport(target.pool, doc)).plan.conflicts, []);
   });
 
+  test("a formula naming a missing field blocks the import; a valid one imports after the fields it reads (ADR-0093)", async () => {
+    const doc = await exportSchema(source.pool);
+    const field = (formula: string) => ({ key: "label", label: "Label", type: "text" as const, required: false, filterable: false, settings: { formula } });
+    doc.entityTypes.push({ key: "clip", label: "Clip", labelPlural: "Clips", projectScoped: true, fields: [field('nope & "-"')] });
+    const { plan } = await planImport(target.pool, doc);
+    assert.equal(plan.conflicts.length, 1);
+    assert.match(plan.conflicts[0]!, /formula field "clip\.label"/);
+    // Read before it is defined in the document: the import orders formula fields after stored ones.
+    doc.entityTypes.at(-1)!.fields = [field('code & "-"'), { key: "code", label: "Code", type: "text", required: false, filterable: false, settings: {} }];
+    assert.deepEqual((await planImport(target.pool, doc)).plan.conflicts, []);
+    await importSchema(target.pool, new MetaService(target.pool), null, doc);
+    const loaded = await new MetaService(target.pool).load();
+    assert.equal(loaded.types.get("clip")!.fields.get("label")!.storage.kind, "formula");
+  });
+
   test("rejects documents that are not schema exports", async () => {
     for (const bad of [null, {}, { format: "cuetrack-schema", version: 2 }, { format: "cuetrack-schema", version: 1, statusLists: [], entityTypes: [{ key: "x" }] }]) {
       await assert.rejects(planImport(target.pool, bad), MetaError);

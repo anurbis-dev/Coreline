@@ -106,7 +106,7 @@ for (const variant of ["json", "columns"] as const) {
           data[key] = value;
           continue;
         }
-        if (s.kind === "query") continue;
+        if (s.kind === "query" || s.kind === "formula") continue;
         if (def.type === "entity") {
           const ref = value as { type: string; id: number } | null;
           columns.push(s.column);
