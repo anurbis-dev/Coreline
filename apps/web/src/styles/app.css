@@ -8697,7 +8697,7 @@ a.ct-chart__seg:focus-visible {
   align-items: start;
   padding: var(--ct-space-2);
   border: 1px solid var(--ct-border);
-  border-radius: var(--ct-radius, 6px);
+  border-radius: var(--ct-radius);
 }
 
 .ct-rollup__when,
@@ -9515,6 +9515,79 @@ details.ct-create__group:not([open]) {
 .ct-create__required {
   margin-left: 0.2em;
   color: var(--ct-muted);
+}
+/* "Create another" (ADR-0092): the switch in the footer, the records made so far, the offer for a pasted list. */
+.ct-create__more {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ct-space-2);
+  min-height: var(--ct-touch);
+  cursor: pointer;
+}
+.ct-create__made:empty,
+.ct-create__paste:empty {
+  display: none;
+}
+.ct-create__made {
+  margin-top: var(--ct-space-3);
+  padding-top: var(--ct-space-2);
+  border-top: 1px solid var(--ct-border);
+}
+.ct-create__made-count {
+  margin: 0 0 var(--ct-space-1);
+  font-weight: 600;
+}
+.ct-create__made-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ct-space-1) var(--ct-space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ct-create__made-item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ct-space-1);
+  padding: 0 var(--ct-space-2);
+  border-radius: 999px;
+  background: var(--ct-bg-secondary);
+}
+.ct-create__made-name {
+  max-width: 14rem;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ct-create__made-item--undone .ct-create__made-name {
+  text-decoration: line-through;
+  color: var(--ct-muted);
+}
+.ct-create__made-undo {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25em;
+  min-height: 2rem;
+}
+.ct-create__paste {
+  margin-top: var(--ct-space-3);
+  padding: var(--ct-space-3);
+  border: 1px solid var(--ct-border);
+  border-radius: var(--ct-radius);
+}
+.ct-create__paste > p {
+  margin: 0 0 var(--ct-space-2);
+}
+.ct-create__paste-sample {
+  overflow-wrap: anywhere;
+}
+.ct-create__paste-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ct-space-2);
+}
+.ct-create__paste-status:empty {
+  display: none;
 }
 
 /* Admin → Calendar (ADR-0071 amendment "holidays"): the add form wraps on a phone. */
