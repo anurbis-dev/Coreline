@@ -4,6 +4,7 @@
 // whoever may change the page moves and resizes them in edit mode (desktop), and a phone stacks them in one column.
 // Subclasses say where the widgets come from and how a changed list is saved.
 
+import { byLabel } from "../lib/automation.js";
 import { t, tOptional } from "../i18n/index.js";
 import { api, errorMessageKey } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
@@ -1074,7 +1075,7 @@ export class DashboardPage extends HTMLElement {
           return h(
             "li",
             { class: "ct-overview__event" },
-            h("span", {}, h("strong", {}, e.actor?.name ?? t("overview.server")), " ", t(key, { type: what }), " ", target),
+            h("span", {}, h("strong", {}, byLabel(e.actor?.name ?? t("overview.server"), e.automation)), " ", t(key, { type: what }), " ", target),
             h("time", { class: "ct-muted ct-num", datetime: String(e.at) }, when.format(new Date(e.at))),
           );
         }),

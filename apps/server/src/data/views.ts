@@ -32,6 +32,10 @@ export interface GroupLevel {
 
 const MAX_GROUP_LEVELS = 3;
 const MAX_LAYOUT_BYTES = 32 * 1024;
+/** Most conditional formatting rules a layout keeps (ADR-0089), as the web client keeps. */
+const MAX_HIGHLIGHTS = 20;
+const HIGHLIGHT_COLORS = new Set(["red", "orange", "yellow", "green", "teal", "blue", "purple", "gray"]);
+const isPlainObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 export interface SavedView {
   id: number;
@@ -187,6 +191,21 @@ function checkLayout(layout: unknown, usable: (path: unknown) => boolean, hasRol
       if (b[key] !== undefined && (!Array.isArray(b[key]) || (b[key] as unknown[]).some((k) => typeof k !== "string"))) throw new ViewError(400, `layout.board.${key} must be a list of strings`);
     if (b.showEmptyLanes !== undefined && typeof b.showEmptyLanes !== "boolean") throw new ViewError(400, "layout.board.showEmptyLanes must be true or false");
   }
+  // Conditional formatting (ADR-0089): each rule's filter must be valid for the author, its cell column one they see.
+  if (l.highlights !== undefined && l.highlights !== null) {
+    if (!Array.isArray(l.highlights) || l.highlights.length > MAX_HIGHLIGHTS) throw new ViewError(400, `layout.highlights must be a list of at most ${MAX_HIGHLIGHTS} rules`);
+    for (const r of l.highlights) {
+      if (!isPlainObject(r) || !isPlainObject(r.filter) || !HIGHLIGHT_COLORS.has(r.color as string)) throw new ViewError(400, "a layout.highlights rule is { filter, color, target, bold? }");
+      if (r.bold !== undefined && typeof r.bold !== "boolean") throw new ViewError(400, "layout.highlights bold must be true or false");
+      if (!validFilter(r.filter)) throw new ViewError(400, "invalid filter in layout.highlights");
+      if (r.target === "row" || r.target === undefined || pageColumn(r.target)) continue;
+      if (typeof r.target === "string" && r.target.startsWith("@rollup:")) {
+        if (!hasRollup(rollupTarget(r.target))) throw new ViewError(400, `no rollup for layout.highlights target "${r.target}"`);
+        continue;
+      }
+      named.push(r.target);
+    }
+  }
   // The thumbnail column is the page's own, not a field.
   for (const path of named) if (path !== "@thumbnail" && !usable(path)) throw new ViewError(400, `unknown field in layout "${String(path)}"`);
   if (l.filter !== undefined && l.filter !== null && !validFilter(l.filter)) throw new ViewError(400, "invalid filter in layout");
@@ -242,6 +261,11 @@ export function readerDefinition(d: ViewDefinition, access: Access, type: string
       }
       l.board = b;
     }
+    // A formatting rule whose filter or cell names a field hidden from the reader is not sent (it would name the field).
+    if (Array.isArray(l.highlights))
+      l.highlights = l.highlights.filter(
+        (r) => isPlainObject(r) && isPlainObject(r.filter) && valid(r.filter) && (r.target === "row" || r.target === undefined || pageColumn(r.target) || own(rollupTarget(r.target))),
+      );
     out.layout = l;
   }
   const fits = valid(d.filter) && valid((d.layout as Record<string, unknown> | undefined)?.filter);

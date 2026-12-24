@@ -3,6 +3,7 @@
 
 import { t } from "../../i18n/index.js";
 import { h, render } from "../../lib/dom.js";
+import { NO_MARKS } from "../../lib/highlights.js";
 import { takesDrop } from "../../lib/file-drop.js";
 import { marqueeSelection } from "../../lib/selection.js";
 import { DENSITY_ROWS, MIN_COLUMN_WIDTH, INDEX_WIDTH, moveColumn, pinnedOffsets, thumbnailWidth, visibleColumns } from "../../lib/page-config.js";
@@ -218,9 +219,11 @@ export class TableView {
     const record = page.view?.records.get(row.id);
     const selected = page.selected.has(row.id);
     const inspected = page.inspected === row.id;
+    // Conditional formatting (ADR-0089): the first matching rule for the row and for each cell.
+    const marks = record ? page.marksFor(record) : NO_MARKS;
     return h(
       "div",
-      { class: `ct-table__row${selected ? " ct-table__row--selected" : ""}${inspected ? " ct-table__row--inspected" : ""}`, role: "row", "aria-rowindex": i + 2, "aria-selected": String(selected), "data-id": row.id, "data-index": row.index, "data-i": i },
+      { class: `ct-table__row${selected ? " ct-table__row--selected" : ""}${inspected ? " ct-table__row--inspected" : ""}${marks.row?.bold ? " ct-hl-bold" : ""}`, "data-hl": marks.row?.color ?? null, role: "row", "aria-rowindex": i + 2, "aria-selected": String(selected), "data-id": row.id, "data-index": row.index, "data-i": i },
       h(
         "div",
         { class: "ct-table__cell ct-table__cell--index ct-table__cell--pinned ct-num", role: "rowheader", title: t("grid.selectRow"), "data-no-pan": "" },
@@ -233,11 +236,13 @@ export class TableView {
         if (!field) return null;
         const left = this.offsets.get(col.key);
         const format = page.config?.formats[col.key];
+        const mark = marks.cells.get(col.key);
         const last = col.pinned && !this.drawn[c + 1]?.pinned;
         const cell = h(
           "div",
           {
-            class: `ct-table__cell${col.pinned ? " ct-table__cell--pinned" : ""}${last ? " ct-table__cell--pin-end" : ""}${NUMERIC.has(field.type) ? " ct-table__cell--number" : ""}${format?.wrap ? " ct-table__cell--wrap" : ""}`,
+            class: `ct-table__cell${col.pinned ? " ct-table__cell--pinned" : ""}${last ? " ct-table__cell--pin-end" : ""}${NUMERIC.has(field.type) ? " ct-table__cell--number" : ""}${format?.wrap ? " ct-table__cell--wrap" : ""}${mark?.bold ? " ct-hl-bold" : ""}`,
+            "data-hl": mark?.color ?? null,
             role: "gridcell",
             "aria-colindex": c + 2,
             "data-field": col.key,
@@ -256,8 +261,9 @@ export class TableView {
           }
         }
         if (left !== undefined) cell.style.left = `${left}px`;
-        if (format?.bg) cell.style.backgroundColor = format.bg;
-        if (format?.text) cell.style.color = format.text;
+        // A matching rule wins over the column's fixed colours, as in a spreadsheet.
+        if (format?.bg && !mark) cell.style.backgroundColor = format.bg;
+        if (format?.text && !mark) cell.style.color = format.text;
         return cell;
       }),
     );

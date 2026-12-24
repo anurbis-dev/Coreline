@@ -1,9 +1,10 @@
 // Filter builder: nested "all / any" groups of conditions in the shared filter language (ADR-0006, ADR-0026).
 
 import { DATE_UNITS } from "/shared/filter/dates.ts";
-import { OPERATORS_BY_TYPE } from "/shared/filter/types.ts";
+import { COUNT_OPS, OPERATORS_BY_TYPE, RELATED_MATCHES } from "/shared/filter/types.ts";
 import { t } from "../i18n/index.js";
 import { api } from "../lib/api.js";
+import { relatedLinks } from "../lib/automation.js";
 import { h, render } from "../lib/dom.js";
 import { cleanFilter, defaultValue, formatInput, isMyProjects, MY_PROJECTS, parseInput, takesMyProjects, valueKind } from "../lib/filter-editor.js";
 import { choicesOf } from "../lib/schema.js";
@@ -19,7 +20,7 @@ import { onSessionChange } from "../lib/session.js";
  */
 
 /** @type {Record<string, string>} */
-const OP_LABELS = {
+export const OP_LABELS = {
   is: "filter.op.is",
   is_not: "filter.op.isNot",
   in: "filter.op.in",
@@ -51,6 +52,17 @@ const UNIT_LABELS = { day: "filter.unit.day", week: "filter.unit.week", month: "
 /** @type {Record<string, string>} */
 const OFFSET_LABELS = { "-1": "filter.calendar.last", "0": "filter.calendar.this", "1": "filter.calendar.next" };
 
+/**
+ * The number of conditions in a filter, for "3 conditions" on a button.
+ * @param {any} node
+ * @returns {number}
+ */
+const countConditions = (node) => {
+  if (!node || typeof node !== "object") return 0;
+  const list = Array.isArray(node.and) ? node.and : Array.isArray(node.or) ? node.or : null;
+  return list ? list.reduce((/** @type {number} */ n, /** @type {any} */ c) => n + countConditions(c), 0) : 1;
+};
+
 /** The project type (ADR-0022): links to it and its own id take "my projects". */
 const PROJECT_KEY = "project";
 
@@ -77,11 +89,13 @@ function loadLinkOptions(schema, type) {
 }
 
 /**
- * Opens the builder. Resolves with the new filter (null for none), or undefined when cancelled.
- * @param {{ schema: Schema, type: EntityType, filter: any }} options
+ * Opens the builder. Resolves with the new filter (null for none), or undefined when cancelled. With `related`
+ * (automation rules, ADR-0087) groups also take conditions on related records ("all its tasks are Final").
+ * @param {{ schema: Schema, type: EntityType, filter: any, related?: boolean }} options
  * @returns {Promise<any>}
  */
-export function editFilter({ schema, type, filter }) {
+export function editFilter({ schema, type, filter, related = false }) {
+  const links = related ? relatedLinks(schema, type.key) : [];
   // The type's own fields first, built-in ones (id, created, updated, project) after them.
   const fields = type.fields
     .filter((f) => OPERATORS_BY_TYPE[/** @type {keyof typeof OPERATORS_BY_TYPE} */ (f.type)])
@@ -161,7 +175,13 @@ export function editFilter({ schema, type, filter }) {
       ),
       items.length === 0 && !parent ? h("p", { class: "ct-muted" }, t("filter.empty")) : null,
       items.map((item) =>
-        "and" in item || "or" in item ? drawGroup(/** @type {Group} */ (item), group) : "field" in item && fieldOf(item.field) ? drawCondition(/** @type {Cond} */ (item), group) : drawOpaque(item, group),
+        "and" in item || "or" in item
+          ? drawGroup(/** @type {Group} */ (item), group)
+          : "field" in item && fieldOf(item.field)
+            ? drawCondition(/** @type {Cond} */ (item), group)
+            : "related" in item && links.some((l) => l.value === item.related)
+              ? drawRelated(item, group)
+              : drawOpaque(item, group),
       ),
       h(
         "div",
@@ -194,7 +214,109 @@ export function editFilter({ schema, type, filter }) {
               t("filter.addGroup"),
             )
           : null,
+        links[0]
+          ? h(
+              "button",
+              {
+                type: "button",
+                class: "ct-button ct-button--quiet",
+                onclick: () => {
+                  items.push({ related: links[0]?.value, match: "any" });
+                  redraw();
+                },
+              },
+              t("filter.addRelated"),
+            )
+          : null,
       ),
+    );
+  };
+
+  /**
+   * Related records (ADR-0087): which link, any / all / none of them or how many, and a condition on them edited in a
+   * builder of their own.
+   * @param {Record<string, any>} node
+   * @param {Group} group
+   */
+  const drawRelated = (node, group) => {
+    const link = links.find((l) => l.value === node.related);
+    const other = schema.entityTypes.find((x) => x.key === link?.type);
+    const mode = node.count ? "count" : (node.match ?? "any");
+    const where = node.where ? countConditions(node.where) : 0;
+    return h(
+      "div",
+      { class: "ct-filter__row ct-filter__row--related" },
+      h(
+        "select",
+        {
+          class: "ct-input",
+          "aria-label": t("filter.relatedLink"),
+          onchange: (e) => {
+            node.related = /** @type {HTMLSelectElement} */ (e.target).value;
+            // A condition on the other type's fields does not carry over to another type.
+            if (links.find((l) => l.value === node.related)?.type !== link?.type) delete node.where;
+            redraw();
+          },
+        },
+        links.map((l) => h("option", { value: l.value, selected: l.value === node.related }, l.label)),
+      ),
+      h(
+        "select",
+        {
+          class: "ct-input",
+          "aria-label": t("filter.relatedMatch"),
+          onchange: (e) => {
+            const next = /** @type {HTMLSelectElement} */ (e.target).value;
+            if (next === "count") {
+              delete node.match;
+              node.count = { op: "gte", value: 1 };
+            } else {
+              delete node.count;
+              node.match = next;
+            }
+            redraw();
+          },
+        },
+        [...RELATED_MATCHES, "count"].map((m) => h("option", { value: m, selected: m === mode }, t(`filter.related.${m}`))),
+      ),
+      node.count
+        ? h(
+            "div",
+            { class: "ct-filter__inline" },
+            h(
+              "select",
+              { class: "ct-input", "aria-label": t("filter.operator"), onchange: (e) => (node.count.op = /** @type {HTMLSelectElement} */ (e.target).value) },
+              COUNT_OPS.map((op) => h("option", { value: op, selected: op === node.count.op }, t(OP_LABELS[op] ?? op))),
+            ),
+            h("input", {
+              class: "ct-input ct-filter__number",
+              type: "number",
+              min: "0",
+              step: "1",
+              "aria-label": t("filter.amount"),
+              value: String(node.count.value ?? 0),
+              oninput: (e) => (node.count.value = Math.max(0, Math.trunc(Number(/** @type {HTMLInputElement} */ (e.target).value) || 0))),
+            }),
+          )
+        : null,
+      other
+        ? h(
+            "button",
+            {
+              type: "button",
+              class: "ct-button",
+              onclick: async () => {
+                const next = await editFilter({ schema, type: other, filter: node.where ?? null, related: true });
+                if (next === undefined) return;
+                if (next === null) delete node.where;
+                else node.where = next;
+                redraw();
+              },
+            },
+            where ? t("filter.relatedWhere", { count: where }) : t("filter.relatedWhereNone"),
+          )
+        : null,
+      removeButton(node, group),
     );
   };
 

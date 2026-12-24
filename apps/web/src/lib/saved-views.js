@@ -27,7 +27,7 @@ const ownField = (key) => !key.includes(".") && key !== THUMBNAIL_KEY && stepIdO
  */
 
 /** The page config keys a view carries. */
-export const LAYOUT_KEYS = /** @type {const} */ (["viewMode", "columns", "formats", "group", "cardFields", "density", "filterSections", "summaries", "stepFields", "board"]);
+export const LAYOUT_KEYS = /** @type {const} */ (["viewMode", "columns", "formats", "group", "cardFields", "density", "filterSections", "summaries", "stepFields", "board", "highlights"]);
 
 /** The server's limits on a definition's shared keys (ADR-0021, ADR-0020); the layout keeps the rest. */
 export const MAX_VIEW_SORT = 5;

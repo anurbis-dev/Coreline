@@ -12,10 +12,11 @@ export class RecordList {
   /**
    * @param {{ count: () => number, idAt: (i: number) => number, draw: (id: number) => Node[], isActive: (id: number) => boolean,
    *   ready: () => boolean, drawn: (first: number, last: number) => void, onClick: (id: number, e: MouseEvent | KeyboardEvent) => void,
-   *   keepsScroll?: boolean, onMenu?: (id: number, at: { point?: { x: number, y: number }, anchor?: Element }) => void }} o
+   *   keepsScroll?: boolean, mark?: (id: number) => string | null, onMenu?: (id: number, at: { point?: { x: number, y: number }, anchor?: Element }) => void }} o
    *   `keepsScroll`: the list is the page's scroller and gives its position back on Back, Forward and reload (a page
    *   that keeps its own scroll position leaves it off). `onMenu`: a row's menu, from a right-click, a long press, the
-   *   ContextMenu key or Shift+F10 on a row, or a `[data-row-menu]` button the row draws
+   *   ContextMenu key or Shift+F10 on a row, or a `[data-row-menu]` button the row draws. `mark`: the row's
+   *   conditional formatting colour (ADR-0089), drawn as a stripe and a tint
    */
   constructor(o) {
     this.o = o;
@@ -30,7 +31,7 @@ export class RecordList {
           const id = o.idAt(i);
           const active = o.isActive(id);
           // Focusable, and Enter or Space chooses it like a click (with Ctrl and Shift for selection).
-          out.push(h("div", { class: `ct-record-row${active ? " ct-record-row--active" : ""}`, "data-id": id, role: "row", tabindex: "0", "aria-selected": String(active) }, o.draw(id)));
+          out.push(h("div", { class: `ct-record-row${active ? " ct-record-row--active" : ""}`, "data-id": id, role: "row", tabindex: "0", "aria-selected": String(active), "data-hl": o.mark?.(id) ?? null }, o.draw(id)));
         }
         return out;
       },

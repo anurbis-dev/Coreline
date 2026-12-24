@@ -3,6 +3,7 @@
 
 import { FILE_TYPES, LIST_TYPES, NUMBER_TYPES, checkFieldDefault, dynamicDefault, findField, validateFilter, type FieldDef, type FilterError, type PathStep, type ResolvedCondition, type Schema } from "@coreline/shared";
 import type { LoadedSchema } from "../meta/meta.ts";
+import { isFinanceField, usesFinance } from "../auth/permissions.ts";
 import type { FieldChange } from "../data/write.ts";
 
 export const RULE_LIMITS = { triggers: 10, actions: 10, setFields: 30, linkHops: 3, targetsPerAction: 5_000, rounds: 8, opsPerTransaction: 20_000 } as const;
@@ -111,6 +112,8 @@ const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "obj
  */
 export function compileRule(schema: LoadedSchema, meta: { id: number; key: string; name: string; type: string; position: number }, raw: unknown): CompiledRule {
   const errors: FilterError[] = [];
+  /** Where the rule reads a finance field to pick its records (ADR-0088): its condition, a target's filter or path. */
+  const financeReads: string[] = [];
   const fail = (at: string, message: string): undefined => {
     errors.push({ at, message });
     return undefined;
@@ -184,7 +187,10 @@ export function compileRule(schema: LoadedSchema, meta: { id: number; key: strin
   if (raw.condition !== undefined && raw.condition !== null) {
     const v = validateFilter(raw.condition, s, meta.type, { related: true });
     if (!v.ok) for (const e of v.errors) fail(`/condition${e.at}`, e.message);
-    else condition = raw.condition;
+    else {
+      condition = raw.condition;
+      if (usesFinance(schema, v.filter)) financeReads.push("/condition");
+    }
   }
 
   const actions: CompiledAction[] = [];
@@ -213,6 +219,9 @@ export function compileRule(schema: LoadedSchema, meta: { id: number; key: strin
         if (!meta2) return fail(where, `unknown field "${key}" on "${target.type}"`);
         if (UNWRITABLE.has(key) || meta2.builtin) return fail(where, `"${key}" cannot be set by a rule`);
         if (meta2.def.computed) return fail(where, `"${key}" is a query field: it cannot be set`);
+        // A read-only field is written by the server's own follower (a time log's cost, ADR-0088), which would undo a
+        // rule's value; rules run as the system, which the read-only check does not stop.
+        if (meta2.settings.readOnly === true) return fail(where, `"${key}" is read-only: the server sets it`);
         if (FILE_TYPES.has(meta2.def.type)) return fail(where, `${meta2.def.type} fields cannot be set by a rule`);
         return meta2.def;
       };
@@ -220,7 +229,7 @@ export function compileRule(schema: LoadedSchema, meta: { id: number; key: strin
         const where = `${at}/set/${key}`;
         const def = writable(key, where);
         if (!def) continue;
-        const spec = valueSpec(def, value, where);
+        const spec = valueSpec(def, value, where, target.type);
         if (spec) set.set(key, { def, value: spec });
       }
       for (const [key, change] of computeEntries) {
@@ -247,6 +256,17 @@ export function compileRule(schema: LoadedSchema, meta: { id: number; key: strin
       actions.push({ target, set, compute });
     }
 
+  // Which records a rule changes says what its condition read: a rule that reads a finance value (ADR-0088) may write
+  // only finance fields, or a plain field set on "cost over 100k" would tell everyone which records cost that much.
+  if (financeReads.length)
+    for (const [i, a] of actions.entries()) {
+      const fields = schema.types.get(a.target.type)?.fields;
+      const plain = [...a.set.keys(), ...Object.keys(a.compute)].find((k) => {
+        const m = fields?.get(k);
+        return !m || !isFinanceField(m);
+      });
+      if (plain) fail(financeReads[0]!, `reads a finance field, so the rule may write only finance fields; "${plain}" (action ${i + 1}) is not one`);
+    }
   if (errors.length) throw new RuleError(errors);
   return { id: meta.id, key: meta.key, name: meta.name, type: meta.type, position: meta.position, projects, triggers, condition, actions };
 
@@ -259,6 +279,11 @@ export function compileRule(schema: LoadedSchema, meta: { id: number; key: strin
       const p = path(`${String(t.link)}.id`, meta.type, `${at}/link`);
       if (!p) return undefined;
       if (p.steps.length === 0 || p.steps.length > RULE_LIMITS.linkHops) return fail(`${at}/link`, `expected 1 to ${RULE_LIMITS.linkHops} links`);
+      if (p.steps.some((st) => {
+        const m = schema.types.get(st.from)?.fields.get(st.field.key);
+        return m !== undefined && isFinanceField(m);
+      }))
+        financeReads.push(`${at}/link`);
       return { kind: "link", steps: p.steps, type: p.owner };
     }
     if ("related" in t) {
@@ -271,19 +296,28 @@ export function compileRule(schema: LoadedSchema, meta: { id: number; key: strin
           for (const e of v.errors) fail(`${at}/where${e.at}`, e.message);
           return undefined;
         }
+        if (usesFinance(schema, v.filter)) financeReads.push(`${at}/where`);
       }
       return { kind: "related", type: link.type, via: link.via, where: t.where ?? null };
     }
     return fail(at, 'expected "self", { "link": path } or { "related": "<type>.<link>" }');
   }
 
-  function valueSpec(def: FieldDef, value: unknown, at: string): ValueSpec | undefined {
+  function valueSpec(def: FieldDef, value: unknown, at: string, targetType: string): ValueSpec | undefined {
     if (isObject(value) && "copy" in value) {
       if (Object.keys(value).some((k) => k !== "copy" && k !== "add")) return fail(at, '"copy" takes only "add"');
       const p = path(value.copy, meta.type, `${at}/copy`);
       if (!p) return undefined;
       // A query field is computed when read (ADR-0070); the stored record a rule reads does not hold it.
       if (p.field.computed) return fail(`${at}/copy`, `"${p.field.key}" is a query field: it cannot be copied`);
+      // A finance value (ADR-0088) is copied only into a finance field: anywhere else people without the finance
+      // ability would read it (AGENTS.md rule 3).
+      const finance = (owner: string, key: string) => {
+        const m = schema.types.get(owner)?.fields.get(key);
+        return m !== undefined && isFinanceField(m);
+      };
+      const read = [...p.steps.map((st) => [st.from, st.field.key] as const), [p.owner, p.field.key] as const].find(([o, k]) => finance(o, k));
+      if (read && !finance(targetType, def.key)) return fail(`${at}/copy`, `"${read[1]}" is a finance field: it can be copied only into a finance field`);
       if (!compatible(p.field, def)) return fail(`${at}/copy`, `a ${p.field.type} field cannot be copied into a ${def.type} field`);
       let add: number | null = null;
       if (value.add !== undefined) {

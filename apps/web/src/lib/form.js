@@ -138,10 +138,12 @@ function input(f) {
  * rejects. Resolves true after a successful submit, false when cancelled.
  * The dialog sizes to its content; `columns` lays the fields out in two columns ("auto": when there are many).
  * `aside` is a panel beside the fields (a live preview), under them on a phone; the dialog is then wider.
- * @param {{ title: string, fields: FormField[], submitLabel?: string, submit: (values: Record<string, any>) => Promise<unknown>, danger?: boolean, columns?: boolean | "auto", aside?: HTMLElement }} options
+ * With `keepEdits`, closing a form that was edited (typed into, or `dirty()` says so) asks before the edits are lost.
+ * @param {{ title: string, fields: FormField[], submitLabel?: string, submit: (values: Record<string, any>) => Promise<unknown>, danger?: boolean, columns?: boolean | "auto", aside?: HTMLElement,
+ *   keepEdits?: { dirty?: () => boolean } }} options
  * @returns {Promise<boolean>}
  */
-export function openForm({ title, fields, submitLabel, submit, danger, columns = "auto", aside }) {
+export function openForm({ title, fields, submitLabel, submit, danger, columns = "auto", aside, keepEdits }) {
   const inputs = fields.map((f) => ({ f, ...input(f) }));
   const twoColumns = useColumns(fields, columns);
   const error = h("p", { class: "ct-form__error", role: "alert" });
@@ -169,6 +171,8 @@ export function openForm({ title, fields, submitLabel, submit, danger, columns =
             dialog.close();
           } catch (err) {
             error.textContent = err instanceof FormError ? err.message : errorText(err);
+            // A long form scrolls: the reason it was refused is brought into sight.
+            error.scrollIntoView?.({ block: "nearest" });
           } finally {
             button.disabled = false;
           }
@@ -180,11 +184,50 @@ export function openForm({ title, fields, submitLabel, submit, danger, columns =
         "div",
         { class: "ct-dialog__actions" },
         h("span", { class: "ct-dialog__spacer" }),
-        h("button", { type: "button", class: "ct-button", onclick: () => dialog.close() }, t("dialog.cancel")),
+        h("button", { type: "button", class: "ct-button", onclick: () => leave() }, t("dialog.cancel")),
         button,
       ),
     ),
   );
+  let touched = false;
+  let asking = false;
+  const leave = () => {
+    if (!keepEdits || !(touched || keepEdits.dirty?.())) {
+      dialog.close();
+      return;
+    }
+    if (asking) return;
+    asking = true;
+    void confirmAction(t("form.discardTitle"), t("form.discardText"), t("form.discard"), async () => {}).then((ok) => {
+      asking = false;
+      if (ok) dialog.close();
+    });
+  };
+  if (keepEdits) {
+    // Escape is handled here rather than by the dialog's cancel, which a browser may stop honouring on a repeat
+    // press (close watchers) and close the dialog with the edits.
+    dialog.setAttribute("closedby", "none");
+    // On the document, not the dialog: focus can fall to the page (a button disabled while saving), and the key still
+    // belongs to the topmost open dialog.
+    const onKey = (/** @type {KeyboardEvent} */ e) => {
+      // Escape on a select closes its list, not the form.
+      if (e.key !== "Escape" || e.target instanceof HTMLSelectElement) return;
+      const open = [...document.querySelectorAll("dialog[open]")];
+      if (open[open.length - 1] !== dialog) return;
+      e.preventDefault();
+      leave();
+    };
+    document.addEventListener("keydown", onKey);
+    dialog.addEventListener("close", () => document.removeEventListener("keydown", onKey));
+    // The fields only: typing a record id into a side panel (a test) is not an edit.
+    body.addEventListener("input", () => (touched = true));
+    body.addEventListener("change", () => (touched = true));
+    // Escape asks first too.
+    dialog.addEventListener("cancel", (e) => {
+      e.preventDefault();
+      leave();
+    });
+  }
   return new Promise((resolve) => {
     dialog.addEventListener("close", () => {
       dialog.remove();
