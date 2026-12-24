@@ -3,7 +3,7 @@
 
 import { readFile } from "node:fs/promises";
 import type pg from "pg";
-import { PROJECT_TYPE, type MetaService } from "../meta/meta.ts";
+import { PROJECT_TYPE, type LoadedSchema, type MetaService } from "../meta/meta.ts";
 import { importSchema } from "../meta/transfer.ts";
 import { saveRule } from "../notifications/notifications.ts";
 import { ADMIN_ROLE } from "../auth/auth.ts";
@@ -16,6 +16,7 @@ import { checkTasksModel, type TasksModel } from "../tasks/model.ts";
 import { checkWorkloadModel, type WorkloadModel } from "../people/workload-model.ts";
 import type { OverviewSetting } from "../api/overview.ts";
 import { checkMoneyModel, type MoneyModel } from "../money/model.ts";
+import { seedLayout, type RecordLayout } from "../data/record-layouts.ts";
 
 export const TEMPLATES_DIR = new URL("../../../../templates/", import.meta.url);
 
@@ -117,6 +118,35 @@ export const STARTER_TASKS_MODEL: TasksModel = {
   // Submitting for review asks for the time spent (ADR-0059).
   timeLogs: { type: "time_log", task: "task", person: "person", date: "date", duration: "duration", description: "description", askOn: ["rev"] },
 };
+
+/**
+ * The starter's shared record page layouts (ADR-0069, ADR-0095), studio-wide for everyone: a person's page opens on
+ * their tasks, then bookings and time, as a profile does in Jira, Asana or Linear; the other linking types stay one
+ * click away in the page's tab editor. Role slots are added later from the page menu, over this one.
+ */
+export const STARTER_RECORD_LAYOUTS: Record<string, RecordLayout> = {
+  person: {
+    headerFields: ["department", "email"],
+    tabs: ["link:task:assignees", "link:booking:person", "link:time_log:person", "activity", "fields"],
+  },
+};
+
+/** A starter layout cut down to the fields and link tabs the schema has, so a trimmed template still starts. */
+export function starterLayoutFor(schema: Pick<LoadedSchema, "types">, type: string, layout: RecordLayout): RecordLayout | null {
+  const t = schema.types.get(type);
+  if (!t) return null;
+  const tabOk = (tab: string) => {
+    if (tab === "activity" || tab === "fields") return true;
+    const [, linkType = "", field = ""] = tab.split(":");
+    const f = schema.types.get(linkType)?.fields.get(field);
+    return f !== undefined && (f.def.type === "entity" || f.def.type === "multi_entity") && (f.def.targets ?? []).includes(type);
+  };
+  const tabs = (layout.tabs ?? []).filter(tabOk);
+  const headerFields = (layout.headerFields ?? []).filter((k) => t.fields.has(k));
+  // Without a link tab left, the page's own tab order is as good as this one.
+  if (!tabs.some((x) => x.startsWith("link:"))) return null;
+  return { headerFields, tabs };
+}
 
 const OPEN_TASK = { field: "status", op: "not_in", value: ["apr", "fin", "omt"] };
 // Due before today, however long ago: not from today on (the far end only bounds the relative range).
@@ -244,7 +274,12 @@ export async function ensureStarterSetup(pool: pg.Pool, meta: MetaService, perms
         .filter(([type, rule]) => checkFeedRule(schema, type, rule, "note") === null),
     );
     if (Object.keys(feeds).length) await updateSettings(pool, null, { "activity.feeds": { types: feeds, projects: {} } });
-    console.log("starter setup applied: schema, notification rules, roles, departments, project bar, filter sections, task model, overview, workload, feed rules, money (ADR-0044, ADR-0045, ADR-0048, ADR-0058, ADR-0062, ADR-0064, ADR-0079, ADR-0088)");
+    // Shared record page layouts (ADR-0095), each cut down to what the schema has.
+    for (const [type, layout] of Object.entries(STARTER_RECORD_LAYOUTS)) {
+      const fitted = starterLayoutFor(schema, type, layout);
+      if (fitted) await seedLayout(pool, schema, { entityType: type, kind: "page", project: null, role: null }, fitted);
+    }
+    console.log("starter setup applied: schema, notification rules, roles, departments, project bar, filter sections, task model, overview, workload, feed rules, money, record layouts (ADR-0044, ADR-0045, ADR-0048, ADR-0058, ADR-0062, ADR-0064, ADR-0079, ADR-0088, ADR-0095)");
     return true;
   } finally {
     await lock.query("SELECT pg_advisory_unlock($1)", [SETUP_LOCK]).catch(() => {});

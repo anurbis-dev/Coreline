@@ -8,10 +8,29 @@ import { MetaService } from "../meta/meta.ts";
 import { AuthService } from "../auth/auth.ts";
 import { PermissionService } from "../auth/permissions.ts";
 import { createTestDb, skipWithoutDb, type TestDb } from "../db/testing.ts";
-import { ensureStarterSetup, STARTER_DEPARTMENTS, STARTER_PROJECT_NAV, STARTER_FILTER_SECTIONS, STARTER_OVERVIEW, STARTER_MONEY_MODEL, STARTER_TASKS_MODEL, STARTER_WORKLOAD_MODEL } from "./starter.ts";
+import { ensureStarterSetup, starterLayoutFor, STARTER_RECORD_LAYOUTS, STARTER_DEPARTMENTS, STARTER_PROJECT_NAV, STARTER_FILTER_SECTIONS, STARTER_OVERVIEW, STARTER_MONEY_MODEL, STARTER_TASKS_MODEL, STARTER_WORKLOAD_MODEL } from "./starter.ts";
 import { checkTasksModel } from "../tasks/model.ts";
 import { panelSectionProblem } from "../data/aggregate.ts";
 import { parseTree, treeNodeCondition } from "@coreline/shared";
+import { seedLayout } from "../data/record-layouts.ts";
+
+describe("starter record layouts", () => {
+  const field = (type: string, targets?: string[]) => ({ def: { type, ...(targets ? { targets } : {}) } });
+  const types = (entries: Record<string, Record<string, ReturnType<typeof field>>>) =>
+    ({ types: new Map(Object.entries(entries).map(([k, fields]) => [k, { fields: new Map(Object.entries(fields)) }])) }) as unknown as Parameters<typeof starterLayoutFor>[0];
+
+  test("a schema without bookings or time logs keeps the tabs it has", () => {
+    const schema = types({ person: { department: field("entity", ["department"]), email: field("text") }, task: { assignees: field("multi_entity", ["person"]) } });
+    assert.deepEqual(starterLayoutFor(schema, "person", STARTER_RECORD_LAYOUTS.person!), { headerFields: ["department", "email"], tabs: ["link:task:assignees", "activity", "fields"] });
+  });
+
+  test("no link tab left, or no such type: no layout", () => {
+    assert.equal(starterLayoutFor(types({ person: {} }), "person", STARTER_RECORD_LAYOUTS.person!), null);
+    assert.equal(starterLayoutFor(types({}), "person", STARTER_RECORD_LAYOUTS.person!), null);
+    // A field of the right name that does not link to people is not a tab.
+    assert.equal(starterLayoutFor(types({ person: {}, task: { assignees: field("text") } }), "person", STARTER_RECORD_LAYOUTS.person!), null);
+  });
+});
 
 describe("starter setup", { skip: skipWithoutDb }, () => {
   test("a server that already has a schema is left alone", async () => {
@@ -123,6 +142,29 @@ describe("starter setup", { skip: skipWithoutDb }, () => {
       assert.equal(await ensureStarterSetup(db.pool, meta, perms), false);
       const n = await db.pool.query("SELECT count(*)::int AS n FROM e_department");
       assert.equal(n.rows[0].n, STARTER_DEPARTMENTS.length);
+    });
+
+    test("a person's page opens on their tasks, bookings and time, studio-wide for everyone (ADR-0095)", async () => {
+      const got = await call("admin", "GET", "/api/record-layout?type=person");
+      assert.equal(got.status, 200, JSON.stringify(got.body));
+      assert.deepEqual(got.body.page, { layout: STARTER_RECORD_LAYOUTS.person, role: null, project: null });
+      assert.equal(got.body.form, null);
+      // Journaled like the rest of the starter: by the server, no actor.
+      const events = await db.pool.query("SELECT actor_id, op, changes FROM events WHERE entity_type = '_record_layout'");
+      assert.equal(events.rowCount, 1);
+      assert.equal(events.rows[0].actor_id, null);
+      assert.equal(events.rows[0].op, "create");
+      assert.deepEqual(events.rows[0].changes.slot, { entityType: "person", kind: "page", project: null, role: null });
+      // A slot that holds a layout is never overwritten by the starter.
+      const schema = await meta.load();
+      const slot = { entityType: "person", kind: "page" as const, project: null, role: null };
+      assert.equal(await seedLayout(db.pool, schema, slot, { tabs: ["activity"] }), false);
+      assert.deepEqual((await call("admin", "GET", "/api/record-layout?type=person")).body.page.layout, STARTER_RECORD_LAYOUTS.person);
+      // A role slot is still free for a role layout over it (roles later, ADR-0069).
+      assert.equal(await seedLayout(db.pool, schema, { ...slot, role: "artist" }, { tabs: ["link:task:assignees", "activity"] }), true);
+      const list = await call("admin", "GET", "/api/record-layouts?type=person");
+      assert.equal(list.status, 200, JSON.stringify(list.body));
+      await db.pool.query("DELETE FROM record_layouts WHERE role_id IS NOT NULL");
     });
 
     test("the artist role: my projects only, status of my own tasks, my own versions", async () => {
