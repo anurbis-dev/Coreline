@@ -1,0 +1,307 @@
+{
+  "format": "coreline-automation",
+  "rules": [
+    {
+      "key": "version_submitted_task_review",
+      "name": "Task goes to Pending review when a version is submitted",
+      "description": "When a version is created or set to Pending review or In review, its task goes to Pending review.",
+      "type": "version",
+      "enabled": true,
+      "definition": {
+        "triggers": [
+          {
+            "on": "create"
+          },
+          {
+            "on": "update",
+            "fields": [
+              "status"
+            ]
+          }
+        ],
+        "condition": {
+          "field": "status",
+          "op": "in",
+          "value": [
+            "pend",
+            "rev"
+          ]
+        },
+        "actions": [
+          {
+            "target": {
+              "link": "task"
+            },
+            "set": {
+              "status": "rev"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "key": "version_retake_task_retake",
+      "name": "Task goes to Retake when a version is sent back",
+      "description": "When a version is set to Retake, its task goes to Retake.",
+      "type": "version",
+      "enabled": true,
+      "definition": {
+        "triggers": [
+          {
+            "on": "create"
+          },
+          {
+            "on": "update",
+            "fields": [
+              "status"
+            ]
+          }
+        ],
+        "condition": {
+          "field": "status",
+          "op": "is",
+          "value": "rtk"
+        },
+        "actions": [
+          {
+            "target": {
+              "link": "task"
+            },
+            "set": {
+              "status": "rtk"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "key": "version_approved_task_approved",
+      "name": "Task is Approved when its version is",
+      "description": "When a version is set to Approved, its task is Approved.",
+      "type": "version",
+      "enabled": true,
+      "definition": {
+        "triggers": [
+          {
+            "on": "create"
+          },
+          {
+            "on": "update",
+            "fields": [
+              "status"
+            ]
+          }
+        ],
+        "condition": {
+          "field": "status",
+          "op": "is",
+          "value": "apr"
+        },
+        "actions": [
+          {
+            "target": {
+              "link": "task"
+            },
+            "set": {
+              "status": "apr"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "key": "shot_in_progress_from_tasks",
+      "name": "Shot goes In progress when its work starts",
+      "description": "A waiting shot goes In progress when any of its tasks is In progress, Pending review, Retake, Approved or Final.",
+      "type": "shot",
+      "enabled": true,
+      "definition": {
+        "triggers": [
+          {
+            "on": "related",
+            "via": "task.entity",
+            "fields": [
+              "status"
+            ]
+          }
+        ],
+        "condition": {
+          "and": [
+            {
+              "field": "status",
+              "op": "is",
+              "value": "wtg"
+            },
+            {
+              "related": "task.entity",
+              "match": "any",
+              "where": {
+                "field": "status",
+                "op": "in",
+                "value": [
+                  "ip",
+                  "rev",
+                  "rtk",
+                  "apr",
+                  "fin"
+                ]
+              }
+            }
+          ]
+        },
+        "actions": [
+          {
+            "target": "self",
+            "set": {
+              "status": "ip"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "key": "shot_final_from_tasks",
+      "name": "Shot is Final when all its tasks are",
+      "description": "A shot becomes Final when it has tasks and every one is Final or Omitted.",
+      "type": "shot",
+      "enabled": true,
+      "definition": {
+        "triggers": [
+          {
+            "on": "related",
+            "via": "task.entity",
+            "fields": [
+              "status"
+            ]
+          }
+        ],
+        "condition": {
+          "and": [
+            {
+              "field": "status",
+              "op": "is_not",
+              "value": "fin"
+            },
+            {
+              "related": "task.entity",
+              "match": "all",
+              "where": {
+                "field": "status",
+                "op": "in",
+                "value": [
+                  "fin",
+                  "omt"
+                ]
+              }
+            }
+          ]
+        },
+        "actions": [
+          {
+            "target": "self",
+            "set": {
+              "status": "fin"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "key": "asset_in_progress_from_tasks",
+      "name": "Asset goes In progress when its work starts",
+      "description": "A waiting asset goes In progress when any of its tasks is In progress, Pending review, Retake, Approved or Final.",
+      "type": "asset",
+      "enabled": true,
+      "definition": {
+        "triggers": [
+          {
+            "on": "related",
+            "via": "task.entity",
+            "fields": [
+              "status"
+            ]
+          }
+        ],
+        "condition": {
+          "and": [
+            {
+              "field": "status",
+              "op": "is",
+              "value": "wtg"
+            },
+            {
+              "related": "task.entity",
+              "match": "any",
+              "where": {
+                "field": "status",
+                "op": "in",
+                "value": [
+                  "ip",
+                  "rev",
+                  "rtk",
+                  "apr",
+                  "fin"
+                ]
+              }
+            }
+          ]
+        },
+        "actions": [
+          {
+            "target": "self",
+            "set": {
+              "status": "ip"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "key": "asset_final_from_tasks",
+      "name": "Asset is Final when all its tasks are",
+      "description": "A asset becomes Final when it has tasks and every one is Final or Omitted.",
+      "type": "asset",
+      "enabled": true,
+      "definition": {
+        "triggers": [
+          {
+            "on": "related",
+            "via": "task.entity",
+            "fields": [
+              "status"
+            ]
+          }
+        ],
+        "condition": {
+          "and": [
+            {
+              "field": "status",
+              "op": "is_not",
+              "value": "fin"
+            },
+            {
+              "related": "task.entity",
+              "match": "all",
+              "where": {
+                "field": "status",
+                "op": "in",
+                "value": [
+                  "fin",
+                  "omt"
+                ]
+              }
+            }
+          ]
+        },
+        "actions": [
+          {
+            "target": "self",
+            "set": {
+              "status": "fin"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

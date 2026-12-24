@@ -8,11 +8,12 @@ import { MetaService } from "../meta/meta.ts";
 import { AuthService } from "../auth/auth.ts";
 import { PermissionService } from "../auth/permissions.ts";
 import { createTestDb, skipWithoutDb, type TestDb } from "../db/testing.ts";
-import { ensureStarterSetup, starterLayoutFor, STARTER_RECORD_LAYOUTS, STARTER_DEPARTMENTS, STARTER_PROJECT_NAV, STARTER_FILTER_SECTIONS, STARTER_OVERVIEW, STARTER_MONEY_MODEL, STARTER_TASKS_MODEL, STARTER_WORKLOAD_MODEL } from "./starter.ts";
+import { ensureStarterSetup, parseAutomationDocument, starterLayoutFor, STARTER_RECORD_LAYOUTS, STARTER_DEPARTMENTS, STARTER_PROJECT_NAV, STARTER_FILTER_SECTIONS, STARTER_OVERVIEW, STARTER_MONEY_MODEL, STARTER_TASKS_MODEL, STARTER_WORKLOAD_MODEL } from "./starter.ts";
 import { checkTasksModel } from "../tasks/model.ts";
 import { panelSectionProblem } from "../data/aggregate.ts";
 import { parseTree, treeNodeCondition } from "@coreline/shared";
 import { seedLayout } from "../data/record-layouts.ts";
+import { readFile } from "node:fs/promises";
 
 describe("starter record layouts", () => {
   const field = (type: string, targets?: string[]) => ({ def: { type, ...(targets ? { targets } : {}) } });
@@ -54,7 +55,7 @@ describe("starter setup", { skip: skipWithoutDb }, () => {
     let perms: PermissionService;
     const tokens: Record<string, string> = {};
 
-    const call = async (who: string, method: "GET" | "POST" | "PATCH", url: string, json?: unknown) => {
+    const call = async (who: string, method: "GET" | "POST" | "PATCH" | "DELETE", url: string, json?: unknown) => {
       const res = await app.inject({ method, url, headers: { authorization: `Bearer ${tokens[who]}` }, ...(json !== undefined ? { payload: json as object } : {}) });
       return { status: res.statusCode, body: res.body ? (res.json() as Record<string, any>) : {} };
     };
@@ -136,6 +137,105 @@ describe("starter setup", { skip: skipWithoutDb }, () => {
       assert.equal((await call("artist1", "GET", "/api/settings")).status, 403);
       const anonymous = await app.inject({ method: "GET", url: "/api/ui-settings" });
       assert.equal(anonymous.statusCode, 401);
+    });
+
+    test("syncs review status and shows the latest version (ADR-0096)", async () => {
+      const doc = parseAutomationDocument(JSON.parse(await readFile(new URL("../../../../templates/automation-rules.json", import.meta.url), "utf8")));
+      const listed = await call("admin", "GET", "/api/automation/rules");
+      assert.equal(listed.status, 200, JSON.stringify(listed.body));
+      const rules = listed.body.rules as Array<{ key: string; enabled: boolean; broken: string | null }>;
+      assert.deepEqual(rules.map((r) => r.key), doc.map((r) => r.key));
+      assert.ok(rules.every((r) => r.enabled && r.broken === null), JSON.stringify(rules));
+      const journaled = await db.pool.query("SELECT count(*)::int AS n, count(actor_id)::int AS actors FROM events WHERE entity_type = '_automation' AND op = 'create'");
+      assert.deepEqual(journaled.rows[0], { n: doc.length, actors: 0 });
+
+      const p = { type: "project", ref: "p" };
+      const made = await call("admin", "POST", "/api/batch", {
+        ops: [
+          { op: "create", type: "project", ref: "p", fields: { name: "Review", code: "review" } },
+          { op: "create", type: "shot", ref: "s", fields: { project: p, code: "sh010" } },
+          { op: "create", type: "task", ref: "a", fields: { project: p, name: "anim", entity: { type: "shot", ref: "s" } } },
+          { op: "create", type: "task", ref: "c", fields: { project: p, name: "comp", entity: { type: "shot", ref: "s" } } },
+        ],
+      });
+      assert.equal(made.status, 200, JSON.stringify(made.body));
+      const [project, shot, anim, comp] = made.body.records.map((r: { id: number }) => r.id) as [number, number, number, number];
+      const get = async (type: string, id: number) => (await call("admin", "POST", "/api/query", { type, filter: { field: "id", op: "is", value: id } })).body.records[0].fields;
+      const at = { type: "project", id: project };
+
+      // Submitting a version (Pending review by default) moves its task to Pending review, and the shot In progress.
+      const v1 = await call("admin", "POST", "/api/batch", { ops: [{ op: "create", type: "version", fields: { project: at, code: "sh010_anim_v001", task: { type: "task", id: anim }, entity: { type: "shot", id: shot } } }] });
+      assert.equal(v1.status, 200, JSON.stringify(v1.body));
+      assert.equal((await get("task", anim)).status, "rev");
+      assert.equal((await get("shot", shot)).status, "ip");
+      const v2 = await call("admin", "POST", "/api/batch", { ops: [{ op: "create", type: "version", fields: { project: at, code: "sh010_anim_v002", task: { type: "task", id: anim }, entity: { type: "shot", id: shot } } }] });
+      const v2rec = v2.body.records[0] as { id: number; version: number };
+      let fields = await get("shot", shot);
+      assert.equal(fields.latest_version_code, "sh010_anim_v002");
+      assert.equal(fields.latest_version_status, "pend");
+      assert.equal((await get("task", anim)).latest_version_code, "sh010_anim_v002");
+      assert.equal((await get("task", comp)).latest_version_code, null);
+
+      // A retake, then an approval, of the version move the task the same way.
+      const setStatus = async (id: number, version: number, status: string) => {
+        const r = await call("admin", "POST", "/api/batch", { ops: [{ op: "update", type: "version", id, version, fields: { status } }] });
+        assert.equal(r.status, 200, JSON.stringify(r.body));
+        return r.body as { records: Array<{ version: number }> };
+      };
+      const retake = await setStatus(v2rec.id, v2rec.version, "rtk");
+      assert.equal((await get("task", anim)).status, "rtk");
+      await setStatus(v2rec.id, retake.records[0]!.version, "apr");
+      assert.equal((await get("task", anim)).status, "apr");
+      assert.equal((await get("shot", shot)).latest_version_status, "apr");
+      // Approved tasks do not finish a shot; Final ones (or Omitted) do, in the same transaction, undone together.
+      assert.equal((await get("shot", shot)).status, "ip");
+      const tasks = await call("admin", "POST", "/api/query", { type: "task", filter: { field: "id", op: "in", value: [anim, comp] }, sort: [{ field: "id" }] });
+      const [ta, tc] = tasks.body.records as Array<{ version: number }>;
+      const fin = await call("admin", "POST", "/api/batch", {
+        ops: [
+          { op: "update", type: "task", id: anim, version: ta!.version, fields: { status: "fin" } },
+          { op: "update", type: "task", id: comp, version: tc!.version, fields: { status: "omt" } },
+        ],
+      });
+      assert.equal(fin.status, 200, JSON.stringify(fin.body));
+      fields = await get("shot", shot);
+      assert.equal(fields.status, "fin");
+      const byRule = await db.pool.query("SELECT source, rule_id IS NOT NULL AS ruled FROM events WHERE entity_type = 'shot' AND entity_id = $1 AND op = 'update' ORDER BY seq DESC LIMIT 1", [shot]);
+      assert.deepEqual(byRule.rows[0], { source: "automation", ruled: true });
+      const undo = await call("admin", "POST", "/api/undo", { tx: fin.body.seq.first });
+      assert.equal(undo.status, 200, JSON.stringify(undo.body));
+      assert.equal((await get("shot", shot)).status, "ip");
+    });
+
+    test("imports rule sets: taken keys and rules that do not fit are skipped (ADR-0096)", async () => {
+      const doc = parseAutomationDocument(JSON.parse(await readFile(new URL("../../../../templates/automation-rules.json", import.meta.url), "utf8")));
+      // Again on a server that has them: nothing new.
+      const again = await call("admin", "POST", "/api/automation/import", { rules: doc });
+      assert.equal(again.status, 200, JSON.stringify(again.body));
+      assert.deepEqual(again.body.created, []);
+      assert.deepEqual(again.body.skipped.map((s: { key: string }) => s.key), doc.map((r) => r.key));
+
+      const fresh = { key: "playlist_closed_stamp", name: "Close", type: "playlist", definition: { triggers: [{ on: "update", fields: ["status"] }], actions: [{ target: "self", set: { status: "closed" } }] } };
+      const misfit = { key: "shot_bad", name: "Bad", type: "shot", definition: { triggers: [{ on: "create" }], actions: [{ target: "self", set: { status: "nope" } }] } };
+      const dry = await call("admin", "POST", "/api/automation/import", { rules: [fresh, misfit, fresh], dryRun: true });
+      assert.equal(dry.status, 200, JSON.stringify(dry.body));
+      assert.deepEqual(dry.body.created.map((r: { key: string }) => r.key), ["playlist_closed_stamp"]);
+      assert.deepEqual(dry.body.skipped.map((s: { key: string }) => s.key), ["shot_bad", "playlist_closed_stamp"]);
+      assert.equal((await call("admin", "GET", "/api/automation/rules/playlist_closed_stamp")).status, 404, "a dry run writes nothing");
+
+      const real = await call("admin", "POST", "/api/automation/import", { rules: [fresh, misfit], enabled: false });
+      assert.equal(real.status, 201, JSON.stringify(real.body));
+      assert.deepEqual(real.body.created.map((r: { key: string; enabled: boolean }) => [r.key, r.enabled]), [["playlist_closed_stamp", false]]);
+      assert.match(real.body.skipped[0].reason, /does not fit the schema/);
+      // A deleted rule's key stays reserved: importing it again skips it.
+      assert.equal((await call("admin", "DELETE", "/api/automation/rules/playlist_closed_stamp")).status, 200);
+      const reserved = await call("admin", "POST", "/api/automation/import", { rules: [fresh] });
+      assert.deepEqual(reserved.body.skipped, [{ key: "playlist_closed_stamp", reason: "the key belonged to a deleted rule" }]);
+
+      const auth = new AuthService(db.pool);
+      await auth.createUser({ login: "importer", name: "Importer", password: "importer-password" });
+      tokens.importer = (await auth.login("importer", "importer-password"))!.token;
+      assert.equal((await call("importer", "POST", "/api/automation/import", { rules: [] })).status, 403);
     });
 
     test("running it again changes nothing", async () => {
