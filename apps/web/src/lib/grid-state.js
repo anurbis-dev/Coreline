@@ -1,5 +1,6 @@
 // A grid's search, filter, quick filters and sort, kept in the address so a filtered grid can be shared as a link (ADR-0026).
 
+import { isTreeKey, parseTree, treeCondition } from "/shared/filter/tree.ts";
 import { rangeCondition } from "./filter-panel.js";
 
 /**
@@ -73,6 +74,11 @@ export function writeGridState(state) {
  * @param {boolean} [list] the field holds several values
  */
 export function facetCondition(field, values, list = false) {
+  // A tree's ticks are nodes, each the records under it (ADR-0094); a key that no longer reads as a tree filters nothing.
+  if (isTreeKey(field)) {
+    const tree = parseTree(field);
+    return tree ? treeCondition(tree, values) : null;
+  }
   const parts = [];
   /** @type {unknown[]} */
   const plain = [];

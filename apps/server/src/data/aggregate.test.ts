@@ -8,7 +8,8 @@ import { applyBatch, type WriteOp } from "./write.ts";
 import { queryIds, queryRecords, QueryError, type SortKey } from "./query.ts";
 import { checkDefinition } from "./views.ts";
 import { CountsCache } from "./counts-cache.ts";
-import { facetCounts, forgetColumnStatistics, groupCounts, runAggregates, type AggregateQuery } from "./aggregate.ts";
+import { facetCounts, forgetColumnStatistics, groupCounts, panelSectionProblem, runAggregates, type AggregateQuery } from "./aggregate.ts";
+import { parseTree, treeCondition, treeNodeCondition } from "@coreline/shared";
 import { AuthService, type User } from "../auth/auth.ts";
 import { PermissionService, type Access } from "../auth/permissions.ts";
 
@@ -146,6 +147,38 @@ describe("aggregation engine", { skip: skipWithoutDb }, () => {
         assert.equal(r.tags!.total, 2, "the total counts records, not values");
         assert.deepEqual(counts(r.seq!.groups), [[{ type: "sequence", id: 1 }, 1]], "every selection applies to a section without one");
         assert.equal(r.seq!.truncated, false);
+      });
+
+      test("a tree section's pieces: within narrows one piece, a group ignores its own selection (ADR-0094)", async () => {
+        const tree = parseTree("entity:shot>sequence")!;
+        const sq1 = { type: "sequence", id: 1 };
+        const s1 = (await queryRecords(db.pool, schema, { type: "shot", filter: { field: "code", op: "is", value: "s1" } })).records[0]!;
+        const r = await facetCounts(db.pool, schema, {
+          type,
+          sections: [
+            { key: "status", field: "status", selection: { field: "status", op: "in", value: ["ip", "fin"] } },
+            { key: "tree", field: tree.fields[0]!, group: "tree", within: tree.scope, selection: treeCondition(tree, [{ level: 1, value: { type: "shot", id: s1.id } }])! },
+            { key: "tree#sq1", field: tree.fields[1]!, group: "tree", within: treeNodeCondition(tree, 0, sq1) },
+            { key: "tree#none", field: tree.fields[1]!, group: "tree", within: treeNodeCondition(tree, 0, null) },
+          ],
+        });
+        assert.deepEqual(counts(r.status!.groups), [["ip", 1], ["rev", 1]], "the tree's ticks apply to other sections, its within does not");
+        assert.deepEqual(counts(r.tree!.groups), [[sq1, 2]], "tasks on shots only, the status ticks applied, the tree's own not");
+        assert.deepEqual(counts(r["tree#sq1"]!.groups).map(([, n]) => n), [1, 1]);
+        assert.deepEqual(counts(r["tree#none"]!.groups), [], "t5 has no status, so the status ticks leave nothing");
+        await assert.rejects(facetCounts(db.pool, schema, { type, sections: [{ field: "status", within: { field: "nope", op: "is_null" } }] }), /section 0 within/);
+      });
+
+      test("which trees a reader can count (ADR-0094)", async () => {
+        assert.equal(panelSectionProblem(schema, type, { field: "entity:shot>sequence" }), null);
+        assert.equal(panelSectionProblem(schema, type, { field: "entity:shot>sequence>status" }), null);
+        assert.match(panelSectionProblem(schema, type, { field: "entity:shot>tags" }) ?? "", /not a list/);
+        assert.match(panelSectionProblem(schema, type, { field: "entity:shot>code>x" }) ?? "", /level/);
+        assert.match(panelSectionProblem(schema, type, { field: "entity>sequence" }) ?? "", /level/);
+        assert.match(panelSectionProblem(schema, type, { field: "entity:shot>sequence", bucket: "week" }) ?? "", /bucket/);
+        assert.match(panelSectionProblem(schema, type, { field: "entity:shot>>x" }) ?? "", /expected a tree/);
+        assert.equal(panelSectionProblem(schema, type, { field: "status" }), null);
+        assert.match(panelSectionProblem((await access("nobid")).schema, type, { field: "entity:shot>sequence" }) ?? "", /level/, "a hidden leaf field hides the tree");
       });
 
       test("ordered by count and cut at the limit", async () => {

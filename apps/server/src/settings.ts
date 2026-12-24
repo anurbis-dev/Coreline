@@ -49,6 +49,9 @@ export type FilterSections = Record<string, Array<{ field: string; bucket?: stri
 export const MAX_FILTER_SECTIONS = 20;
 const PATH = /^[a-z][a-z0-9_]{0,39}(:[a-z][a-z0-9_]{0,39})?(\.[a-z][a-z0-9_]{0,39}(:[a-z][a-z0-9_]{0,39})?){0,7}$/;
 
+/** A tree section (ADR-0094): a link path, then 1 to 3 parent field keys, joined by ">". */
+const TREE = /^[a-z][a-z0-9_]{0,39}(:[a-z][a-z0-9_]{0,39})?(\.[a-z][a-z0-9_]{0,39}(:[a-z][a-z0-9_]{0,39})?){0,7}(>[a-z][a-z0-9_]{0,39}){1,3}$/;
+
 /** Shape only; fields are checked against the schema when a reader gets them (unknown or hidden ones are left out). */
 export function isFilterSections(v: unknown): v is FilterSections {
   if (v === null || typeof v !== "object" || Array.isArray(v)) return false;
@@ -62,7 +65,7 @@ export function isFilterSections(v: unknown): v is FilterSections {
         if (x === null || typeof x !== "object" || Array.isArray(x)) return false;
         const o = x as Record<string, unknown>;
         if (Object.keys(o).some((k) => k !== "field" && k !== "bucket")) return false;
-        if (typeof o.field !== "string" || !PATH.test(o.field)) return false;
+        if (typeof o.field !== "string" || !(PATH.test(o.field) || (TREE.test(o.field) && o.bucket === undefined))) return false;
         const b = o.bucket;
         return (
           b === undefined ||
@@ -111,7 +114,7 @@ export const SETTINGS = {
   // An empty list shows every enabled type as a tab, by name: a server with a schema of its own works without it.
   "ui.projectNav": { default: { tabs: [] } as ProjectNav, check: isProjectNav, hint: `{ "tabs": [up to ${MAX_NAV_TABS} distinct entity type keys] }` },
   // A type without an entry gets the client's ranking of its fields (status, links, choices, people, tags).
-  "ui.filterSections": { default: {} as FilterSections, check: isFilterSections, hint: `{ "<type>": [up to ${MAX_FILTER_SECTIONS} { "field": "<path>", "bucket"? }] }` },
+  "ui.filterSections": { default: {} as FilterSections, check: isFilterSections, hint: `{ "<type>": [up to ${MAX_FILTER_SECTIONS} { "field": "<path>" | "<link path>><parent>[><parent>...]" (a tree), "bucket"? }] }` },
   // The task model (ADR-0058): which types and fields are tasks, steps, dependencies, templates; null switches those
   // features off. Checked against the schema by the settings route.
   "tasks.model": { default: null as TasksModel | null, check: isTasksModel, hint: '{ "type": "<task type>", "link"?, "step"?, "name"?, "status"?, "start"?, "end"?, "dependencies"?, "pauses"?, "templates"?: { "type", "itemType" }, "timeLogs"?: { "type", "task", "person", "date", "duration", "description"?, "askOn": [statuses] } }' },

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DEFAULT_SECTIONS, MAX_WATCH_PATHS, filterPaths, watchSpec, bucketRange, changeSections, cleanSpec, defaultSections, panelSections, rangeCondition, sectionKind } from "./filter-panel.js";
+import { DEFAULT_SECTIONS, MAX_WATCH_PATHS, filterPaths, watchSpec, bucketRange, changeSections, cleanSpec, defaultSections, panelSections, rangeCondition, resolveTree, sectionKind, sectionPaths, treeLeaves, treeParents } from "./filter-panel.js";
 import { facetCondition, viewFilter } from "./grid-state.js";
 
 const field = (/** @type {string} */ key, /** @type {string} */ type, extra = {}) => ({ key, label: key[0].toUpperCase() + key.slice(1), type, builtin: false, required: false, filterable: true, unique: false, description: "", ...extra });
@@ -125,4 +125,40 @@ test("live counts: the panel watches the type, its section paths and the paths o
   assert.deepEqual(watchSpec("task", ["a.b"], undefined, true).aggregates, {}, "paths refused: the type alone");
   const many = Array.from({ length: 50 }, (_, i) => `l${String(i).padStart(2, "0")}.x`);
   assert.equal(watchSpec("task", many, undefined).aggregates.paths?.length, MAX_WATCH_PATHS);
+});
+
+test("a tree section (ADR-0094): levels top first, labelled by the leaf's type; ones that cannot be followed drop out", () => {
+  const tree = resolveTree(schema, type, "entity:shot>sequence");
+  assert.equal(tree?.kind, "tree");
+  assert.equal(tree?.label, "Sequence › Shot");
+  assert.deepEqual(tree?.levels?.map((l) => l.path), ["entity:shot.sequence", "entity"]);
+  assert.deepEqual(sectionPaths(/** @type {any} */ (tree)), ["entity:shot.sequence", "entity"]);
+  assert.equal(resolveTree(schema, type, "entity:shot>nope"), null, "an unknown parent");
+  assert.equal(resolveTree(schema, type, "entity:shot>sequence>code"), null, "a text field is no level");
+  assert.equal(resolveTree(schema, type, "entity>sequence"), null, "a polymorphic leaf names its type");
+  assert.equal(resolveTree(schema, type, "assignees>name"), null, "a list is no level");
+  // Trees are sections like the others: kept in the person's list by key, removed by key.
+  const shown = panelSections(schema, type, [{ field: "status" }, { field: "entity:shot>sequence" }, { field: "entity:shot>gone" }], null);
+  assert.deepEqual(shown.map((s) => s.key), ["status", "entity:shot>sequence"]);
+  assert.deepEqual(changeSections(type, [{ field: "entity:shot>sequence" }], null, { remove: "entity:shot>sequence" }), []);
+});
+
+test("the picker builds trees from links: leaves per link type, parents a level above", () => {
+  assert.deepEqual(treeLeaves(schema, type).map((l) => [l.path, l.label]), [["entity:shot", "Link ▸ Shot"], ["entity:asset", "Link ▸ Asset"], ["step", "Step"]]);
+  const shot = schema.entityTypes.find((/** @type {any} */ t) => t.key === "shot");
+  assert.deepEqual(treeParents(schema, shot).map((p) => [p.key, p.next?.key ?? null]), [["sequence", "sequence"]]);
+  assert.deepEqual(treeParents(schema, type).map((p) => p.key), ["priority", "entity", "step", "status", "done"]);
+});
+
+test("a tree's ticks compile to nodes of the filter language, and narrow the view like any section", () => {
+  const ticks = [{ level: 0, value: { type: "sequence", id: 2 } }, { level: 1, value: { type: "shot", id: 5 } }, { level: 0, value: null }];
+  assert.deepEqual(facetCondition("entity:shot>sequence", ticks), {
+    or: [
+      { field: "entity:shot.sequence", op: "is", value: { type: "sequence", id: 2 } },
+      { and: [{ field: "entity", op: "type_is", value: "shot" }, { field: "entity:shot.sequence", op: "is_null" }] },
+      { field: "entity", op: "is", value: { type: "shot", id: 5 } },
+    ],
+  });
+  assert.equal(facetCondition("entity:shot>>bad", ticks), null, "a damaged key filters nothing");
+  assert.deepEqual(viewFilter({ q: "", filter: null, facets: { "entity:shot>sequence": [{ level: 1, value: { type: "shot", id: 5 } }] }, sort: [] }, null), { field: "entity", op: "is", value: { type: "shot", id: 5 } });
 });

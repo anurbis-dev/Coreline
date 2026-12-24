@@ -11,7 +11,7 @@ import type { PermissionService } from "../auth/permissions.ts";
 import { applyBatch } from "../data/write.ts";
 import { updateSettings } from "../settings.ts";
 import { checkFeedRule, type FeedRule } from "../data/feed-rules.ts";
-import { sectionProblem } from "../data/aggregate.ts";
+import { panelSectionProblem } from "../data/aggregate.ts";
 import { checkTasksModel, type TasksModel } from "../tasks/model.ts";
 import { checkWorkloadModel, type WorkloadModel } from "../people/workload-model.ts";
 import type { OverviewSetting } from "../api/overview.ts";
@@ -38,10 +38,11 @@ export const STARTER_PROJECT_NAV = ["shot", "asset", "task", "version", "playlis
 
 /** The Filters panel's starter default sections (ADR-0048): ShotGrid's quick filters for the main pages. */
 export const STARTER_FILTER_SECTIONS: Record<string, Array<{ field: string; bucket?: string }>> = {
-  shot: [{ field: "status" }, { field: "sequence" }, { field: "tags" }],
+  // Trees (ADR-0094): Episode > Sequence > Shot, and Asset type > Asset, in place of a flat sequence section.
+  shot: [{ field: "status" }, { field: "sequence>episode" }, { field: "tags" }],
   asset: [{ field: "status" }, { field: "asset_type" }, { field: "tags" }],
-  task: [{ field: "status" }, { field: "step" }, { field: "assignees" }, { field: "entity:shot.sequence" }, { field: "due", bucket: "week" }, { field: "tags" }],
-  version: [{ field: "status" }, { field: "artist" }, { field: "task.step" }, { field: "entity:shot.sequence" }, { field: "tags" }],
+  task: [{ field: "status" }, { field: "entity:shot>sequence>episode" }, { field: "entity:asset>asset_type" }, { field: "step" }, { field: "assignees" }, { field: "due", bucket: "week" }, { field: "tags" }],
+  version: [{ field: "status" }, { field: "entity:shot>sequence>episode" }, { field: "artist" }, { field: "task.step" }, { field: "tags" }],
   playlist: [{ field: "status" }, { field: "owner" }],
   note: [{ field: "status" }, { field: "author" }, { field: "note_type" }],
 };
@@ -224,7 +225,7 @@ export async function ensureStarterSetup(pool: pg.Pool, meta: MetaService, perms
     const sections = Object.fromEntries(
       Object.entries(STARTER_FILTER_SECTIONS)
         .filter(([type]) => schema.types.has(type))
-        .map(([type, list]) => [type, list.filter((s) => sectionProblem(schema, type, s) === null)] as const)
+        .map(([type, list]) => [type, list.filter((s) => panelSectionProblem(schema, type, s) === null)] as const)
         .filter(([, list]) => list.length > 0),
     );
     if (Object.keys(sections).length) await updateSettings(pool, null, { "ui.filterSections": sections });

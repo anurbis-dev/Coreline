@@ -157,6 +157,9 @@ export const FILTER_CASES: readonly FilterCase[] = [
   { name: "path ignores other link types", filter: { field: "entity:asset.code", op: "is", value: "hero" }, expect: [4] },
   { name: "path negative includes unlinked", filter: { field: "entity:shot.sequence", op: "is_not", value: "sq01" }, expect: [4, 5, 6, 7] },
   { name: "path is_null includes unlinked and empty", filter: { field: "entity:shot.status", op: "is_null" }, expect: [4, 5, 6, 7] },
+  // Tree sections (ADR-0094) compile to these: "none" at a level carries the leaf's type, and two levels' nodes are OR-ed.
+  { name: "tree none under a typed leaf", filter: { and: [{ field: "entity", op: "type_is", value: "shot" }, { field: "entity:shot.status", op: "is_null" }] }, expect: [6] },
+  { name: "tree nodes of two levels", filter: { or: [{ field: "entity:shot.sequence", op: "is", value: "sq02" }, { field: "entity", op: "in", value: [{ type: "shot", id: 1 }, { type: "shot", id: 2 }] }] }, expect: [1, 2, 3, 6] },
   { name: "path number gt", filter: { field: "entity:shot.cut_in", op: "gt", value: 1001 }, expect: [3] },
   { name: "two-hop path", filter: { field: "entity:asset.project.name", op: "is", value: "Sun" }, expect: [5] },
   { name: "path contains", filter: { field: "entity:asset.code", op: "contains", value: "SHIP" }, expect: [5] },

@@ -6,7 +6,7 @@ import { dirname } from "node:path";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { WebSocket } from "ws";
-import { addDays, addWorkdaysTo, dayNumber, LINK_KINDS, linkHolds, PLAIN_TERM, termsById, type Span, withTerm, type LinkKind, availablePlugins, holidaySet, edlRows, enabledPlugins, joinAll, joinPause, parseCsv, parseEdl, PathError, pauseAt, shiftWorkdays, splitAt, type DayRange, type SoftwareDef, type SplitDates, widgetReadBody } from "@coreline/shared";
+import { parseTree, treeNodeCondition, addDays, addWorkdaysTo, dayNumber, LINK_KINDS, linkHolds, PLAIN_TERM, termsById, type Span, withTerm, type LinkKind, availablePlugins, holidaySet, edlRows, enabledPlugins, joinAll, joinPause, parseCsv, parseEdl, PathError, pauseAt, shiftWorkdays, splitAt, type DayRange, type SoftwareDef, type SplitDates, widgetReadBody } from "@coreline/shared";
 import { envVar, makeFolders, nextWorkFile, publishFile, TargetExistsError, type ApiCall } from "@coreline/shared/node";
 
 export const EXIT = { ok: 0, usage: 1, auth: 2, notFound: 3, conflict: 4, invalid: 5, server: 6 } as const;
@@ -64,6 +64,7 @@ Formulas     formula check TYPE 'EXPR' [--field KEY] [--id ID...] [--tz ZONE]   
 Records      query TYPE [--filter JSON] [--sort f,-g] [--limit N] [--all] [--deleted] [--columns JSON] [--tz ZONE]
              get TYPE ID | history TYPE ID [--limit N] | count TYPE [--filter JSON] [--tz ZONE] | group TYPE FIELD [--bucket B] [--filter JSON] [--tz ZONE]
              group TYPE --section JSON... [--filter JSON] [--tz ZONE]
+             tree TYPE LINK>PARENT[>PARENT...] [--depth N] [--filter JSON] [--tz ZONE]   (ADR-0094: a Filters panel tree with counts, e.g. "entity:shot>sequence>episode")
              aggregate TYPE --agg FIELD:OP[:V1,V2]|count... [--group PATH[:BUCKET]...] [--filter JSON] [--tz ZONE] [--limit N] [--order value|count]
              create TYPE --set k=v... [--tz ZONE] | update TYPE ID --version N --set k=v... | delete TYPE ID --version N
              restore TYPE ID --version N | batch FILE|-
@@ -281,6 +282,8 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
       return groupCounts(rest, io);
     case "aggregate":
       return aggregate(rest, io);
+    case "tree":
+      return treeCounts(rest, io);
     case "create":
     case "update":
     case "delete":
@@ -917,6 +920,52 @@ async function groupCounts(rest: string[], io: Io): Promise<unknown> {
     if (values.bucket) body.bucket = bucketOf(values.bucket);
   }
   return (await client(io)).call("POST", "/api/group-counts", body);
+}
+
+/** Nodes a tree opens per level at most, so a tree with thousands of leaves is not read one request per node. */
+const TREE_OPEN_LIMIT = 200;
+
+type TreeNode = { value: unknown; count: number; children?: TreeNode[]; truncated?: boolean };
+
+/**
+ * A Filters panel tree with counts (ADR-0094): the top level, then each node's children down to --depth levels, read
+ * as the panel reads them (one /api/group-counts piece per open node, the reader's permissions on every hop).
+ */
+async function treeCounts(rest: string[], io: Io): Promise<unknown> {
+  const { values, positionals } = parse(rest, { filter: { type: "string" }, tz: { type: "string" }, depth: { type: "string" } });
+  const usage = "tree TYPE LINK>PARENT[>PARENT...] [--depth N] [--filter JSON] [--tz ZONE]";
+  const [type, key] = need(positionals, 2, usage);
+  const tree = parseTree(key!);
+  if (!tree) throw new CliError(EXIT.usage, `not a tree: ${key} (${usage})`);
+  const depth = values.depth === undefined ? tree.fields.length : Number(values.depth);
+  if (!Number.isInteger(depth) || depth < 1) throw new CliError(EXIT.usage, "--depth is a whole number from 1");
+  const api = await client(io);
+  const base = { type, ...(values.filter ? { filter: await json(values.filter, io) } : {}), ...(values.tz ? { timeZone: values.tz } : {}) };
+  type Piece = { key: string; field: string; group: string; within?: unknown };
+  const run = async (pieces: Piece[]): Promise<Record<string, { groups: Array<{ value: unknown; count: number }>; truncated: boolean }>> => {
+    const out: Record<string, { groups: Array<{ value: unknown; count: number }>; truncated: boolean }> = {};
+    for (let i = 0; i < pieces.length; i += 20) {
+      const r = (await api.call("POST", "/api/group-counts", { ...base, sections: pieces.slice(i, i + 20) })) as { sections: typeof out };
+      Object.assign(out, r.sections);
+    }
+    return out;
+  };
+  const nodes = (r: { groups: Array<{ value: unknown; count: number }> }): TreeNode[] => r.groups.map((g) => ({ value: g.value, count: g.count }));
+  const top = (await run([{ key: "top", field: tree.fields[0]!, group: "tree", ...(tree.scope ? { within: tree.scope } : {}) }])).top!;
+  const root: TreeNode = { value: null, count: 0, children: nodes(top), truncated: top.truncated };
+  let level = [...root.children!];
+  for (let l = 0; l + 1 < Math.min(depth, tree.fields.length) && level.length; l++) {
+    const open = level.slice(0, TREE_OPEN_LIMIT);
+    const got = await run(open.map((n, i) => ({ key: `n${i}`, field: tree.fields[l + 1]!, group: "tree", within: treeNodeCondition(tree, l, n.value) })));
+    open.forEach((n, i) => {
+      n.children = nodes(got[`n${i}`]!);
+      if (got[`n${i}`]!.truncated) n.truncated = true;
+    });
+    // Nodes past the limit are not opened: they say so, rather than look like nodes with nothing under them.
+    for (const n of level.slice(TREE_OPEN_LIMIT)) n.truncated = true;
+    level = open.flatMap((n) => n.children ?? []);
+  }
+  return { tree: key, levels: tree.fields, nodes: root.children, truncated: Boolean(root.truncated) };
 }
 
 /**

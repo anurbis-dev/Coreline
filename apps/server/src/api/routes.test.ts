@@ -101,11 +101,24 @@ describe("HTTP API", { skip: skipWithoutDb }, () => {
     assert.equal((await call("POST", "/api/aggregate", { type: "shot", aggregates: [{ key: "__proto__", op: "count" }] })).status, 400);
     assert.equal((await call("POST", "/api/aggregate", { type: "shot", aggregates: [{ op: "max", field: "code", values: ["x"] }] })).status, 400);
     // Default sections a reader cannot count are left out, and a type left with none falls back to the client's ranking.
+    // A tree needs a link and a parent field to group by (ADR-0094): the project's phase.
+    assert.equal((await call("POST", "/api/schema/entity-types/project/fields", { key: "phase", label: "Phase", type: "status", settings: { statusList: "st" } })).status, 201);
     const saved = await call("PATCH", "/api/settings", {
-      "ui.filterSections": { shot: [{ field: "status" }, { field: "created_at" }, { field: "status", bucket: "week" }, { field: "nope" }], project: [{ field: "created_at" }] },
+      "ui.filterSections": { shot: [{ field: "status" }, { field: "created_at" }, { field: "status", bucket: "week" }, { field: "nope" }, { field: "project>phase" }, { field: "project>name" }, { field: "project>nope" }], project: [{ field: "created_at" }] },
     });
     assert.equal(saved.status, 200, JSON.stringify(saved.body));
-    assert.deepEqual((await call("GET", "/api/ui-settings")).body.settings["ui.filterSections"], { shot: [{ field: "status" }] });
+    assert.deepEqual((await call("GET", "/api/ui-settings")).body.settings["ui.filterSections"], { shot: [{ field: "status" }, { field: "project>phase" }] }, "a tree is kept when every level can be counted, and its top is a link, status, choice or checkbox (ADR-0094)");
+    assert.equal((await call("PATCH", "/api/settings", { "ui.filterSections": { shot: [{ field: "project>phase", bucket: "week" }] } })).status, 400, "a tree takes no bucket");
+    // A tree's pieces (ADR-0094): one level under a node, in a group that ignores its own selection.
+    const pieces = await call("POST", "/api/group-counts", {
+      type: "shot",
+      sections: [
+        { key: "tree", field: "project.name", group: "tree", selection: { field: "code", op: "is", value: "sh010" } },
+        { key: "tree#1", field: "code", group: "tree", within: { field: "project.name", op: "is_null" } },
+      ],
+    });
+    assert.equal(pieces.status, 200, JSON.stringify(pieces.body));
+    assert.deepEqual(pieces.body.sections["tree#1"].groups, [], "the group's selection does not narrow its other pieces; within does");
     assert.equal((await call("POST", "/api/group-counts", { type: "shot", field: "status", sections: [{ field: "code" }] })).status, 400);
     assert.equal((await call("POST", "/api/group-counts", { type: "shot", sections: [{ field: "code", bucket: "day" }] })).status, 400);
     assert.equal((await call("GET", `/api/records/shot/${sh010.id}`)).body.fields.code, "sh010");
