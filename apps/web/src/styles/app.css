@@ -3993,6 +3993,8 @@ ct-record-view {
 
 .ct-record__panel {
   display: grid;
+  /* One column no wider than the panel: a long unbroken name in the feed must not widen it past the screen. */
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--ct-space-3);
   max-width: 64rem;
   padding: var(--ct-space-3) var(--ct-space-4);
@@ -4057,6 +4059,7 @@ ct-record-view {
 .ct-record__item-body {
   flex: 1;
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .ct-record__item-head {
@@ -4129,6 +4132,31 @@ ct-record-view {
   font-size: var(--ct-text-sm);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* A long value wraps on the record page, at most six lines (a long unbroken code breaks anywhere), so nothing runs
+   past the edge of a phone screen; the header strip keeps one line with an ellipsis. */
+.ct-record__field .ct-record__value {
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.ct-record__text {
+  display: -webkit-box;
+  min-width: 0;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 6;
+  line-clamp: 6;
+}
+
+.ct-record__strip-item .ct-record__text {
+  display: block;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  -webkit-line-clamp: none;
+  line-clamp: none;
 }
 
 .ct-record__value--editable {

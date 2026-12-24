@@ -1081,7 +1081,10 @@ export class CtRecordView extends HTMLElement {
    */
   valueCell(field, record, ctx, tag) {
     const editable = isEditable(field);
-    const shown = fieldView(field, record, ctx);
+    const view = fieldView(field, record, ctx);
+    // Plain text gets its own box so a long value wraps (or, in the header strip, ends in an ellipsis) instead of
+    // running past the edge of a phone screen; read-only text shows in full on hover once it is clamped.
+    const shown = typeof view === "string" && view ? h("span", { class: "ct-record__text", title: editable ? null : view }, view) : view;
     const cell = h(tag, { class: `ct-record__value${editable ? " ct-record__value--editable" : ""}`, title: editable ? t("grid.change", { field: field.label }) : null }, shown || (editable ? h("span", { class: "ct-muted" }, "—") : ""));
     // A file or image field opens its review (ADR-0038).
     if ((field.type === "file" || field.type === "image") && record.fields[field.key] != null) {
