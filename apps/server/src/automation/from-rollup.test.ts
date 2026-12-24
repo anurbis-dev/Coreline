@@ -111,8 +111,10 @@ describe("status rollups to automation rules (ADR-0087)", { skip: skipWithoutDb 
       { entityType: "task", ops: ["view", "create", "edit", "delete"] },
     ]);
     await perms.assignRole("artist", { userId: 2 });
+    await auth.createUser({ login: "bob", name: "Bob", password: "bob-password-1" });
+    await perms.assignRole("artist", { userId: 3 });
     app = buildApp({ checkDatabase: async () => {}, version: "test", api: { pool: db.pool, meta, auth, perms, secureCookies: false } });
-    for (const [who, pw] of [["admin", "admin-password"], ["ann", "ann-password-1"]] as const) tokens[who] = (await auth.login(who, pw))!.token;
+    for (const [who, pw] of [["admin", "admin-password"], ["ann", "ann-password-1"], ["bob", "bob-password-1"]] as const) tokens[who] = (await auth.login(who, pw))!.token;
     project = (await batch("admin", [{ op: "create", type: "project", fields: { name: "Moon" } }])).records[0]!.id;
   });
   after(async () => {
@@ -228,6 +230,93 @@ describe("status rollups to automation rules (ADR-0087)", { skip: skipWithoutDb 
     }
     assert.equal(await shotStatus(), "fin", "the one task left is Omitted: all Final or Omitted comes first");
     assert.equal((await read("shot", [empty.id]))[0]!.fields.status, "ip", "a shot with no tasks is left alone");
+  });
+
+  test("two people change two tasks of one shot and the first undoes: the undo settles the shot in its transaction", async () => {
+    const created = await batch("admin", [
+      { op: "create", type: "shot", ref: "s", fields: { project: { type: "project", id: project }, code: "sh2", status: "ip" } },
+      ...["ip", "ip"].map((status, i) => ({ op: "create", type: "task", fields: { project: { type: "project", id: project }, name: `t${i}`, status, entity: { type: "shot", ref: "s" } } })),
+    ]);
+    const [shot, t0, t1] = created.records as [Rec, Rec, Rec];
+    const shotStatus = async () => (await read("shot", [shot.id]))[0]!.fields.status;
+    const set = async (who: string, t: Rec, status: string) => {
+      const cur = (await read("task", [t.id]))[0]!;
+      return batch(who, [{ op: "update", type: "task", id: t.id, version: cur.version, fields: { status } }]);
+    };
+    const ann = await set("ann", t0, "fin");
+    assert.equal(await shotStatus(), "ip", "one task still in progress");
+    const bob = await set("bob", t1, "fin");
+    assert.equal(await shotStatus(), "fin", "both Final");
+    // Ann undoes her change: her task is in progress again, so the shot is too, in the undo's own transaction.
+    const undo = await call("ann", "POST", "/api/undo", { tx: ann.seq!.first });
+    assert.equal(undo.status, 200, JSON.stringify(undo.body));
+    assert.deepEqual(undo.body.automation, { changed: 1, failed: 0 }, "no rule details for an artist");
+    assert.equal(await shotStatus(), "ip");
+    const byRule = async (tx: number) =>
+      (
+        await db.pool.query(
+          "SELECT e.entity_type, e.actor_id::int AS actor, e.source, r.key FROM events e LEFT JOIN automation_rules r ON r.id = e.rule_id WHERE e.tx_seq = $1 ORDER BY e.seq",
+          [tx],
+        )
+      ).rows;
+    assert.deepEqual(await byRule(undo.body.tx), [
+      { entity_type: "task", actor: 2, source: null, key: null },
+      { entity_type: "shot", actor: 2, source: "automation", key: "shot_status_rollup_2" },
+    ]);
+    const runs = await call("admin", "GET", "/api/automation/runs?rule=shot_status_rollup_2");
+    assert.equal(runs.body.runs[0].tx, undo.body.tx, "the settle pass is in the run log");
+
+    // Redo (undo of the undo) puts back both, the settle write as the system; the rules find nothing more to do.
+    const redo = await call("ann", "POST", "/api/undo", { tx: undo.body.tx });
+    assert.equal(redo.status, 200, JSON.stringify(redo.body));
+    assert.equal(await shotStatus(), "fin");
+    assert.deepEqual(await byRule(redo.body.tx), [
+      { entity_type: "task", actor: 2, source: null, key: null },
+      { entity_type: "shot", actor: 2, source: "automation", key: "shot_status_rollup_2" },
+    ]);
+    // Undoing the redo settles again.
+    const again = await call("ann", "POST", "/api/undo", { tx: redo.body.tx });
+    assert.equal(again.status, 200, JSON.stringify(again.body));
+    assert.equal(await shotStatus(), "ip");
+
+    // Bob undoes his change: the shot's change by the rule was changed since, which is left as it is and not named to
+    // Bob; his task goes back and the settle pass keeps the shot right.
+    const bobUndo = await call("bob", "POST", "/api/undo", { tx: bob.seq!.first });
+    assert.equal(bobUndo.status, 200, JSON.stringify(bobUndo.body));
+    assert.deepEqual(bobUndo.body.conflicts, []);
+    assert.equal((await read("task", [t1.id]))[0]!.fields.status, "ip");
+    assert.equal(await shotStatus(), "ip");
+    // An administrator is told about the rule's change that could not be undone.
+    const t0now = (await read("task", [t0.id]))[0]!;
+    const adminTx = await batch("admin", [{ op: "update", type: "task", id: t0.id, version: t0now.version, fields: { status: "fin" } }]);
+    await set("bob", t1, "fin");
+    assert.equal(await shotStatus(), "fin");
+    await set("bob", t1, "ip");
+    const asAdmin = await call("admin", "POST", "/api/undo", { tx: adminTx.seq!.first });
+    assert.equal(asAdmin.status, 200, JSON.stringify(asAdmin.body));
+    assert.equal(await shotStatus(), "ip");
+  });
+
+  test("a rule that wrote in the undone transaction still settles the shot when its condition holds", async () => {
+    const created = await batch("admin", [
+      { op: "create", type: "shot", ref: "s", fields: { project: { type: "project", id: project }, code: "sh3", status: "fin" } },
+      ...["fin", "fin"].map((status, i) => ({ op: "create", type: "task", fields: { project: { type: "project", id: project }, name: `t${i}`, status, entity: { type: "shot", ref: "s" } } })),
+    ]);
+    const [shot, t0, t1] = created.records as [Rec, Rec, Rec];
+    const shotStatus = async () => (await read("shot", [shot.id]))[0]!.fields.status;
+    const set = async (who: string, t: Rec, status: string) => {
+      const cur = (await read("task", [t.id]))[0]!;
+      return batch(who, [{ op: "update", type: "task", id: t.id, version: cur.version, fields: { status } }]);
+    };
+    const ann = await set("ann", t0, "ip");
+    assert.equal(await shotStatus(), "ip", "the in-progress rule wrote the shot in Ann's transaction");
+    await set("bob", t1, "rev");
+    assert.equal(await shotStatus(), "ip", "unchanged: the rule finds nothing to write");
+    // Ann's undo reverts her task and the rule's write (back to Final), then the same rule settles the shot from Bob's task.
+    const undo = await call("ann", "POST", "/api/undo", { tx: ann.seq!.first });
+    assert.equal(undo.status, 200, JSON.stringify(undo.body));
+    assert.equal((await read("task", [t0.id]))[0]!.fields.status, "fin");
+    assert.equal(await shotStatus(), "ip");
   });
 
   test("converting again after the rules were deleted takes the next free keys", async () => {

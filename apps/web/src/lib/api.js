@@ -34,6 +34,8 @@ export async function api(method, path, body) {
   const headers = { accept: "application/json" };
   /** @type {RequestInit} */
   const init = { method, credentials: "same-origin", headers };
+  // The automation rules an undo settles count dates in the reader's zone, as a batch's do (ADR-0087).
+  if (path === "/undo" && body && typeof body === "object" && !("timeZone" in body)) body = { ...body, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone };
   if (body !== undefined) {
     headers["content-type"] = "application/json";
     init.body = JSON.stringify(body);

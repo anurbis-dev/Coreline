@@ -8,7 +8,7 @@ import type { LoadedSchema } from "../meta/meta.ts";
 import { compileFilter, fieldValueExpr, linkExpressions } from "../filter/compile.ts";
 import { rowToRecord, selectColumns, type StoredRecord } from "../data/records.ts";
 import { PermissionError } from "../auth/permissions.ts";
-import { ConflictError, WriteError, applyOpsIn, type OpResult, type WriteOp } from "../data/write.ts";
+import { ConflictError, WriteError, applyOpsIn, type FieldChange, type OpResult, type WriteOp } from "../data/write.ts";
 import { computedFor } from "../data/query.ts";
 import { dependencyCycle } from "../tasks/dependencies.ts";
 import { RULE_LIMITS, type CompiledAction, type CompiledRule, type ValueSpec } from "./rules.ts";
@@ -60,6 +60,13 @@ export interface EngineOptions {
   trace?: boolean;
   /** Adjusts rule operations before they are written (the write path's invariants: link terms, milestones). */
   prepare?: (ops: readonly WriteOp[]) => Promise<readonly WriteOp[]>;
+  /**
+   * An undo's settle pass (ADR-0087): per record (`type:id`) of the batch, the fields it reverts and the rules that wrote
+   * them in the undone transaction. Those rules do not see those fields change.
+   */
+  hidden?: ReadonlyMap<string, ReadonlyMap<string, ReadonlySet<number>>>;
+  /** `type:id:field` entries rules leave as they are: fields a person changed since the undone transaction. */
+  keep?: ReadonlySet<string>;
 }
 
 /** A change of one record, as triggers see it. */
@@ -70,6 +77,8 @@ interface Change {
   after: StoredRecord;
   /** Fields changed, with their earlier values. */
   changes: Record<string, unknown>;
+  /** Per field, the rules that do not see it change (an undo reverting their writes). */
+  hidden?: ReadonlyMap<string, ReadonlySet<number>>;
 }
 
 /** An action refused by a limit of ADR-0087; rolled back like a refused write. */
@@ -101,7 +110,9 @@ export async function runAutomation(client: pg.ClientBase, schema: LoadedSchema,
   /** Rule and subject pairs that wrote a change: a rule acts at most once per subject per transaction. */
   const acted = new Set<string>();
   let written = 0;
-  let changes = changesOf(seed);
+  // An undo reverting (or a redo putting back) rules' writes does not trigger those rules (ADR-0087, settle pass), so a
+  // rule does not redo its own write because the undo took it back.
+  let changes = changesOf(seed, options.hidden);
 
   for (let round = 1; ; round++) {
     const plan: Array<{ rule: CompiledRule; ids: number[] }> = [];
@@ -220,9 +231,12 @@ export async function runAutomation(client: pg.ClientBase, schema: LoadedSchema,
       try {
         let ops: readonly WriteOp[] = [];
         for (const action of rule.actions) ops = [...ops, ...(await actionOps(action, subject))];
+        if (options.keep?.size) ops = ops.flatMap((o) => keepFields(o, options.keep!));
         if (written + ops.length > RULE_LIMITS.opsPerTransaction) throw new LimitError(`rules may write at most ${RULE_LIMITS.opsPerTransaction} records in one change`);
         await refuseMirroredNotes(ops);
         if (options.prepare) ops = await options.prepare(ops);
+        // Again after the write path's own derived fields (link terms, a milestone's dates).
+        if (options.keep?.size) ops = ops.flatMap((o) => keepFields(o, options.keep!));
         const results = ops.length ? await applyOpsIn(client, schema, actorId, ops, undefined, { timeZone: options.timeZone }) : [];
         const cycle = await dependencyCycle(client, schema, ops, results.map((r) => r.record.id));
         if (cycle) throw new WriteError(cycle.index, "these dependencies would make a cycle: a task would wait for itself", cycle.field, "cycle");
@@ -347,8 +361,23 @@ export async function runAutomation(client: pg.ClientBase, schema: LoadedSchema,
 }
 
 /** The changes of a batch's results (only those that wrote an event). */
-function changesOf(results: readonly OpResult[]): Change[] {
-  return results.flatMap((r) => (r.event ? [{ type: r.record.type, id: r.record.id, op: r.event.op, after: r.record, changes: r.event.changes }] : []));
+function changesOf(results: readonly OpResult[], hidden?: ReadonlyMap<string, ReadonlyMap<string, ReadonlySet<number>>>): Change[] {
+  return results.flatMap((r) => {
+    if (!r.event) return [];
+    const fields = hidden?.get(`${r.record.type}:${r.record.id}`);
+    return [{ type: r.record.type, id: r.record.id, op: r.event.op, after: r.record, changes: r.event.changes, ...(fields ? { hidden: fields } : {}) }];
+  });
+}
+
+/** An update without the fields `keep` names (`type:id:field`); nothing when no field is left. */
+function keepFields(op: WriteOp, keep: ReadonlySet<string>): WriteOp[] {
+  if (op.op !== "update") return [op];
+  const kept = (o: Record<string, unknown> | undefined) => Object.fromEntries(Object.entries(o ?? {}).filter(([k]) => !keep.has(`${op.type}:${op.id}:${k}`)));
+  const fields = kept(op.fields);
+  const compute = kept(op.compute) as Record<string, FieldChange>;
+  if (!Object.keys(fields).length && !Object.keys(compute).length) return [];
+  const { compute: _dropped, ...rest } = op;
+  return [{ ...rest, fields, ...(Object.keys(compute).length ? { compute } : {}) }];
 }
 
 /** The subjects a rule's triggers name for these changes. */
@@ -358,15 +387,18 @@ function subjectsFor(rule: CompiledRule, changes: readonly Change[]): Set<number
     for (const x of Array.isArray(v) ? v : [v]) if (isEntityRef(x) && x.type === rule.type) ids.add(x.id);
   };
   for (const c of changes) {
+    // The fields this rule sees change: an undo's reverts of its own writes are left out.
+    const keys = Object.keys(c.changes).filter((k) => !c.hidden?.get(k)?.has(rule.id));
+    if (c.op === "update" && !keys.length) continue;
     for (const t of rule.triggers) {
       if (t.on === "create") {
         if (c.type === rule.type && c.op === "create") ids.add(c.id);
       } else if (t.on === "update") {
         if (c.type !== rule.type) continue;
-        if (c.op === "restore" || (c.op === "update" && (t.fields === null || Object.keys(c.changes).some((k) => t.fields!.has(k))))) ids.add(c.id);
+        if (c.op === "restore" || (c.op === "update" && (t.fields === null || keys.some((k) => t.fields!.has(k))))) ids.add(c.id);
       } else if (c.type === t.type) {
-        const linkChanged = t.via.key in c.changes;
-        const relevant = c.op !== "update" || linkChanged || t.fields === null || Object.keys(c.changes).some((k) => t.fields!.has(k));
+        const linkChanged = keys.includes(t.via.key);
+        const relevant = c.op !== "update" || linkChanged || t.fields === null || keys.some((k) => t.fields!.has(k));
         if (!relevant) continue;
         pointedAt(c.after.fields[t.via.key]);
         if (linkChanged) pointedAt((c.changes[t.via.key] as unknown[] | undefined)?.[0]);
