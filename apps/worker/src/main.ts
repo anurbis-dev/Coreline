@@ -1,11 +1,28 @@
 // Media worker (ADR-0013): takes jobs from the pg-boss queue and runs ffmpeg.
 // Env: DATABASE_URL, FILES_ROOT, WORKER_CONCURRENCY (default 1; video encoding uses several cores per job),
 // STORAGE and the S3_ / GDRIVE_ variables (ADR-0024): processed files move to that storage.
+// Outgoing webhooks (ADR-0091): SESSION_SECRET (signing), WEBHOOK_ALLOW_PRIVATE (private targets the operator allows),
+// WEBHOOK_SENDERS (hooks sent to in parallel, default 4).
 
 import { createPool } from "../../server/src/db/pool.ts";
 import { migrate } from "../../server/src/db/migrate.ts";
 import { storagesFromEnv } from "../../server/src/files/storage-config.ts";
-import { CLEANUP_QUEUE, MEDIA_QUEUE, MOVE_QUEUE, PgBossMediaQueue, RETENTION_QUEUE, type MediaJobData } from "../../server/src/files/queue.ts";
+import {
+  CLEANUP_QUEUE,
+  MEDIA_QUEUE,
+  MOVE_QUEUE,
+  PgBossMediaQueue,
+  RETENTION_QUEUE,
+  WEBHOOK_PRUNE_QUEUE,
+  WEBHOOK_SEND_QUEUE,
+  WEBHOOK_SWEEP_QUEUE,
+  type MediaJobData,
+} from "../../server/src/files/queue.ts";
+import { SchemaCache } from "../../server/src/api/schema-cache.ts";
+import { PermissionService } from "../../server/src/auth/permissions.ts";
+import { WebhookDispatcher } from "../../server/src/webhooks/dispatch.ts";
+import { WebhookSender } from "../../server/src/webhooks/deliver.ts";
+import { parseAllowList } from "../../server/src/webhooks/net.ts";
 import { cleanupFiles } from "../../server/src/files/cleanup.ts";
 import { purgeExpired } from "../../server/src/data/trash-purge.ts";
 import { MetaService } from "../../server/src/meta/meta.ts";
@@ -17,11 +34,12 @@ import { markFailed, processFile, runTool } from "./media.ts";
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) throw new Error("DATABASE_URL is not set");
 const concurrency = Math.max(1, Number(process.env.WORKER_CONCURRENCY ?? 1));
+const webhookSenders = Math.max(1, Number(process.env.WEBHOOK_SENDERS ?? 4));
 
 await runTool("ffmpeg", ["-version"]).catch(() => {
   throw new Error("ffmpeg is not installed or not on PATH");
 });
-const pool = createPool(databaseUrl, concurrency + 2);
+const pool = createPool(databaseUrl, concurrency + webhookSenders + 4);
 const c = await pool.connect();
 try {
   await migrate(c);
@@ -90,6 +108,39 @@ await queue.boss.work(RETENTION_QUEUE, { batchSize: 1, pollingIntervalSeconds: 6
   const n = await purgeExpired(pool, schema, days, { queue });
   if (n) console.log(`trash retention: deleted ${n} records in the Trash for more than ${days} days`);
 });
+// Outgoing webhooks (ADR-0091): the dispatcher follows the journal into deliveries; one pg-boss job per hook sends
+// them (at most one sender per hook, WEBHOOK_SENDERS hooks at once); a minute sweep restarts senders for retries and
+// lost jobs; finished deliveries are pruned daily.
+const webhookSchemas = new SchemaCache(pool, new MetaService(pool));
+const webhookPerms = new PermissionService(pool);
+const sender = new WebhookSender({
+  pool,
+  schemas: webhookSchemas,
+  perms: webhookPerms,
+  sessionSecret: process.env.SESSION_SECRET ?? "",
+  allow: parseAllowList(process.env.WEBHOOK_ALLOW_PRIVATE),
+});
+if (!process.env.SESSION_SECRET) console.warn("webhooks: SESSION_SECRET is not set, nothing will be sent");
+const wake = async (ids: number[]) => {
+  for (const id of ids) await queue.wakeWebhook(id);
+};
+const dispatcher = new WebhookDispatcher({ pool, schemas: webhookSchemas, perms: webhookPerms, databaseUrl, wake });
+for (let i = 0; i < webhookSenders; i++) {
+  await queue.boss.work<{ hookId: number }>(WEBHOOK_SEND_QUEUE, { batchSize: 1, pollingIntervalSeconds: 1 }, async ([job]) => {
+    if (!job) return;
+    const { more } = await sender.runHook(job.data.hookId);
+    if (more) await queue.wakeWebhook(job.data.hookId);
+  });
+}
+await queue.boss.schedule(WEBHOOK_SWEEP_QUEUE, "* * * * *", {}, { retryLimit: 0, expireInSeconds: 300, singletonKey: "webhooks-sweep" });
+await queue.boss.work(WEBHOOK_SWEEP_QUEUE, { batchSize: 1, pollingIntervalSeconds: 10 }, async () => wake(await sender.dueHooks()));
+await queue.boss.schedule(WEBHOOK_PRUNE_QUEUE, "41 4 * * *", {}, { retryLimit: 0, expireInSeconds: 3600, singletonKey: "webhooks-prune" });
+await queue.boss.work(WEBHOOK_PRUNE_QUEUE, { batchSize: 1, pollingIntervalSeconds: 60 }, async () => {
+  const n = await sender.prune();
+  if (n) console.log(`webhooks: pruned ${n} deliveries older than 14 days`);
+});
+await dispatcher.start();
+
 console.log(`media worker: ${concurrency} at a time, new files go to storage "${storages.defaultName}" (${storages.names().join(", ")} configured)`);
 
 // In "delete" mode, originals of processed media are removed after the configured delay (ADR-0015). Regenerate items
@@ -126,6 +177,7 @@ const sweeper = setInterval(sweep, 10 * 60_000);
 
 const shutdown = async () => {
   clearInterval(sweeper);
+  await dispatcher.stop();
   await queue.stop();
   await pool.end();
   process.exit(0);

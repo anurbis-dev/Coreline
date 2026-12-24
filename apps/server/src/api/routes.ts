@@ -51,6 +51,8 @@ import { registerMoneyRoutes } from "./money-routes.ts";
 import { registerWebhookRoutes } from "./webhook-routes.ts";
 import { WebhookError, WebhookService } from "../webhooks/service.ts";
 import { NO_ALLOW_LIST, type AllowList } from "../webhooks/net.ts";
+import { WebhookDeliveries } from "../webhooks/deliveries.ts";
+import type { SendOptions } from "../webhooks/http.ts";
 import { RateError } from "../money/rates.ts";
 import { registerSearchRoutes } from "./search-routes.ts";
 import { registerJournalRoutes } from "./journal-routes.ts";
@@ -97,6 +99,10 @@ export interface ApiDeps {
   sessionSecret?: string;
   /** Private webhook targets the operator allowlisted (WEBHOOK_ALLOW_PRIVATE, ADR-0091). */
   webhookAllow?: AllowList;
+  /** Starts a hook's sender in the worker now (redeliver, ADR-0091); without it the worker's minute sweep finds it. */
+  webhookWake?: (hookId: number) => Promise<void>;
+  /** For tests: a resolver in place of the system's for webhook test sends. */
+  webhookNet?: Omit<SendOptions, "allow">;
 }
 
 declare module "fastify" {
@@ -907,7 +913,18 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
       // Outgoing webhooks (ADR-0091), administrators only.
       registerWebhookRoutes(api, {
         webhooks: new WebhookService({ pool: deps.pool, auth: deps.auth, perms: deps.perms, sessionSecret: deps.sessionSecret ?? "", allow: deps.webhookAllow ?? NO_ALLOW_LIST }),
+        deliveries: new WebhookDeliveries({
+          pool: deps.pool,
+          sessionSecret: deps.sessionSecret ?? "",
+          allow: deps.webhookAllow ?? NO_ALLOW_LIST,
+          ...(deps.webhookWake ? { wake: deps.webhookWake } : {}),
+          ...(deps.webhookNet ? { net: deps.webhookNet } : {}),
+        }),
         requireAdmin,
+        actor: (req) => {
+          const u = signedIn(req).user;
+          return { id: u.id, login: u.login, name: u.name };
+        },
         schema: () => schemas.get(),
       });
 

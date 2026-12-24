@@ -215,6 +215,8 @@ export class WebhookService {
   /** Creates a hook; the answer holds its secret, the only time it is shown. */
   async create(schema: LoadedSchema, actorId: number, input: HookInput): Promise<{ hook: HookRecord; secret: string }> {
     if (!KEY_RE.test(input.key)) throw new WebhookError(400, "a webhook key is lowercase letters, digits and _, starting with a letter, at most 40 characters");
+    // "/api/webhooks/deliveries/..." reads the delivery log: a hook of that key could not be reached there.
+    if (input.key === "deliveries") throw new WebhookError(400, 'the key "deliveries" is reserved');
     const key = this.key();
     const url = input.url.trim();
     this.checkUrl(url);
