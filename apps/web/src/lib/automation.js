@@ -16,7 +16,7 @@ import { t } from "../i18n/index.js";
  * @typedef {{ id: number, key: string, name: string, description: string, type: string, enabled: boolean, position: number,
  *   version: number, definition: Definition, createdAt: string, updatedAt: string, broken: string | null, errors24h?: number }} Rule
  * @typedef {{ value: string, label: string, type: string }} TypedOption
- * @typedef {"value" | "today" | "now" | "me" | "copy" | "clear"} ValueMode
+ * @typedef {"value" | "today" | "now" | "me" | "copy" | "formula" | "clear"} ValueMode
  */
 
 /** Fields a rule may not write (the server says the same, ADR-0087). */
@@ -134,9 +134,13 @@ export function valueMode(value) {
     const keys = Object.keys(value);
     if (keys.length === 1 && /** @type {any} */ (value)[keys[0] ?? ""] === true && ["today", "now", "me"].includes(keys[0] ?? "")) return /** @type {ValueMode} */ (keys[0]);
     if ("copy" in value) return "copy";
+    if ("formula" in value) return "formula";
   }
   return "value";
 }
+
+/** Field types a formula's result can be written into (the server's TARGET_TYPES_FOR_RESULT, ADR-0093 step 5). */
+export const FORMULA_TARGETS = new Set(["number", "percent", "currency", "duration", "timecode", "text", "longtext", "url", "email", "enum", "status", "checkbox", "date", "datetime"]);
 
 /**
  * The modes a field offers: "Me" only for links to people, "Today" for dates, "Now" for date-times.
@@ -149,7 +153,9 @@ export function valueModes(f) {
   if (f.type === "date") modes.push("today");
   if (f.type === "datetime") modes.push("now");
   if ((f.targets ?? []).includes("person")) modes.push("me");
-  modes.push("copy", "clear");
+  modes.push("copy");
+  if (FORMULA_TARGETS.has(f.type)) modes.push("formula");
+  modes.push("clear");
   return modes;
 }
 
@@ -161,8 +167,33 @@ export function valueModes(f) {
 export function valueFor(mode, copyFrom = "") {
   if (mode === "clear") return null;
   if (mode === "copy") return { copy: copyFrom };
+  if (mode === "formula") return { formula: copyFrom };
   if (mode === "value") return "";
   return { [mode]: true };
+}
+
+/**
+ * @typedef {{ at: string, message: string, formula: { at: number, length: number, code: string, params: Record<string, string | number> } }} FormulaProblem
+ */
+
+/**
+ * The formula errors of a refused rule (ADR-0093, step 5): the server's problems that carry a place in a formula.
+ * @param {unknown} errors `error.details.errors` of a 400
+ * @returns {FormulaProblem[]}
+ */
+export function formulaErrors(errors) {
+  if (!Array.isArray(errors)) return [];
+  return errors.filter((e) => e && typeof e.at === "string" && e.formula && typeof e.formula.at === "number" && typeof e.formula.code === "string");
+}
+
+/**
+ * The formula and a caret line under an error's place, for a monospace box (a zero length points at one character).
+ * @param {string} source
+ * @param {{ at: number, length: number }} place
+ */
+export function caretLines(source, place) {
+  const at = Math.min(Math.max(place.at, 0), source.length);
+  return `${source}\n${" ".repeat(at)}${"^".repeat(Math.max(place.length, 1))}`;
 }
 
 /** An empty rule definition: on change, no condition, one action on the record itself. */

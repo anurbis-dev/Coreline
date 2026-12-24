@@ -1,9 +1,30 @@
 // Automation rules (ADR-0087): the definition an administrator saves, its validation against the schema, and the
 // compiled form the write path runs. Rules are data; nothing here names an entity type.
 
-import { FILE_TYPES, LIST_TYPES, NUMBER_TYPES, checkFieldDefault, dynamicDefault, findField, validateFilter, type FieldDef, type FilterError, type PathStep, type ResolvedCondition, type Schema } from "@coreline/shared";
+import {
+  FILE_TYPES,
+  LIST_TYPES,
+  NUMBER_TYPES,
+  checkFieldDefault,
+  dynamicDefault,
+  findField,
+  validateFilter,
+  type Checked,
+  type CheckedFormula,
+  type FieldDef,
+  type FieldType,
+  type FilterError,
+  type FormulaError,
+  type FormulaErrorCode,
+  formulaError,
+  type PathStep,
+  type ResolvedCondition,
+  type ResultType,
+  type Schema,
+} from "@coreline/shared";
 import type { LoadedSchema } from "../meta/meta.ts";
-import { isFinanceField, usesFinance } from "../auth/permissions.ts";
+import { checkFormulaDefinition } from "../meta/formulas.ts";
+import { isFinanceField, readsFinance, usesFinance } from "../auth/permissions.ts";
 import type { FieldChange } from "../data/write.ts";
 
 export const RULE_LIMITS = { triggers: 10, actions: 10, setFields: 30, linkHops: 3, targetsPerAction: 5_000, rounds: 8, opsPerTransaction: 20_000 } as const;
@@ -14,7 +35,10 @@ export type TargetDef = "self" | { link: string } | { related: string; where?: u
 
 export interface ActionDef {
   target: TargetDef;
-  /** Field values: a literal, a dynamic value ({ today } / { now } / { me }), a copy from the subject, or null. */
+  /**
+   * Field values: a literal, a dynamic value ({ today } / { now } / { me }), a copy from the subject, a formula on the
+   * subject ({ formula: "cut_out - cut_in + 1" }, ADR-0093), or null.
+   */
   set?: Record<string, unknown>;
   compute?: Record<string, FieldChange>;
 }
@@ -49,7 +73,26 @@ export interface RuleRecord {
 export type ValueSpec =
   | { kind: "literal"; value: unknown }
   | { kind: "dynamic"; value: unknown }
-  | { kind: "copy"; steps: readonly PathStep[]; field: FieldDef; add: number | null };
+  | { kind: "copy"; steps: readonly PathStep[]; field: FieldDef; add: number | null }
+  /** A formula evaluated on the subject in SQL, inside the write transaction (ADR-0093, step 5). */
+  | { kind: "formula"; source: string; formula: CheckedFormula };
+
+/**
+ * Field types a formula's result can be written into (ADR-0093, step 5): the formula field table, plus text into the
+ * other text types and into choice fields (the key is checked by the write path, or on save when it is a literal).
+ */
+export const TARGET_TYPES_FOR_RESULT: Readonly<Record<ResultType, ReadonlySet<FieldType>>> = {
+  number: NUMBER_TYPES as ReadonlySet<FieldType>,
+  text: new Set<FieldType>(["text", "longtext", "url", "email", "enum", "status"]),
+  boolean: new Set<FieldType>(["checkbox"]),
+  date: new Set<FieldType>(["date"]),
+  datetime: new Set<FieldType>(["datetime"]),
+};
+
+/** A problem in a rule definition; a formula error also carries its place in the formula's source. */
+export interface RuleProblem extends FilterError {
+  formula?: Pick<FormulaError, "at" | "length" | "code" | "params">;
+}
 
 export type CompiledTarget =
   | { kind: "self"; type: string }
@@ -97,8 +140,8 @@ const UNWRITABLE = new Set(["id", "created_at", "updated_at", "project"]);
 
 /** A rule definition that does not fit the schema; `errors` point into the definition. */
 export class RuleError extends Error {
-  readonly errors: FilterError[];
-  constructor(errors: FilterError[]) {
+  readonly errors: RuleProblem[];
+  constructor(errors: RuleProblem[]) {
     super(errors.map((e) => `${e.at || "/"}: ${e.message}`).join("; "));
     this.errors = errors;
   }
@@ -111,7 +154,7 @@ const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "obj
  * or throws RuleError listing every problem.
  */
 export function compileRule(schema: LoadedSchema, meta: { id: number; key: string; name: string; type: string; position: number }, raw: unknown): CompiledRule {
-  const errors: FilterError[] = [];
+  const errors: RuleProblem[] = [];
   /** Where the rule reads a finance field to pick its records (ADR-0088): its condition, a target's filter or path. */
   const financeReads: string[] = [];
   const fail = (at: string, message: string): undefined => {
@@ -309,6 +352,7 @@ export function compileRule(schema: LoadedSchema, meta: { id: number; key: strin
   }
 
   function valueSpec(def: FieldDef, value: unknown, at: string, targetType: string): ValueSpec | undefined {
+    if (isObject(value) && "formula" in value) return formulaSpec(def, value, at, targetType);
     if (isObject(value) && "copy" in value) {
       if (Object.keys(value).some((k) => k !== "copy" && k !== "add")) return fail(at, '"copy" takes only "add"');
       const p = path(value.copy, meta.type, `${at}/copy`);
@@ -337,6 +381,49 @@ export function compileRule(schema: LoadedSchema, meta: { id: number; key: strin
     if (!r.ok) return fail(at, r.message);
     return dynamicDefault(value) ? { kind: "dynamic", value: r.value } : { kind: "literal", value: r.value };
   }
+
+  /**
+   * `{ "formula": "<expression>" }` (ADR-0093, step 5): checked by the shared checker against the subject type, with
+   * positioned errors; its result type must suit the target field; a literal choice key it can give is checked.
+   */
+  function formulaSpec(def: FieldDef, value: Record<string, unknown>, at: string, targetType: string): ValueSpec | undefined {
+    const where = `${at}/formula`;
+    if (Object.keys(value).length !== 1) return fail(at, '"formula" takes no other keys');
+    if (typeof value.formula !== "string" || !value.formula.trim()) return fail(where, "expected a formula");
+    const source = value.formula;
+    const r = checkFormulaDefinition(schema, meta.type, null, source);
+    if (!r.ok) {
+      for (const e of r.errors) errors.push({ at: where, message: `${e.message} (at ${e.at + 1})`, formula: { at: e.at, length: e.length, code: e.code, params: e.params } });
+      return undefined;
+    }
+    const whole = { at: 0, length: source.length };
+    const formulaFail = (span: { at: number; length: number }, code: FormulaErrorCode, params: Record<string, string>): undefined => {
+      const e = formulaError(span.at, span.length, code, params);
+      errors.push({ at: where, message: `${e.message} (at ${e.at + 1})`, formula: { at: e.at, length: e.length, code: e.code, params: e.params } });
+      return undefined;
+    };
+    if (!TARGET_TYPES_FOR_RESULT[r.resultType].has(def.type)) return formulaFail(whole, "formula.error.targetType", { result: r.resultType, type: def.type });
+    if (def.type === "enum" || def.type === "status")
+      for (const lit of resultLiterals(r.formula.expr))
+        if (typeof lit.value === "string" && lit.value !== "" && !(def.values ?? []).includes(lit.value)) return formulaFail(lit, "formula.error.unknownChoice", { value: lit.value, field: def.key });
+    // A finance value (ADR-0088) is written only into a finance field, as for "copy" (AGENTS.md rule 3).
+    const reads = [...r.info.reads, ...r.formula.refs.flatMap((ref) => ref.steps.map((st) => ({ type: st.from, field: st.field.key })))];
+    const finance = reads.find((x) => {
+      const m = schema.types.get(x.type)?.fields.get(x.field);
+      return m !== undefined && (isFinanceField(m) || readsFinance(schema, m));
+    });
+    const targetMeta = schema.types.get(targetType)?.fields.get(def.key);
+    if (finance && !(targetMeta && isFinanceField(targetMeta))) return formulaFail(whole, "formula.error.targetFinance", { field: finance.field });
+    return { kind: "formula", source, formula: r.formula };
+  }
+}
+
+/** The literals a formula can give as its value: itself, or the branches of `if` and `coalesce`. */
+function resultLiterals(e: Checked): Array<Extract<Checked, { kind: "literal" }>> {
+  if (e.kind === "literal") return [e];
+  if (e.kind === "call" && e.fn === "if") return [...resultLiterals(e.args[1]!), ...resultLiterals(e.args[2]!)];
+  if (e.kind === "call" && e.fn === "coalesce") return e.args.flatMap(resultLiterals);
+  return [];
 }
 
 /** Whether values of `from` can be written into `to` as they are. */

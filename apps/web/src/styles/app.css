@@ -10511,6 +10511,26 @@ button.ct-badge {
   flex: 2 1 16rem;
 }
 
+/* A formula value (ADR-0093, step 5): the code box, the server's errors with a caret, the hint. */
+.ct-automation__formula {
+  flex: 2 1 16rem;
+  display: grid;
+  gap: var(--ct-space-1);
+  min-width: 0;
+}
+
+.ct-automation__formula-errors:empty {
+  display: none;
+}
+
+.ct-automation__caret {
+  margin: 0;
+  overflow-x: auto;
+  font-family: var(--ct-font-mono, ui-monospace, monospace);
+  font-size: 0.85em;
+  white-space: pre;
+}
+
 /* Money (ADR-0088): server-written amounts, the pending cost, "no rate", the rate editor. */
 .ct-field__computed {
   text-decoration: underline dotted var(--ct-border-secondary);
