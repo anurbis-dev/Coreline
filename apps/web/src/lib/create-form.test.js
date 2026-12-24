@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { canCreateHere, canCreateLinked, createOp, formFields, formGroups, linkValue, missingValues, unfillable } from "./create-form.js";
+import { canCreateHere, canCreateLinked, createOp, formFields, formGroups, keptValues, linkValue, missingValues, namesField, pastedNames, unfillable } from "./create-form.js";
 
 const field = (key, extra = {}) => ({ key, label: key, type: "text", required: false, builtin: false, ...extra });
 const type = {
@@ -82,4 +82,24 @@ test("New on a linked tab: created already linked, so the reader must be able to
   assert.equal(canCreateLinked(/** @type {any} */ (task), /** @type {any} */ (task.fields[3]), 4), false, "a link the reader may not set");
   assert.equal(canCreateLinked(/** @type {any} */ ({ ...task, creatable: false }), /** @type {any} */ (task.fields[1]), 4), false);
   assert.equal(canCreateLinked(/** @type {any} */ (task), /** @type {any} */ (task.fields[1]), null), false, "no project");
+});
+
+test("Create more keeps what was filled in advance and what was chosen, and clears what was typed", () => {
+  const fields = [field("code"), field("status", { type: "status" }), field("sequence", { type: "entity" }), field("tags", { type: "tags" }), field("cut_in", { type: "number" }), field("assets", { type: "multi_entity" }), field("due", { type: "date" })];
+  const seq = { type: "sequence", id: 4 };
+  const values = { code: "sh010", status: "ip", sequence: seq, tags: ["hero"], cut_in: 1001, assets: [], due: "2026-12-31", brief: "x" };
+  assert.deepEqual(keptValues(/** @type {any} */ (fields), values, {}), { status: "ip", sequence: seq, tags: ["hero"] });
+  // A field filled in advance keeps what it holds now, even a typed one; one the person cleared stays cleared.
+  assert.deepEqual(keptValues(/** @type {any} */ (fields), { code: "b", status: null, sequence: null }, { code: "a", sequence: seq }), { code: "b" });
+});
+
+test("a pasted list in the name field is a name per line; one line is just a name", () => {
+  assert.deepEqual(pastedNames("sh010\r\n  sh020 \n\nsh030\n"), { names: ["sh010", "sh020", "sh030"], columns: 1 });
+  // A spreadsheet range of two columns: the first column names the records.
+  assert.deepEqual(pastedNames("sh010\tHero shot\nsh020\tWide\n"), { names: ["sh010", "sh020"], columns: 2 });
+  assert.equal(pastedNames("sh010"), null);
+  assert.equal(pastedNames("sh010\n\n"), null);
+  assert.equal(namesField(/** @type {any} */ (type), formFields(/** @type {any} */ (type)))?.key, "code");
+  const longName = { ...type, fields: type.fields.map((f) => (f.key === "code" ? { ...f, type: "longtext" } : f)) };
+  assert.equal(namesField(/** @type {any} */ (longName), formFields(/** @type {any} */ (longName))), null);
 });

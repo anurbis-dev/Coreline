@@ -120,3 +120,48 @@ export function linkValue(field, ref) {
 export function canCreateLinked(type, field, projectId) {
   return canCreateHere(type, projectId) && formFields(type).some((f) => f.key === field.key);
 }
+
+/** Field types whose value is chosen (a menu, a picker, a click) rather than typed: "Create more" keeps them. */
+const CHOSEN_TYPES = new Set(["status", "enum", "multi_enum", "entity", "multi_entity", "checkbox", "tags"]);
+
+/**
+ * The values the form keeps after a create with "Create another" on (Linear, Jira): the fields filled in advance (the
+ * record a linked tab belongs to) and the chosen ones (status, choices, links, tags, checkboxes) keep what they hold
+ * now, so the next record lands in the same place; typed values (names, numbers, dates, text) are cleared. A value
+ * the person cleared stays cleared.
+ * @param {Field[]} fields from formFields
+ * @param {Record<string, unknown>} values
+ * @param {Record<string, unknown>} initial
+ * @returns {Record<string, unknown>}
+ */
+export function keptValues(fields, values, initial) {
+  /** @type {Record<string, unknown>} */
+  const kept = {};
+  for (const f of fields) if ((CHOSEN_TYPES.has(f.type) || f.key in initial) && !isEmpty(values[f.key])) kept[f.key] = values[f.key];
+  return kept;
+}
+
+/** The most records one paste into the name creates: a larger list belongs on the import page. */
+export const MAX_PASTED = 500;
+
+/**
+ * The names in text pasted into the name field, one per line (Asana: paste a list, get a record per line), or null
+ * when it is one line. Blank lines are left out; a name is trimmed. A range of several spreadsheet columns gives its
+ * first column, and `columns` says how many there were (the rest belongs on the import page).
+ * @param {string} text
+ * @returns {{ names: string[], columns: number } | null}
+ */
+export function pastedNames(text) {
+  const rows = text.split(/\r\n?|\n/).map((l) => l.split("\t"));
+  const names = rows.map((r) => (r[0] ?? "").trim()).filter(Boolean);
+  return names.length > 1 ? { names, columns: Math.max(...rows.map((r) => r.length)) } : null;
+}
+
+/**
+ * Whether the form can turn a pasted list into records: the display field is a one-line text field offered here.
+ * @param {EntityType} type
+ * @param {Field[]} fields from formFields
+ */
+export function namesField(type, fields) {
+  return fields.find((f) => f.key === type.displayField && f.type === "text") ?? null;
+}
