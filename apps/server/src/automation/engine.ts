@@ -235,6 +235,8 @@ export async function runAutomation(client: pg.ClientBase, schema: LoadedSchema,
         if (written + ops.length > RULE_LIMITS.opsPerTransaction) throw new LimitError(`rules may write at most ${RULE_LIMITS.opsPerTransaction} records in one change`);
         await refuseMirroredNotes(ops);
         if (options.prepare) ops = await options.prepare(ops);
+        // Again after the write path's own derived fields (link terms, a milestone's dates).
+        if (options.keep?.size) ops = ops.flatMap((o) => keepFields(o, options.keep!));
         const results = ops.length ? await applyOpsIn(client, schema, actorId, ops, undefined, { timeZone: options.timeZone }) : [];
         const cycle = await dependencyCycle(client, schema, ops, results.map((r) => r.record.id));
         if (cycle) throw new WriteError(cycle.index, "these dependencies would make a cycle: a task would wait for itself", cycle.field, "cycle");
