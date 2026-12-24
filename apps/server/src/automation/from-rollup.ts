@@ -12,6 +12,13 @@ import type { RuleRecord } from "./rules.ts";
 
 /** A rule key is at most 40 characters; the base leaves room for "_else", "_20" and a "_v9" retry suffix. */
 const BASE_MAX = 32;
+/** The API's limits on a rule's name and description (automation-routes.ts), so a made rule can be saved back. */
+const NAME_MAX = 200;
+const DESCRIPTION_MAX = 2000;
+/** Values a description names before "and N more". */
+const LISTED = 6;
+
+const cut = (text: string, max: number) => (text.length <= max ? text : `${text.slice(0, max - 1)}…`);
 
 export interface FromRollupResult {
   /** The rules made (or that would be, on a dry run), in order. */
@@ -53,7 +60,10 @@ export function rulesFromRollup(schema: LoadedSchema, parentType: string, field:
   const differs = (value: string) => ({ field, op: "is_not", value });
   const triggers = [{ on: "related", via: related, fields: [rollup.field] }];
   const childField = child.fields.get(rollup.field)?.label ?? rollup.field;
-  const names = (values: string[]) => values.map((v) => valueLabel(schema, rollup.type, rollup.field, v)).join(", ");
+  const names = (values: string[]) => {
+    const shown = values.slice(0, LISTED).map((v) => valueLabel(schema, rollup.type, rollup.field, v)).join(", ");
+    return values.length > LISTED ? `${shown} and ${values.length - LISTED} more` : shown;
+  };
   const from = `${fieldMeta.label} from ${child.labelPlural}`;
   const madeFrom = `Made from the status rollup of ${parent.label}.${fieldMeta.label} (ADR-0058).`;
   const out: RuleInput[] = [];
@@ -62,8 +72,8 @@ export function rulesFromRollup(schema: LoadedSchema, parentType: string, field:
     const when = step.all ? `all ${child.labelPlural} have ${childField} ${names(step.all)}` : `any of the ${child.labelPlural} has ${childField} ${names(step.any ?? [])}`;
     out.push({
       key: `${base}_${i + 1}`,
-      name: `${from}: ${then}`,
-      description: `${madeFrom} Sets ${fieldMeta.label} to ${then} when ${when}${i ? ", and no rule before it holds" : ""}.`,
+      name: cut(`${from}: ${then}`, NAME_MAX),
+      description: cut(`${madeFrom} Sets ${fieldMeta.label} to ${then} when ${when}${i ? ", and no rule before it holds" : ""}.`, DESCRIPTION_MAX),
       type: parentType,
       definition: {
         triggers,
@@ -76,8 +86,8 @@ export function rulesFromRollup(schema: LoadedSchema, parentType: string, field:
     const then = valueLabel(schema, parentType, field, rollup.else);
     out.push({
       key: `${base}_else`,
-      name: `${from}: ${then} otherwise`,
-      description: `${madeFrom} Sets ${fieldMeta.label} to ${then} when there are ${child.labelPlural} and none of the other rules holds.`,
+      name: cut(`${from}: ${then} otherwise`, NAME_MAX),
+      description: cut(`${madeFrom} Sets ${fieldMeta.label} to ${then} when there are ${child.labelPlural} and none of the other rules holds.`, DESCRIPTION_MAX),
       type: parentType,
       definition: {
         triggers,
@@ -115,10 +125,20 @@ export async function convertRollup(pool: pg.Pool, schema: LoadedSchema, actorId
   const keyed = async (db: pg.Pool | pg.ClientBase) => {
     // Rules of an earlier conversion, live: refused. Their keys, deleted: the next free suffix ("_v2"), since a deleted
     // rule's key stays taken.
-    const taken = (await db.query("SELECT key, deleted_at IS NULL AS live FROM automation_rules WHERE key LIKE $1", [`${base.replace(/_/g, "\\_")}%`])).rows as Array<{ key: string; live: boolean }>;
+    const taken = (await db.query("SELECT key, entity_type, definition, deleted_at IS NULL AS live FROM automation_rules WHERE key LIKE $1", [`${base.replace(/_/g, "\\_")}%`])).rows as Array<{
+      key: string;
+      entity_type: string;
+      definition: { actions?: Array<{ target?: unknown; set?: Record<string, unknown> }> };
+      live: boolean;
+    }>;
     const variants = [base, ...[2, 3, 4, 5, 6, 7, 8, 9].map((n) => `${base}_v${n}`)];
-    const ours = (k: string) => variants.some((b) => k === `${b}_else` || new RegExp(`^${b}_\\d+$`).test(k));
-    const live = taken.filter((t) => t.live && ours(t.key)).map((t) => t.key);
+    // Ours: a converter key that sets this field on its own record. Another field can share the key base (underscores
+    // in keys, or long keys cut to the same 32 characters); its rules only take keys, so the next variant is used.
+    const ours = (t: (typeof taken)[number]) =>
+      variants.some((b) => t.key === `${b}_else` || new RegExp(`^${b}_\\d+$`).test(t.key)) &&
+      t.entity_type === parentType &&
+      (t.definition.actions ?? []).some((a) => a.target === "self" && a.set !== undefined && field in a.set);
+    const live = taken.filter((t) => t.live && ours(t)).map((t) => t.key);
     if (live.length) throw new AutomationError(409, `rules made from this rollup exist (${live.join(", ")}); delete them first to convert it again`);
     for (const b of variants) {
       const rules = rulesFromRollup(schema, parentType, field, rollup, b);

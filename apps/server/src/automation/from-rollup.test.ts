@@ -242,6 +242,25 @@ describe("status rollups to automation rules (ADR-0087)", { skip: skipWithoutDb 
     await deleteRules();
   });
 
+  test("another field whose rule keys share the key base only takes keys; it does not count as converted", async () => {
+    // Long keys cut to the same 32-character base.
+    const keys = ["approval_status_for_the_lead_a", "approval_status_for_the_lead_b"];
+    for (const key of keys) {
+      await meta.createField(null, "shot", { key, label: key, type: "status", settings: { statusList: "st" } });
+      assert.equal((await call("admin", "PATCH", `/api/schema/entity-types/shot/fields/${key}`, { settings: { rollup: { ...ROLLUP, rules: [ROLLUP.rules[0]!] } } })).status, 200);
+    }
+    assert.equal(rollupKeyBase("shot", keys[0]!), rollupKeyBase("shot", keys[1]!));
+    const a = await call("admin", "POST", "/api/automation/from-rollup", { type: "shot", field: keys[0] });
+    assert.equal(a.status, 201, JSON.stringify(a.body));
+    const b = await call("admin", "POST", "/api/automation/from-rollup", { type: "shot", field: keys[1] });
+    assert.equal(b.status, 201, JSON.stringify(b.body));
+    const base = rollupKeyBase("shot", keys[0]!);
+    assert.deepEqual(a.body.rules.map((r: { key: string }) => r.key), [`${base}_1`, `${base}_else`]);
+    assert.deepEqual(b.body.rules.map((r: { key: string }) => r.key), [`${base}_v2_1`, `${base}_v2_else`]);
+    assert.equal((await call("admin", "POST", "/api/automation/from-rollup", { type: "shot", field: keys[1] })).status, 409, "its own rules still count");
+    await deleteRules();
+  });
+
   test("a rollup that suggests nothing, or no longer fits the schema, is refused", async () => {
     await setRollup({ type: "task", via: "entity", field: "status", rules: [] });
     const nothing = await call("admin", "POST", "/api/automation/from-rollup", { type: "shot", field: "status" });
