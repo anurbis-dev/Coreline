@@ -206,7 +206,9 @@ export function showSecretOnce(title, secret, note) {
     },
     t("account.copy"),
   );
-  const dialog = h("dialog", { class: "ct-dialog", "aria-label": title });
+  // Closed only with Done: Escape or a back gesture would lose a secret that is never shown again.
+  const dialog = h("dialog", { class: "ct-dialog", "aria-label": title, closedby: "none" });
+  dialog.addEventListener("cancel", (e) => e.preventDefault());
   render(
     dialog,
     h(
