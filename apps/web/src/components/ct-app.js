@@ -34,6 +34,7 @@ const ROUTES = [
   { path: "/workload", tag: "ct-workload", wide: true },
   { path: "/projects/:project/notes/:note", tag: "ct-note" },
   { path: "/projects/:project/trash", tag: "ct-trash" },
+  { path: "/projects/:project/budget", tag: "ct-budget" },
   { path: "/projects/:project/:type", tag: "ct-grid", wide: true },
   { path: "/projects/:project/:type/import", tag: "ct-import", wide: true },
   { path: "/projects/:project/:type/:id", tag: "ct-record", wide: true },

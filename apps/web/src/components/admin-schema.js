@@ -358,6 +358,8 @@ export async function renderFields(el, typeKey) {
               f.builtin ? t("admin.builtin") : "",
               f.required ? t("admin.required") : "",
               f.unique ? t("admin.unique") : "",
+              f.settings?.finance ? t("admin.financeBadge") : "",
+              f.settings?.readOnly ? t("admin.readOnlyBadge") : "",
               f.builtin && f.filterable ? t("admin.filterable") : "",
               f.projectDefault === false && !f.alwaysOn ? t("admin.offInNewProjects") : "",
             ]),
@@ -789,11 +791,14 @@ export async function addField(schema, type) {
       ...(NOT_FILTERABLE.has(fieldType) ? [] : [{ key: "filterable", label: t("admin.filterableQuestion"), type: /** @type {const} */ ("checkbox"), value: true, hint: t("admin.filterableHint") }]),
       ...projectDefaultInput(type, true),
       ...settingsInputs(schema, fieldType),
+      ...moneyFlagInputs(null),
     ],
     submit: (v) => {
       const settings = settingsFrom(fieldType, v);
       const value = defaultFrom(fieldType, v.default);
       if (value !== null) settings.default = value;
+      if (v.finance) settings.finance = true;
+      if (v.readOnly) settings.readOnly = true;
       return api("POST", `/schema/entity-types/${type.key}/fields`, {
         key: v.key.trim(),
         label: v.label.trim(),
@@ -826,7 +831,8 @@ export function editField(schema, type, field) {
     extra.push({ key: "targets", label: t("admin.targetsAddOnly"), type: "checks", value: field.targets ?? [], options: schema.entityTypes.map((x) => ({ value: x.key, label: x.label })) });
   } else if (field.type === "number" || field.type === "currency") {
     extra.push({ key: "decimals", label: t("admin.decimals"), type: "number", value: field.settings?.decimals ?? null });
-    if (field.type === "currency") extra.push({ key: "currency", label: t("admin.currency"), type: "text", value: field.settings?.currency ?? "" });
+    // A new code relabels the amounts; nothing converts them (ADR-0088).
+    if (field.type === "currency") extra.push({ key: "currency", label: t("admin.currency"), type: "text", value: field.settings?.currency ?? "", hint: t("admin.currencyChangeHint") });
   } else if (field.type === "timecode") {
     extra.push({ key: "fps", label: t("admin.fps"), type: "number", value: field.settings?.fps ?? 24 });
   }
@@ -847,9 +853,12 @@ export function editField(schema, type, field) {
       { key: "unique", label: t("admin.uniqueQuestion"), type: "checkbox", value: field.unique },
       ...(field.projectDefault === undefined ? [] : projectDefaultInput(type, field.projectDefault)),
       ...extra,
+      ...moneyFlagInputs(field),
     ],
     submit: (v) => {
       const settings = settingsFrom(field.type, v);
+      // Sent only when changed; false removes the flag.
+      for (const k of /** @type {const} */ (["finance", "readOnly"])) if (v[k] !== undefined && v[k] !== (field.settings?.[k] === true)) settings[k] = v[k];
       // Sent only when changed, so an unchanged default is not checked again; null removes it.
       const value = defaultFrom(field.type, v.default);
       if (defaultField && !sameDefault(value, before)) settings.default = value;
@@ -866,6 +875,20 @@ export function editField(schema, type, field) {
       });
     },
   });
+}
+
+/**
+ * The finance and read-only switches (ADR-0088). A finance field reaches only administrators and finance holders; a
+ * read-only field is written by the server only (a time log's cost). Built-in and computed fields get neither.
+ * @param {Field | null} field the field edited, null when adding one
+ * @returns {import("../lib/form.js").FormField[]}
+ */
+function moneyFlagInputs(field) {
+  if (field?.builtin || field?.computed) return [];
+  return [
+    { key: "finance", label: t("admin.financeQuestion"), hint: t("admin.financeHint"), type: "checkbox", value: field?.settings?.finance === true },
+    { key: "readOnly", label: t("admin.readOnlyQuestion"), hint: t("admin.readOnlyHint"), type: "checkbox", value: field?.settings?.readOnly === true },
+  ];
 }
 
 /**

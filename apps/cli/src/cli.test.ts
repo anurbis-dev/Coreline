@@ -477,6 +477,25 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     await ok("admin", ["automation", "delete", "final_costs_zero"]);
   });
 
+  test("automation from-rollup: a status rollup as rules, its auto switched off (ADR-0087)", async () => {
+    // A person's load from the tasks assigned to them (a multi link).
+    await ok("admin", ["schema", "add-field", "person", "load", "--label", "Load", "--type", "status", "--settings", '{"statusList":"task_status"}']);
+    const rollup = { type: "task", via: "assignees", field: "status", rules: [{ any: ["ip"], then: "ip" }], else: "wtg", auto: true };
+    await ok("admin", ["schema", "update-field", "person", "load", "--settings", JSON.stringify({ rollup })]);
+    const dry = await ok("admin", ["automation", "from-rollup", "person", "load", "--dry-run"]);
+    assert.deepEqual(dry.rules.map((r: { key: string }) => r.key), ["person_load_rollup_1", "person_load_rollup_else"]);
+    assert.equal(dry.dryRun, true);
+    assert.deepEqual((await ok("admin", ["automation", "list"])).rules, [], "a dry run makes nothing");
+    const made = await ok("admin", ["automation", "from-rollup", "person", "load"]);
+    assert.deepEqual(made.rules.map((r: { key: string; enabled: boolean }) => [r.key, r.enabled]), [["person_load_rollup_1", true], ["person_load_rollup_else", true]]);
+    assert.equal(made.wasAuto, true);
+    const fields = (await ok("admin", ["schema", "show"])).entityTypes.find((t: { key: string }) => t.key === "person").fields;
+    assert.equal(fields.find((f: { key: string }) => f.key === "load").settings.rollup.auto, false);
+    assert.equal((await cli("admin", ["automation", "from-rollup", "person", "load"])).code, EXIT.conflict);
+    assert.equal((await cli("admin", ["automation", "from-rollup", "person"])).code, EXIT.usage);
+    for (const key of ["person_load_rollup_1", "person_load_rollup_else"]) await ok("admin", ["automation", "delete", key]);
+  });
+
   test("trash put, list and restore (ADR-0076)", async () => {
     const tasks = (await ok("admin", ["query", "task", "--all"])).records as Array<{ id: number }>;
     const two = tasks.slice(0, 2).map((t) => t.id);

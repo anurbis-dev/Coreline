@@ -288,8 +288,14 @@ function autoRules(schema: LoadedSchema): AutoRule[] {
       const r = f.settings.rollup;
       if (!isRollupShape(r) || !r.auto) continue;
       const problem = rollupProblem(schema, t.key, f.def, r);
-      if (problem === null) out.push({ parentType: t.key, field: f.def.key, rule: r });
-      else if (!warned.has(`${schema.version}:${t.key}.${f.def.key}`)) {
+      if (problem === null) {
+        out.push({ parentType: t.key, field: f.def.key, rule: r });
+        // Superseded by automation rules (ADR-0087); said once per process and field.
+        if (!warned.has(`auto:${t.key}.${f.def.key}`)) {
+          warned.add(`auto:${t.key}.${f.def.key}`);
+          console.warn(`rollup of ${t.key}.${f.def.key} is written by the older follower; convert it with "coreline automation from-rollup ${t.key} ${f.def.key}" (ADR-0087)`);
+        }
+      } else if (!warned.has(`${schema.version}:${t.key}.${f.def.key}`)) {
         warned.add(`${schema.version}:${t.key}.${f.def.key}`);
         console.warn(`rollup of ${t.key}.${f.def.key} is off: ${problem}`);
       }

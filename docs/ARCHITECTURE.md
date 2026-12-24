@@ -93,6 +93,7 @@ A local daemon with a localhost API. It keeps a local cache synchronized by `seq
 | Initial web client JavaScript | under 300 KB compressed |
 | Write with 10 / 50 triggered automation rules (ADR-0087) | under +10 / +40 ms p50 over the same write without rules (measured +3.5 / +11 ms) |
 | Automation cascade writing 500 records | under 500 ms (measured 32–37 ms) |
+| Task status write with a converted status rollup (4 rules, ADR-0087) | within the 10-rule budget (measured +3.1–3.3 ms p50) |
 
 CI fails a build when a measured value worsens by more than 20%.
 

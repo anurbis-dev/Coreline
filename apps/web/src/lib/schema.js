@@ -12,6 +12,7 @@ import { onSessionChange } from "./session.js";
  *   projectDefault?: boolean, alwaysOn?: string | null, enabled?: boolean, enabledOverride?: boolean | null, editable?: boolean, settable?: boolean,
  *   computed?: boolean,
  *   settings?: { values?: Choice[], statusList?: string, decimals?: number, currency?: string, fps?: number, targets?: string[], default?: unknown,
+ *     finance?: boolean, readOnly?: boolean,
  *     query?: import("./query-fields.js").QuerySpec } }} Field
  *   `computed`: a query field (ADR-0070), worked out from linked records, never edited
  * @typedef {{ key: string, label: string, labelPlural: string, projectScoped: boolean, description: string,
