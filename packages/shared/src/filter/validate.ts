@@ -194,6 +194,8 @@ export function validateFilter(filter: unknown, schema: Schema, entityType: stri
         return operand(c, at, steps, owner, def);
       }
       if (def.type !== "entity") return fail(`${at}/field`, `"${key}" is not a single-entity link, so the path cannot continue past it`);
+      // A query field's latest record (ADR-0097) is computed per reader: paths do not go through it.
+      if (def.computed) return fail(`${at}/field`, `"${key}" is a computed link, so the path cannot continue past it`);
       const targets = def.targets ?? [];
       const to = typeHint ?? (targets.length === 1 ? targets[0] : undefined);
       if (to === undefined) return fail(`${at}/field`, `"${key}" links to several types; write "${key}:<type>"`);

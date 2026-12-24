@@ -223,7 +223,8 @@ export function compileFormula(formula: CheckedFormula, storage: StorageResolver
     }
     const inner = (alias: string, owner: string): string => {
       const def = x.field;
-      if (x.type === "link") return `(${linkExpressions(storage, alias, owner, def).id} IS NULL)`;
+      // A query field's latest record (ADR-0097) is read as its id.
+      if (x.type === "link") return `(${isComputedStorage(storage.field(owner, def)) ? valueExpr(alias, owner, def) : linkExpressions(storage, alias, owner, def).id} IS NULL)`;
       if (x.type === "file") {
         const s = storage.field(owner, def);
         if (s.kind === "json") return `(COALESCE(${alias}.data->'${safeKey(def.key)}', 'null'::jsonb) IN ('null'::jsonb, '[]'::jsonb, '""'::jsonb))`;

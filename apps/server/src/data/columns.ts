@@ -87,8 +87,11 @@ export type ColumnSpec =
   | { key?: string; stepTasks: StepTasksSpec }
   /** The suggestion of a field's status rollup (ADR-0058). */
   | { key?: string; rollup: string }
-  /** The record's thumbnail from its type's sources (ADR-0028). */
-  | { key?: string; thumbnail: true }
+  /**
+   * The record's thumbnail from its type's sources (ADR-0028); with `link`, the thumbnail of the record a single link
+   * of the row points at, a query field's latest record included (ADR-0097).
+   */
+  | { key?: string; thumbnail: true; link?: string }
   /** The picture of one of the record's own image or file fields, with a big one on request (ADR-0078). */
   | { key?: string; picture: { field: string; large?: boolean } }
   /** A field reached through single links, written like a filter path: "entity:shot.sequence.code". */
@@ -117,7 +120,7 @@ const LIST_TYPES_OK: ReadonlySet<FieldType> = new Set([...TEXT_TYPES, ...NUMBER_
 /** The key a column's values are returned under. */
 export function columnKey(spec: ColumnSpec): string {
   if (spec.key) return spec.key;
-  if ("thumbnail" in spec) return THUMBNAIL_KEY;
+  if ("thumbnail" in spec) return typeof spec.link === "string" ? `${THUMBNAIL_KEY}:${spec.link}` : THUMBNAIL_KEY;
   if ("picture" in spec) return `@picture:${spec.picture && typeof spec.picture === "object" ? String(spec.picture.field) : ""}`;
   if ("field" in spec) return String(spec.field);
   if ("path" in spec) return spec.path;
@@ -152,7 +155,8 @@ export function prepareColumns(
     if (keys.has(key)) throw new QueryError(`column ${i}: key "${key}" is used twice`);
     keys.add(key);
     if (spec && typeof spec === "object" && "field" in spec && typeof spec.field === "string") return queryFieldColumn(schema, access, type, key, spec.field, i);
-    if (spec && typeof spec === "object" && "thumbnail" in spec && spec.thumbnail === true) return thumbnailColumn(pool, schema, access, type, key, timeZone, pictures);
+    if (spec && typeof spec === "object" && "thumbnail" in spec && spec.thumbnail === true)
+      return spec.link === undefined ? thumbnailColumn(pool, schema, access, type, key, timeZone, pictures) : linkThumbnailColumn(pool, schema, access, type, key, spec.link, i, timeZone, pictures);
     if (spec && typeof spec === "object" && "picture" in spec) return pictureColumn(access, type, key, spec.picture, i, pictures);
     if (spec && typeof spec === "object" && "path" in spec && typeof spec.path === "string") return pathColumn(pool, schema, access, type, key, spec.path, i, timeZone);
     if (spec && typeof spec === "object" && "summary" in spec && spec.summary) return summaryColumn(pool, schema, access, type, key, spec.summary, i, timeZone);
@@ -536,6 +540,39 @@ function thumbnailColumn(
         for (const [id, thumb] of found) out.set(id, thumb);
         left = left.filter((id) => !found.has(id));
       }
+      return out;
+    },
+  };
+}
+
+/**
+ * The thumbnail of the record a single link of the row points at (ADR-0097): a query field's latest record, or a
+ * stored link. The linked records of the page are read in one query per target type, through the reader's access.
+ */
+function linkThumbnailColumn(
+  pool: pg.Pool,
+  schema: LoadedSchema,
+  access: Access,
+  type: string,
+  key: string,
+  link: unknown,
+  i: number,
+  timeZone: string | undefined,
+  pictures: PictureSource | undefined,
+): PreparedColumn {
+  const view = access.schema.types.get(type);
+  if (!view) throw new QueryError(`unknown entity type "${type}"`);
+  if (typeof link !== "string" || view.fields.get(link)?.def.type !== "entity") throw new QueryError(`column ${i}: "${String(link)}" is not a single link of "${type}"`);
+  const part = linkedThumbnail(pool, schema, access, view, link, key, timeZone, pictures, 0);
+  const own = view.fields.get(link)!.def.computed ? computedFieldTypes(schema, access, type, link) : [];
+  return {
+    key,
+    // A query field's link changes with its child type (ADR-0070); a stored link with the row, which names it.
+    dependsOn: [...new Set([...part.dependsOn, ...own])],
+    async compute(ids, records) {
+      const out = new Map<number, unknown>(ids.map((id) => [id, null]));
+      if (!pictures) return out;
+      for (const [id, thumb] of await part.resolve(ids, records)) out.set(id, thumb);
       return out;
     },
   };

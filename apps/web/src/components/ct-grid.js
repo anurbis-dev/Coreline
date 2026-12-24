@@ -22,7 +22,7 @@ import { saveField } from "../lib/save.js";
 import { choicesOf, entityType, loadSchema, rereadFields } from "../lib/schema.js";
 import { clickSelection } from "../lib/selection.js";
 import { currentUser } from "../lib/session.js";
-import { THUMBNAIL_COLUMN, THUMBNAIL_KEY } from "../lib/thumbnails.js";
+import { THUMBNAIL_COLUMN, THUMBNAIL_KEY, isLatestRecord, linkPicture, linkThumbnailColumn } from "../lib/thumbnails.js";
 import { createStaleWatch } from "../lib/stale-watch.js";
 import { MAX_SUMMARIES, MAX_SUMMARY_LEVELS, aggregateSpecs, groupPath, groupsComparable, summaryOps } from "../lib/summaries.js";
 import { filterSectionsOf, holidaysOf, loadUiSettings, tasksModelOf, workloadModelOf } from "../lib/ui-settings.js";
@@ -519,6 +519,7 @@ export class CtGrid extends HTMLElement {
         this.editing = false;
         this.scheduleDraw();
       },
+      linkPicture: (record, field) => linkPicture(this.view?.columns, record.id, field.key),
     };
     // Choice columns as wide as their longest label, hidden ones too (records may still hold them), so a status
     // pill is read whole; a column through links gets the same.
@@ -817,6 +818,12 @@ export class CtGrid extends HTMLElement {
     const keys = new Set([...config.group.map((g) => g.field).filter(isPathKey), ...config.columns.filter((c) => c.visible && isPathKey(c.key)).map((c) => c.key)]);
     // Groups first: they must be fetched; columns past the server's limit are left empty rather than failing the view.
     for (const key of keys) if (specs.length < MAX_COLUMNS && this.pathField(key)) specs.push({ key, path: key });
+    // Shown latest-record query fields (ADR-0097) with the linked record's thumbnail; past the limit, the name alone.
+    for (const c of config.columns) {
+      const field = c.visible && !isPathKey(c.key) ? this.type?.fields.find((f) => f.key === c.key) : undefined;
+      const spec = field && isLatestRecord(field) && this.schema ? linkThumbnailColumn(this.schema, field) : null;
+      if (spec && specs.length < MAX_COLUMNS) specs.push(spec);
+    }
     // Every shown step column in one spec (ADR-0058).
     const sm = this.stepModel;
     if (sm && specs.length < MAX_COLUMNS) {

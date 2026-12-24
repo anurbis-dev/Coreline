@@ -65,7 +65,8 @@ export function resolvePath(schema, typeKey, path) {
       labels.push(field.label);
       return { field, owner, label: labels.join(PATH_SEPARATOR), hops: segments.length - 1 };
     }
-    if (field.type !== "entity") return null;
+    // A computed link (a query field's latest record, ADR-0097) is no hop: the server refuses paths through it.
+    if (field.type !== "entity" || field.computed) return null;
     const target = targetOf(field, seg.type);
     if (!target) return null;
     const next = schema.entityTypes.find((t) => t.key === target);
@@ -101,7 +102,7 @@ export function pathChoices(schema, type, prefix, hops) {
     .map((field) => {
       /** @type {PathChoice} */
       const choice = { path: join(field.key), field, label: field.label };
-      if (field.type === "entity" && hops < MAX_HOPS) {
+      if (field.type === "entity" && !field.computed && hops < MAX_HOPS) {
         const targets = field.targets ?? field.settings?.targets ?? [];
         const types = targets.map((k) => schema.entityTypes.find((t) => t.key === k)).filter((t) => t !== undefined);
         // One target: the link itself is followed. Several: each is named, `entity:shot`.

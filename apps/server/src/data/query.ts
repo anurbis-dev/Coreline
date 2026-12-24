@@ -263,7 +263,7 @@ export const MAX_VIEW_IDS = 100_000;
 export async function queryIds(
   db: pg.Pool | pg.ClientBase,
   schema: LoadedSchema,
-  input: { type: string; filter?: unknown; sort?: readonly SortKey[]; onlyIds?: readonly number[]; timeZone?: string },
+  input: { type: string; filter?: unknown; sort?: readonly SortKey[]; onlyIds?: readonly number[]; includeDeleted?: boolean; timeZone?: string },
   access?: Access,
 ): Promise<number[]> {
   const { type, where, params } = prepare(schema, input, access);

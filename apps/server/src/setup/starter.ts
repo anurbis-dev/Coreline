@@ -140,7 +140,7 @@ export function starterLayoutFor(schema: Pick<LoadedSchema, "types">, type: stri
     if (tab === "activity" || tab === "fields") return true;
     const [, linkType = "", field = ""] = tab.split(":");
     const f = schema.types.get(linkType)?.fields.get(field);
-    return f !== undefined && (f.def.type === "entity" || f.def.type === "multi_entity") && (f.def.targets ?? []).includes(type);
+    return f !== undefined && !f.def.computed && (f.def.type === "entity" || f.def.type === "multi_entity") && (f.def.targets ?? []).includes(type);
   };
   const tabs = (layout.tabs ?? []).filter(tabOk);
   const headerFields = (layout.headerFields ?? []).filter((k) => t.fields.has(k));

@@ -300,6 +300,8 @@ export async function runAggregates(
         for (const sql of joins) hops.set(`query:${hops.size}`, { alias: /\) (qf\d+g) ON /.exec(sql)![1]!, sql });
         // Through a link, no linked record (or one the reader may not see) is no value, not a count of 0.
         const expr = c.steps.length ? `(CASE WHEN ${alias}.id IS NULL THEN NULL ELSE ${value} END)` : value;
+        // A query field's latest record (ADR-0097) groups as a link: its id and its one target type.
+        if (def.type === "entity") return { cols: [expr, param(def.targets?.[0] ?? "", "text")], json: linkJson, present: `${expr} IS NOT NULL`, def, normalize: asIs };
         return { cols: [expr], json: scalarJson, present: `${expr} IS NOT NULL`, def, normalize: def.type === "datetime" ? instant : asIs };
       }
       if (def.type === "entity") {

@@ -661,7 +661,8 @@ export class RealtimeHub {
         let v = visible.get(t);
         if (!v) {
           const changed = [...new Set((byType.get(t) ?? []).map((x) => x.id))];
-          v = conn.access.schema.types.has(t) && changed.length ? queryIds(this.deps.pool, schema, { type: t, onlyIds: changed }, conn.access).then((ids) => new Set(ids)) : Promise.resolve(new Set());
+          // Deleted records too (ADR-0097): a record the reader could see that went to Trash changes what they count.
+          v = conn.access.schema.types.has(t) && changed.length ? queryIds(this.deps.pool, schema, { type: t, onlyIds: changed, includeDeleted: true }, conn.access).then((ids) => new Set(ids)) : Promise.resolve(new Set());
           visible.set(t, v);
         }
         return v;
@@ -685,7 +686,10 @@ export class RealtimeHub {
           return changed.some((id) => v.has(id));
         };
         if (sub.columns || sub.queryTypes.size || sub.formulaOwn) {
-          const types = [...(sub.columns ? sub.columnTypes : [])].filter((t) => (byType.get(t) ?? []).some((x) => x.seq > sub.fromSeq));
+          // Only changes the reader may see (rule 3): a change of a hidden record cannot change a column read with their
+          // access, and noticing it would reveal activity on hidden records.
+          const types: string[] = [];
+          for (const t of sub.columns ? sub.columnTypes : []) if (await seenChange(t)) types.push(t);
           // Query field values (ADR-0070) are not in deltas: the client re-reads them for its visible rows, after a
           // visible change of what they count, or after an edit of the row itself (its delta carries none).
           for (const t of sub.queryTypes) if (!types.includes(t) && (await seenChange(t))) types.push(t);

@@ -55,7 +55,8 @@ function tabVisible(access: Access, type: string, tab: string): boolean {
   const m = TAB.exec(tab);
   if (!m) return false;
   const field = access.schema.types.get(m[1]!)?.fields.get(m[2]!);
-  return field !== undefined && (field.def.type === "entity" || field.def.type === "multi_entity") && (field.def.targets ?? []).includes(type);
+  // A computed link (a query field's latest record, ADR-0097) gives no tab.
+  return field !== undefined && !field.def.computed && (field.def.type === "entity" || field.def.type === "multi_entity") && (field.def.targets ?? []).includes(type);
 }
 
 const isStringList = (x: unknown): x is string[] => Array.isArray(x) && x.every((k) => typeof k === "string");

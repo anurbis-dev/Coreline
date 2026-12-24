@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { sameSources, thumbnailCandidates, uploadField } from "./thumbnails.js";
+import { isLatestRecord, linkPicture, linkThumbnailColumn, linkThumbnailKey, sameSources, thumbnailCandidates, uploadField } from "./thumbnails.js";
 
 /** @param {string} key @param {string} type @param {Record<string, unknown>} [extra] */
 const field = (key, type, extra = {}) => ({ key, label: key[0]?.toUpperCase() + key.slice(1), type, required: false, filterable: false, unique: false, builtin: false, description: "", ...extra });
@@ -47,4 +47,20 @@ test("source lists compare in order, ignoring a latest source's filter", () => {
   assert.equal(sameSources([{ field: "a" }], [{ field: "a" }, latest]), false);
   assert.equal(sameSources([{ path: "a.b" }], [{ field: "a" }]), false);
   assert.equal(sameSources([{ link: "entity" }], [{ link: "entity" }]), true);
+});
+
+test("a latest-record link (ADR-0097) fetches its record's thumbnail when the linked type has one", () => {
+  const latest = /** @type {any} */ ({ key: "latest_version", type: "entity", computed: true, targets: ["version"] });
+  const stored = /** @type {any} */ ({ key: "entity", type: "entity", targets: ["shot"] });
+  assert.equal(isLatestRecord(latest), true);
+  assert.equal(isLatestRecord(stored), false);
+  const schema = /** @type {any} */ ({ entityTypes: [{ key: "version", thumbnailSources: [{ field: "media" }] }, { key: "note", thumbnailSources: [] }] });
+  assert.deepEqual(linkThumbnailColumn(schema, latest), { thumbnail: true, link: "latest_version" });
+  assert.equal(linkThumbnailColumn(schema, { ...latest, targets: ["note"] }), null);
+  assert.equal(linkThumbnailKey("latest_version"), "@thumbnail:latest_version");
+  const columns = new Map([[1, { "@thumbnail:latest_version": { url: "/a" } }], [2, { "@thumbnail:latest_version": null }], [3, {}]]);
+  assert.deepEqual(linkPicture(columns, 1, "latest_version"), { url: "/a" });
+  assert.equal(linkPicture(columns, 2, "latest_version"), null, "fetched, no picture");
+  assert.equal(linkPicture(columns, 3, "latest_version"), undefined, "not fetched");
+  assert.equal(linkPicture(undefined, 1, "latest_version"), undefined);
 });

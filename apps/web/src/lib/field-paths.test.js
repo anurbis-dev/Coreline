@@ -72,3 +72,16 @@ test("following a path reads each linked record, and stops at an empty, wrong or
   assert.equal(pathStarts(task({ type: "asset", id: 1 }), "entity:shot.status"), false);
   assert.equal(pathStarts(task(null), "entity:shot.status"), false);
 });
+
+test("a computed link (a query field's latest record, ADR-0097) is shown but not followed", () => {
+  const withLatest = /** @type {any} */ ({
+    ...schema,
+    entityTypes: schema.entityTypes.map((/** @type {any} */ t) => (t.key === "shot" ? { ...t, fields: [...t.fields, field("latest", "entity", { targets: ["sequence"], computed: true })] } : t)),
+  });
+  const shot = withLatest.entityTypes.find((/** @type {any} */ t) => t.key === "shot");
+  assert.equal(resolvePath(withLatest, "shot", "latest.code"), null);
+  assert.equal(resolvePath(withLatest, "shot", "latest")?.field.key, "latest");
+  const choice = pathChoices(withLatest, shot, "", 0).find((c) => c.field.key === "latest");
+  assert.ok(choice);
+  assert.equal(choice.next, undefined);
+});
