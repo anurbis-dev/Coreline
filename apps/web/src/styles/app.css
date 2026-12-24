@@ -10755,6 +10755,11 @@ button.ct-badge {
   min-width: 0;
 }
 
+.ct-automation__formula-input {
+  min-height: 0;
+  resize: vertical;
+}
+
 .ct-automation__formula-errors:empty {
   display: none;
 }

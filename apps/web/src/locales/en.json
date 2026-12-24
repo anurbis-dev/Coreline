@@ -3143,6 +3143,7 @@
   "automation.copyFrom": "Copy into {field} from",
   "automation.noCopySource": "No field of a matching type to copy from",
   "automation.formulaFor": "Formula for {field}",
+  "automation.formulaAt": "Line {line}, column {column}: {message}",
   "automation.formulaPlaceholder": "cut_out - cut_in + 1",
   "automation.formulaHint": "Worked out on the record that triggered the rule, when the rule runs. today() is the date of the person who made the change.",
   "automation.shift": "± shift",

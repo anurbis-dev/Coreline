@@ -139,8 +139,47 @@ export function valueMode(value) {
   return "value";
 }
 
-/** Field types a formula's result can be written into (the server's TARGET_TYPES_FOR_RESULT, ADR-0093 step 5). */
-export const FORMULA_TARGETS = new Set(["number", "percent", "currency", "duration", "timecode", "text", "longtext", "url", "email", "enum", "status", "checkbox", "date", "datetime"]);
+/**
+ * Field types a formula's result can be written into, by result type (the server's TARGET_TYPES_FOR_RESULT, ADR-0093
+ * step 5).
+ * @type {Record<string, Set<string>>}
+ */
+export const FORMULA_TARGETS_BY_RESULT = {
+  number: new Set(["number", "percent", "currency", "duration", "timecode"]),
+  text: new Set(["text", "longtext", "url", "email", "enum", "status"]),
+  boolean: new Set(["checkbox"]),
+  date: new Set(["date"]),
+  datetime: new Set(["datetime"]),
+};
+
+/** Field types some formula can be written into. */
+export const FORMULA_TARGETS = new Set(Object.values(FORMULA_TARGETS_BY_RESULT).flatMap((x) => [...x]));
+
+/**
+ * The error for a formula whose result type the target field cannot take, over the whole formula, as the server
+ * reports it; null when it fits.
+ * @param {string} source
+ * @param {string} resultType
+ * @param {Field} field
+ */
+export function formulaTargetError(source, resultType, field) {
+  if (FORMULA_TARGETS_BY_RESULT[resultType]?.has(field.type)) return null;
+  return { at: 0, length: source.length, code: "formula.error.targetType", params: { result: resultType, type: field.type } };
+}
+
+/**
+ * The value at a JSON pointer ("/actions/0/set/n/formula") in a definition; undefined when it is not there.
+ * @param {unknown} root
+ * @param {string} pointer
+ */
+export function atPointer(root, pointer) {
+  let node = root;
+  for (const part of pointer.split("/").slice(1)) {
+    if (!node || typeof node !== "object") return undefined;
+    node = /** @type {Record<string, unknown>} */ (node)[part.replace(/~1/g, "/").replace(/~0/g, "~")];
+  }
+  return node;
+}
 
 /**
  * The modes a field offers: "Me" only for links to people, "Today" for dates, "Now" for date-times.
@@ -187,13 +226,18 @@ export function formulaErrors(errors) {
 }
 
 /**
- * The formula and a caret line under an error's place, for a monospace box (a zero length points at one character).
+ * The formula's line that holds an error's place and a caret line under it, for a monospace box (a zero length points
+ * at one character; the caret stops at the end of the line).
  * @param {string} source
  * @param {{ at: number, length: number }} place
  */
 export function caretLines(source, place) {
   const at = Math.min(Math.max(place.at, 0), source.length);
-  return `${source}\n${" ".repeat(at)}${"^".repeat(Math.max(place.length, 1))}`;
+  const start = source.lastIndexOf("\n", at - 1) + 1;
+  const end = source.indexOf("\n", at) < 0 ? source.length : source.indexOf("\n", at);
+  const line = source.slice(start, end);
+  const col = at - start;
+  return `${line}\n${" ".repeat(col)}${"^".repeat(Math.max(1, Math.min(place.length, line.length - col)))}`;
 }
 
 /** An empty rule definition: on change, no condition, one action on the record itself. */

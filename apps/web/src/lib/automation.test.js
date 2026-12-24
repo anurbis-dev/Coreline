@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { caretLines, compatible, copySources, formulaErrors, editableAsForm, keyFromName, linkPaths, moved, relatedLinks, ruleSummary, targetType, valueFor, valueMode, valueModes, writableFields } from "./automation.js";
+import { atPointer, caretLines, compatible, copySources, formulaErrors, formulaTargetError, editableAsForm, keyFromName, linkPaths, moved, relatedLinks, ruleSummary, targetType, valueFor, valueMode, valueModes, writableFields } from "./automation.js";
 
 /**
  * @param {string} key
@@ -132,4 +132,11 @@ test("formula errors of a refused rule and the caret under their place (ADR-0093
   assert.equal(caretLines("1 + abc", problem.formula), "1 + abc\n    ^^^");
   assert.equal(caretLines("1 +", { at: 3, length: 0 }), "1 +\n   ^", "the end of the formula");
   assert.equal(caretLines("1", { at: 9, length: 1 }), "1\n ^", "a place past the end is clamped");
+  assert.equal(caretLines("a +\nnope and\nc", { at: 4, length: 20 }), "nope and\n^^^^^^^^", "the error's own line; the caret stops at its end");
+  assert.equal(formulaTargetError("x", "number", f("n", "currency")), null);
+  assert.deepEqual(formulaTargetError("code", "text", f("n", "number")), { at: 0, length: 4, code: "formula.error.targetType", params: { result: "text", type: "number" } });
+  assert.equal(formulaTargetError("1", "text", f("s", "status")), null, "a key, checked by the server");
+  const def = { actions: [{ target: "self", set: { "a/b": { formula: "1" } } }] };
+  assert.deepEqual(atPointer(def, "/actions/0/set/a~1b"), { formula: "1" });
+  assert.equal(atPointer(def, "/actions/3/set/x"), undefined);
 });
