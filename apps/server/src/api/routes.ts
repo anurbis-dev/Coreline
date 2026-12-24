@@ -140,7 +140,8 @@ const KEY = { type: "string", pattern: "^[a-z][a-z0-9_]{0,39}$" } as const;
 const LABEL = { type: "string", minLength: 1, maxLength: 200 } as const;
 const filterSchema = { type: "object" } as const;
 const COLUMNS = { type: "array", maxItems: 20, items: { type: "object" } } as const;
-const TIME_ZONE = { type: "string", maxLength: 64, pattern: "^[A-Za-z_]+(/[A-Za-z0-9_+-]+)*$" } as const;
+// IANA names, also those with digits or signs in the first part (EST5EDT, GMT+0); the write path checks the zone exists.
+const TIME_ZONE = { type: "string", maxLength: 64, pattern: "^[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+)*$" } as const;
 const sortSchema = {
   type: "array",
   maxItems: 5,
@@ -627,10 +628,11 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
       // Undo a whole journal transaction (a bulk edit, a batch, or an earlier undo).
       api.post(
         "/undo",
-        { schema: { body: { type: "object", required: ["tx"], additionalProperties: false, properties: { tx: { type: "integer", minimum: 1 }, partial: { type: "boolean" } } } } },
+        { schema: { body: { type: "object", required: ["tx"], additionalProperties: false, properties: { tx: { type: "integer", minimum: 1 }, partial: { type: "boolean" }, timeZone: TIME_ZONE } } } },
         async (req) => {
-          const b = req.body as { tx: number; partial?: boolean };
-          return withSchemaRetry(req, (schema, access) => undoTransaction(deps.pool, schema, access, b.tx, { partial: b.partial ?? false }));
+          // timeZone: where the rules the undo settles count dates (ADR-0087), as for a batch.
+          const b = req.body as { tx: number; partial?: boolean; timeZone?: string };
+          return withSchemaRetry(req, (schema, access) => undoTransaction(deps.pool, schema, access, b.tx, { partial: b.partial ?? false, ...(b.timeZone ? { timeZone: b.timeZone } : {}) }));
         },
       );
 
