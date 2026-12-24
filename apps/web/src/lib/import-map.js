@@ -1,6 +1,8 @@
 // The import page's pure parts (ADR-0063): a file read into a table, columns mapped to fields by their names, the
 // field that finds existing records. The server converts and checks every cell; nothing here guesses values.
 
+import { fromHtml, parseTsv, toTsv } from "./grid-cells.js";
+
 /**
  * @typedef {import("./schema.js").Field} Field
  * @typedef {import("./schema.js").EntityType} EntityType
@@ -93,4 +95,52 @@ export function samples(table, column, count = 3) {
     if (out.length >= count) break;
   }
   return out;
+}
+
+/**
+ * Cells pasted from a spreadsheet: Excel, Google Sheets and Numbers put tab-separated text on the clipboard, a single
+ * column too, so the text is always read as TSV, with the grid's reader of ADR-0083 (quoted line breaks, Excel's
+ * unquoted `5" plate`; rows padded to the widest). Trailing blank lines are no rows. A CSV goes through the file
+ * button: a comma inside a copied cell is text, not a separator.
+ * @param {string} text
+ * @returns {string[][]}
+ */
+export function pastedCells(text) {
+  const cells = parseTsv(text);
+  while (cells.at(-1)?.every((c) => !c.trim())) cells.pop();
+  return cells;
+}
+
+/**
+ * The text a paste puts in the box: a copy from Coreline's own grid carries the exact values in its HTML part (ISO
+ * dates, choice keys, `type:#id` links), which the import reads back where the shown text ("24 Dec 2026", "$1,200")
+ * would be refused; anything else is the plain text.
+ * @param {string} text the clipboard's text/plain
+ * @param {string} html the clipboard's text/html
+ */
+export function clipboardText(text, html) {
+  const exact = html ? fromHtml(html) : null;
+  return exact && exact.rows.length ? toTsv(exact.rows) : text;
+}
+
+/**
+ * Whether a pasted block's first row is a header: at least one of its cells names a field of the type (as `autoMap`
+ * finds it) and the block has more rows. A copied range often has no header; then nothing is guessed.
+ * @param {string[][]} cells
+ * @param {EntityType} type
+ */
+export function looksLikeHeader(cells, type) {
+  return cells.length > 1 && autoMap(cells[0] ?? [], type).some(Boolean);
+}
+
+/**
+ * A pasted block as a table: with a header, like a CSV file; without one, every row is data and the columns have no
+ * names (the page calls them Column 1, 2, …).
+ * @param {string[][]} cells
+ * @param {boolean} header
+ * @returns {Table}
+ */
+export function pastedTable(cells, header) {
+  if (header) return csvTable(cells);
+  return { header: (cells[0] ?? []).map(() => ""), rows: cells };
 }

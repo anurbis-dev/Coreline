@@ -1979,7 +1979,7 @@
   "import.back": "Back",
   "import.unknownType": "This type does not exist, or you may not see it.",
   "import.needsProject": "Records of this type belong to a project: open the import from the project.",
-  "import.fileHeading": "File",
+  "import.sourceHeading": "File or pasted cells",
   "import.fileHint": "A CSV file with a header row (exported from a spreadsheet), or an edit decision list (.edl) to update {type} and their cut.",
   "import.chooseFile": "Choose a file",
   "import.otherFile": "Choose another file",
@@ -1988,6 +1988,15 @@
     "other": "{count} rows"
   },
   "import.unreadable": "This file cannot be read: {details}",
+  "import.unreadablePaste": "The pasted cells cannot be read: {details}",
+  "import.pasteHint": "Or paste cells copied from Excel, Google Sheets or Numbers, with or without a header row:",
+  "import.pasteLabel": "Pasted cells",
+  "import.pastePlaceholder": "Paste here (Ctrl+V or ⌘V), or anywhere on this page",
+  "import.pastedRows": {
+    "one": "Pasted cells · {count} row",
+    "other": "Pasted cells · {count} rows"
+  },
+  "import.firstRowHeader": "First row is a header",
   "import.edl.fps": "Frame rate",
   "import.edl.startFrame": "First frame",
   "import.edl.handles": "Handles",
@@ -2039,6 +2048,7 @@
   "import.switchedOff": "This type is switched off in this project.",
   "import.firstProblems": "The first {count} problems are listed.",
   "import.rowsCounted": "Row 1 is the first row after the header.",
+  "import.rowsCountedNoHeader": "Row 1 is the first pasted row.",
   "gantt.title": "Schedule",
   "gantt.zoomIn": "Zoom in",
   "gantt.zoomOut": "Zoom out",
