@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { amountState, budgetTone, burnChart, burnPercent, checkRate, costCurrency, costingState, filterPaths, financeFieldsIn, formatMoney, holdsFinance, hoursText, moneyModelOf, nextRate, PENDING_MS, rateOn, ratesBySubject, rateSubjects, timeLogTypeOf } from "./money.js";
+import { amountState, budgetTone, burnChart, burnPercent, checkRate, costCurrency, costingState, financeFieldsIn, formatMoney, holdsFinance, hoursText, moneyModelOf, nextRate, PENDING_MS, rateOn, ratesBySubject, rateSubjects, timeLogTypeOf } from "./money.js";
 
 /** @param {string} key @param {string} type @param {Record<string, unknown>} [extra] */
 const f = (key, type, extra = {}) => ({ key, label: key[0]?.toUpperCase() + key.slice(1), type, required: false, filterable: true, unique: false, builtin: false, description: "", ...extra });
@@ -43,15 +43,18 @@ test("a server-written amount without a value is pending while fresh, then has n
   assert.deepEqual(amountState(cost, { fields: { cost: null, updated_at: at(2000) } }, now), { state: "pending", until: now + PENDING_MS - 2000 });
   assert.deepEqual(amountState(cost, { fields: { cost: null, updated_at: at(PENDING_MS + 1) } }, now), { state: "none" });
   assert.deepEqual(amountState(cost, { fields: { cost: null } }, now), { state: "none" }, "no date: not pending");
-  assert.equal(amountState(cost, { fields: { cost: null, updated_at: new Date(now + 60_000).toISOString() } }, now).state, "pending", "a server clock ahead");
+  assert.deepEqual(amountState(cost, { fields: { cost: null, updated_at: new Date(now + 3_600_000).toISOString() } }, now), { state: "pending", until: now + PENDING_MS }, "a server clock ahead counts as just changed");
   assert.deepEqual(amountState(f("price", "currency"), { fields: {} }, now), { state: "empty" }, "an ordinary money field is just empty");
 });
 
-test("finance fields named in a role condition, through links", () => {
-  assert.deepEqual(filterPaths({ and: [{ field: "a", op: "is", value: { field: "not-a-path" } }, { not: { field: "b.c", op: "is_null" } }] }), ["a", "b.c"]);
+test("finance fields a role condition uses: links, search fields, related records", () => {
   assert.deepEqual(financeFieldsIn(SCHEMA, "time_log", { field: "cost", op: "gt", value: 10 }), ["Cost"]);
-  assert.deepEqual(financeFieldsIn(SCHEMA, "time_log", { or: [{ field: "person.salary", op: "gt", value: 1 }, { field: "person.name", op: "is", value: "x" }] }), ["Salary"]);
+  assert.deepEqual(financeFieldsIn(SCHEMA, "time_log", { field: "task", op: "is", value: { field: "cost" } }), [], "values are not paths");
+  assert.deepEqual(financeFieldsIn(SCHEMA, "time_log", { or: [{ field: "person.salary", op: "gt", value: 1 }, { not: { field: "person.name", op: "is", value: "x" } }] }), ["Salary"]);
   assert.deepEqual(financeFieldsIn(SCHEMA, "time_log", { field: "task.entity:shot.budget", op: "gt", value: 1 }), ["Budget"]);
+  assert.deepEqual(financeFieldsIn(SCHEMA, "person", { search: "x", fields: ["name", "salary"] }), ["Salary"]);
+  assert.deepEqual(financeFieldsIn(SCHEMA, "task", { related: "time_log.task", match: "any", where: { field: "cost", op: "gt", value: 0 } }), ["Cost"], "the related type's own fields");
+  assert.deepEqual(financeFieldsIn(SCHEMA, "task", { related: "time_log.task", match: "any", where: { field: "person.salary", op: "gt", value: 0 } }), ["Salary"]);
   assert.deepEqual(financeFieldsIn(SCHEMA, "person", { field: "name", op: "is", value: "x" }), []);
   assert.deepEqual(financeFieldsIn(SCHEMA, "person", null), []);
 });

@@ -343,10 +343,14 @@ describe("money", { skip: skipWithoutDb }, () => {
     assert.deepEqual((await costs()).map((c) => c[0]), [60, 90, null, null]);
   });
 
-  test("a rate without a bill rate keeps none (null is not coerced to 0)", async () => {
-    const r = await rate("fin", { subject: { type: "person", id: ids.a }, effectiveFrom: "2099-01-01", cost: "70", bill: null });
-    assert.equal(r.status, 200, JSON.stringify(r.body));
-    assert.equal(r.body.rate.bill, null);
-    assert.equal((await call("fin", "DELETE", `/api/money/rates/${r.body.rate.id}`)).status, 200);
+  test("a bill rate of null stays none and 0 stays 0 (no type coercion between them)", async () => {
+    for (const [bill, want] of [[null, null], [0, "0.0000"], ["0", "0.0000"]] as const) {
+      const r = await rate("fin", { subject: { type: "person", id: ids.a }, effectiveFrom: "2099-01-01", cost: "70", bill });
+      assert.equal(r.status, 200, JSON.stringify(r.body));
+      assert.equal(r.body.rate.bill, want, `bill ${JSON.stringify(bill)}`);
+      assert.equal((await call("fin", "DELETE", `/api/money/rates/${r.body.rate.id}`)).status, 200);
+    }
+    assert.equal((await rate("fin", { subject: { type: "person", id: ids.a }, effectiveFrom: "2099-01-01", cost: -1 })).status, 400, "a negative cost");
+    assert.equal((await rate("fin", { subject: { type: "person", id: ids.a }, effectiveFrom: "2099-01-01", cost: 1, bill: -1 })).status, 400, "a negative bill");
   });
 });

@@ -82,34 +82,15 @@ export function amountState(field, record, now = Date.now()) {
   if (!isReadOnlyField(field)) return { state: "empty" };
   const changed = Date.parse(String(record.fields.updated_at ?? record.fields.created_at ?? ""));
   // A clock ahead of the server's counts as just changed, not as hours ago.
-  if (Number.isFinite(changed) && now - changed < PENDING_MS) return { state: "pending", until: Math.max(changed, now - PENDING_MS) + PENDING_MS };
+  if (Number.isFinite(changed) && now - changed < PENDING_MS) return { state: "pending", until: Math.min(changed, now) + PENDING_MS };
   return { state: "none" };
 }
 
 /**
- * Every field path a filter names, at any depth (`and`, `or`, `not`, related conditions).
- * @param {unknown} filter
- * @returns {string[]}
- */
-export function filterPaths(filter) {
-  /** @type {Set<string>} */
-  const out = new Set();
-  /** @param {unknown} x */
-  const walk = (x) => {
-    if (Array.isArray(x)) for (const y of x) walk(y);
-    else if (x && typeof x === "object") {
-      const o = /** @type {Record<string, unknown>} */ (x);
-      if (typeof o.field === "string") out.add(o.field);
-      for (const [k, v] of Object.entries(o)) if (k !== "value" && v && typeof v === "object") walk(v);
-    }
-  };
-  walk(filter);
-  return [...out];
-}
-
-/**
- * The finance fields a role's row condition names (ADR-0088: a holder of the role could infer them from which rows
- * they see), following link paths through the schema. Labels, for the warning.
+ * The finance fields a role's row condition uses, following link paths, search fields and related conditions (the
+ * records linking here, whose paths start at their own type) through the schema. The server ignores such a rule for
+ * people without the finance ability (ADR-0088: the rows they saw would tell the values), so the role editor warns.
+ * Query fields need no check: no row condition may read one (ADR-0070). Labels, for the warning.
  * @param {Schema} schema
  * @param {string} typeKey
  * @param {unknown} filter
@@ -118,17 +99,38 @@ export function filterPaths(filter) {
 export function financeFieldsIn(schema, typeKey, filter) {
   /** @type {Set<string>} */
   const out = new Set();
-  for (const path of filterPaths(filter)) {
-    let type = schema.entityTypes.find((x) => x.key === typeKey);
+  const typeOf = (/** @type {string | undefined} */ key) => schema.entityTypes.find((x) => x.key === key);
+  /** @param {unknown} path @param {string} from */
+  const check = (path, from) => {
+    if (typeof path !== "string") return;
+    let type = typeOf(from);
     for (const part of path.split(".")) {
-      const key = part.split(":")[0] ?? part;
+      const [key, typed] = part.split(":");
       const field = type?.fields.find((f) => f.key === key);
-      if (!field) break;
+      if (!field) return;
       if (isFinanceField(field)) out.add(field.label);
-      const target = part.includes(":") ? part.split(":")[1] : field.targets?.[0];
-      type = target ? schema.entityTypes.find((x) => x.key === target) : undefined;
+      type = typeOf(typed ?? field.targets?.[0]);
     }
-  }
+  };
+  /** @param {unknown} node @param {string} from */
+  const walk = (node, from) => {
+    if (Array.isArray(node)) return node.forEach((n) => walk(n, from));
+    if (!node || typeof node !== "object") return;
+    const n = /** @type {Record<string, unknown>} */ (node);
+    if (Array.isArray(n.and)) walk(n.and, from);
+    if (Array.isArray(n.or)) walk(n.or, from);
+    if (n.not) walk(n.not, from);
+    if (typeof n.search === "string" && Array.isArray(n.fields)) n.fields.forEach((f) => check(f, from));
+    if (typeof n.related === "string") {
+      const [related, link] = n.related.split(".");
+      if (related) {
+        check(link, related);
+        walk(n.where, related);
+      }
+    }
+    if (typeof n.field === "string") check(n.field, from);
+  };
+  walk(filter, typeKey);
   return [...out];
 }
 

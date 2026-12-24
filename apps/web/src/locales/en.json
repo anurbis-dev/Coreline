@@ -2904,7 +2904,7 @@
   "admin.abilityFinance": "Finance",
   "admin.abilityFinanceHint": "Sees finance fields and edits rates. Counts only when the role is assigned studio-wide.",
   "admin.abilityFinanceBadge": "Finance",
-  "admin.conditionFinance": "This condition uses a finance field ({fields}). People with this role could work out its values from which records they see.",
+  "admin.conditionFinance": "This condition uses a finance field ({fields}). For people without the Finance ability the rule grants nothing: they see no records through it, so the values cannot be worked out.",
   "money.computedHint": "{field} is calculated by the server and cannot be edited.",
   "money.noRate": "No cost",
   "money.noRateHint": "No cost: no rate applies on this date, or costing is off. Set rates in Admin → Rates.",

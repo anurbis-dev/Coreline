@@ -19,7 +19,7 @@ import { renderSettings, renderStorage } from "./admin-server.js";
 import { renderDeck } from "./admin-deck.js";
 import { renderRates } from "./admin-rates.js";
 import { holdsFinance } from "../lib/money.js";
-import { loadUiSettings } from "../lib/ui-settings.js";
+import { api } from "../lib/api.js";
 import { renderFeeds } from "./admin-feeds.js";
 import { watchListSearch } from "./admin-list-search.js";
 import { renderTrash } from "./ct-trash.js";
@@ -100,7 +100,20 @@ export class CtAdmin extends HTMLElement {
    */
   async financeOnly() {
     render(this, h("h1", { class: "ct-page-title", tabindex: "-1" }, t("admin.title")), h("p", { class: "ct-muted" }, t("app.loading")));
-    const finance = holdsFinance(await loadUiSettings());
+    /** @type {boolean} */
+    let finance;
+    try {
+      // The server's answer, not a stored copy: the refusal below must be confirmed (docs/ui-states.md, rule 1).
+      finance = holdsFinance(/** @type {Record<string, unknown>} */ ((await api("GET", "/ui-settings")).settings ?? {}));
+    } catch (e) {
+      if (!this.isConnected) return;
+      render(
+        this,
+        h("h1", { class: "ct-page-title", tabindex: "-1" }, t("admin.title")),
+        h("p", { class: "ct-form__error", role: "alert" }, errorText(e), " ", h("button", { type: "button", class: "ct-button", onclick: () => void this.financeOnly() }, t("budget.retry"))),
+      );
+      return;
+    }
     if (!this.isConnected) return;
     if (!finance || (this.params.section !== undefined && this.params.section !== "rates") || this.params.type || this.params.project || this.params.user) {
       render(this, h("h1", { class: "ct-page-title", tabindex: "-1" }, t("admin.title")), h("p", {}, t(finance ? "admin.financeSectionOnly" : "admin.adminsOnly")), finance ? h("p", {}, h("a", { class: "ct-link", href: "/admin/rates" }, t("admin.rates"))) : null);

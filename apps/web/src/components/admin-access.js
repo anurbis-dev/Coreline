@@ -715,8 +715,8 @@ function editRole(role, roles, schema) {
 }
 
 /**
- * A warning under a rule whose row condition names a finance field (ADR-0088): holders of the role could infer the
- * amounts from which records they see.
+ * A warning under a rule whose row condition uses a finance field (ADR-0088): the server ignores the rule for people
+ * without the finance ability, since the rows they saw would tell the amounts.
  * @param {Schema} schema
  * @param {{ entityType: string, where?: unknown }} m
  */

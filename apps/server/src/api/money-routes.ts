@@ -17,7 +17,10 @@ interface Context {
 
 const ID = { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER } as const;
 const REF = { type: "object", required: ["type", "id"], additionalProperties: false, properties: { type: { type: "string", pattern: "^[a-z][a-z0-9_]{0,39}$" }, id: ID } } as const;
-const AMOUNT = { anyOf: [{ type: "number", minimum: 0 }, { type: "string", maxLength: 24 }] } as const;
+// A type list, not anyOf: with type coercion on, Ajv would turn a value into the first branch's type (null into 0,
+// 0 into null) instead of taking the branch it already matches. `minimum` applies to numbers, `maxLength` to text.
+const AMOUNT = { type: ["number", "string"], minimum: 0, maxLength: 24 } as const;
+const AMOUNT_OR_NULL = { type: ["null", "number", "string"], minimum: 0, maxLength: 24 } as const;
 const DATE = { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" } as const;
 
 export function registerMoneyRoutes(api: FastifyInstance, ctx: Context): void {
@@ -54,7 +57,7 @@ export function registerMoneyRoutes(api: FastifyInstance, ctx: Context): void {
           type: "object",
           required: ["subject", "effectiveFrom", "cost"],
           additionalProperties: false,
-          properties: { subject: REF, effectiveFrom: DATE, unit: { enum: ["hour", "day"] }, cost: AMOUNT, bill: { anyOf: [{ type: "null" }, AMOUNT] }, note: { type: "string", maxLength: 500 } },
+          properties: { subject: REF, effectiveFrom: DATE, unit: { enum: ["hour", "day"] }, cost: AMOUNT, bill: AMOUNT_OR_NULL, note: { type: "string", maxLength: 500 } },
         },
       },
     },

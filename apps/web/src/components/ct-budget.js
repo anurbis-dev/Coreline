@@ -13,7 +13,6 @@ import { budgetTone, burnChart, burnPercent, formatMoney, holdsFinance, hoursTex
 import { recordHref } from "../lib/overview.js";
 import { entityType, loadSchema } from "../lib/schema.js";
 import { createStaleWatch } from "../lib/stale-watch.js";
-import { loadUiSettings } from "../lib/ui-settings.js";
 
 /**
  * @typedef {{ budget: number | null, spent: number, remaining: number | null, variance: number | null, burn: number | null, seconds: number }} Figures
@@ -59,10 +58,24 @@ export class CtBudget extends HTMLElement {
 
   connectedCallback() {
     document.title = `${t("budget.title")} · ${t("app.name")}`;
+    this.open();
+  }
+
+  /**
+   * Reads the schema and the reader's settings from the server: the stored copy could predate a new finance role, and
+   * "for finance holders" is shown only when the server said so (docs/ui-states.md, rule 1).
+   */
+  open() {
     render(this, h("p", { class: "ct-page__loading ct-muted" }, t("app.loading")));
-    Promise.all([loadSchema(this.projectId), loadUiSettings()]).then(
+    Promise.all([loadSchema(this.projectId), api("GET", "/ui-settings").then((r) => /** @type {Record<string, unknown>} */ (r.settings ?? {}))]).then(
       ([schema, ui]) => this.start(schema, ui),
-      (e) => render(this, h("p", { class: "ct-form__error", role: "alert" }, t(errorMessageKey(e)))),
+      (e) => {
+        if (!this.isConnected) return;
+        render(
+          this,
+          h("p", { class: "ct-form__error", role: "alert" }, t("budget.loadFailed", { error: t(errorMessageKey(e)) }), " ", h("button", { type: "button", class: "ct-button", onclick: () => this.open() }, t("budget.retry"))),
+        );
+      },
     );
   }
 
