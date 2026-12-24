@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { compatible, copySources, editableAsForm, keyFromName, linkPaths, moved, relatedLinks, ruleSummary, targetType, valueFor, valueMode, valueModes, writableFields } from "./automation.js";
+import { atPointer, caretLines, compatible, copySources, formulaErrors, formulaTargetError, editableAsForm, keyFromName, linkPaths, moved, relatedLinks, ruleSummary, targetType, valueFor, valueMode, valueModes, writableFields } from "./automation.js";
 
 /**
  * @param {string} key
@@ -72,8 +72,10 @@ test("value modes", () => {
   assert.equal(valueMode("fin"), "value");
   assert.equal(valueMode({ type: "shot", id: 3 }), "value");
   const owner = schema.entityTypes[2].fields.find((/** @type {any} */ x) => x.key === "owner");
-  assert.deepEqual(valueModes(owner), ["value", "me", "copy", "clear"]);
-  assert.deepEqual(valueModes(f("due", "date")), ["value", "today", "copy", "clear"]);
+  assert.equal(valueMode({ formula: "cut_out - cut_in + 1" }), "formula");
+  assert.deepEqual(valueModes(owner), ["value", "me", "copy", "clear"], "a formula gives no links");
+  assert.deepEqual(valueModes(f("due", "date")), ["value", "today", "copy", "formula", "clear"]);
+  assert.deepEqual(valueFor("formula"), { formula: "" });
   assert.deepEqual(valueFor("now"), { now: true });
   assert.deepEqual(valueFor("copy", "due"), { copy: "due" });
 });
@@ -121,4 +123,20 @@ test("a condition reads as a sentence", async () => {
       "automation.and" +
       "(Sequence → Code filter.op.isNull" + "automation.or" + "Due filter.op.inLast 7 day)",
   );
+});
+
+test("formula errors of a refused rule and the caret under their place (ADR-0093, step 5)", () => {
+  const problem = { at: "/actions/0/set/n/formula", message: "x", formula: { at: 4, length: 3, code: "formula.error.unknownField", params: { field: "abc" } } };
+  assert.deepEqual(formulaErrors([{ at: "/condition", message: "y" }, problem, null]), [problem]);
+  assert.deepEqual(formulaErrors(undefined), []);
+  assert.equal(caretLines("1 + abc", problem.formula), "1 + abc\n    ^^^");
+  assert.equal(caretLines("1 +", { at: 3, length: 0 }), "1 +\n   ^", "the end of the formula");
+  assert.equal(caretLines("1", { at: 9, length: 1 }), "1\n ^", "a place past the end is clamped");
+  assert.equal(caretLines("a +\nnope and\nc", { at: 4, length: 20 }), "nope and\n^^^^^^^^", "the error's own line; the caret stops at its end");
+  assert.equal(formulaTargetError("x", "number", f("n", "currency")), null);
+  assert.deepEqual(formulaTargetError("code", "text", f("n", "number")), { at: 0, length: 4, code: "formula.error.targetType", params: { result: "text", type: "number" } });
+  assert.equal(formulaTargetError("1", "text", f("s", "status")), null, "a key, checked by the server");
+  const def = { actions: [{ target: "self", set: { "a/b": { formula: "1" } } }] };
+  assert.deepEqual(atPointer(def, "/actions/0/set/a~1b"), { formula: "1" });
+  assert.equal(atPointer(def, "/actions/3/set/x"), undefined);
 });

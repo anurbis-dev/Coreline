@@ -4,11 +4,15 @@
 // server's refusal, which points into the rule.
 
 import { t } from "../i18n/index.js";
-import { api } from "../lib/api.js";
+import { api, ApiError } from "../lib/api.js";
 import {
   conditionText,
   copySources,
   editableAsForm,
+  atPointer,
+  caretLines,
+  formulaErrors,
+  formulaTargetError,
   emptyDefinition,
   keyFromName,
   linkPaths,
@@ -24,6 +28,7 @@ import {
 } from "../lib/automation.js";
 import { h, render } from "../lib/dom.js";
 import { durationText, readDuration } from "../lib/duration.js";
+import { checkInBrowser, lineColumn } from "../lib/formula-editor.js";
 import { formatDateTime } from "../lib/format.js";
 import { confirmAction, errorText, FormError, openForm } from "../lib/form.js";
 import { recordHref } from "../lib/record-paths.js";
@@ -45,6 +50,7 @@ import { editFilter } from "./ct-filter-dialog.js";
  * @typedef {{ round: number, rule: { id: number, key: string, name: string }, subject: { type: string, id: number }, matched: boolean,
  *   changes: { type: string, id: number, field: string, before: unknown, after: unknown }[], error?: string }} TraceEntry
  * @typedef {{ found: boolean, matched: boolean, changed: number, trace: TraceEntry[], failed: { rule: { key: string, name: string }, message: string }[] }} TestResult
+ * @typedef {import("../lib/automation.js").FormulaProblem} FormulaProblem
  */
 
 /**
@@ -163,12 +169,18 @@ async function editRule(schema, rule) {
     submit: async (v) => {
       const { type, definition } = /** @type {{ type: string, definition: Definition }} */ (v.rule);
       const name = String(v.name).trim();
-      if (rule) {
-        await api("PATCH", `/automation/rules/${rule.key}`, { version: rule.version, name, description: String(v.description), enabled: Boolean(v.enabled), type, definition });
-      } else {
-        const key = String(v.key).trim() || keyFromName(name);
-        if (!key) throw new FormError(t("automation.keyNeeded"));
-        await api("POST", "/automation/rules", { key, name, description: String(v.description), enabled: Boolean(v.enabled), type, definition });
+      try {
+        if (rule) {
+          await api("PATCH", `/automation/rules/${rule.key}`, { version: rule.version, name, description: String(v.description), enabled: Boolean(v.enabled), type, definition });
+        } else {
+          const key = String(v.key).trim() || keyFromName(name);
+          if (!key) throw new FormError(t("automation.keyNeeded"));
+          await api("POST", "/automation/rules", { key, name, description: String(v.description), enabled: Boolean(v.enabled), type, definition });
+        }
+      } catch (e) {
+        // A refused formula is also shown under the formula, at its place (ADR-0093, step 5).
+        editor.showErrors(e instanceof ApiError ? e.details?.errors : null);
+        throw e;
       }
     },
   });
@@ -179,7 +191,7 @@ async function editRule(schema, rule) {
  * @param {Schema} schema
  * @param {Rule | null} rule
  * @param {{ id: number, name: string }[]} projects
- * @returns {{ element: HTMLElement, read: () => { type: string, definition: Definition }, peek: () => unknown }}
+ * @returns {{ element: HTMLElement, read: () => { type: string, definition: Definition }, peek: () => unknown, showErrors: (errors: unknown) => void }}
  */
 function ruleEditor(schema, rule, projects) {
   const state = {
@@ -188,6 +200,12 @@ function ruleEditor(schema, rule, projects) {
     json: rule ? !editableAsForm(rule.definition) : false,
   };
   const box = h("div", { class: "ct-form__rows ct-automation__editor" });
+  /**
+   * The server's formula errors from the last save (ADR-0093, step 5), by the JSON pointer of the formula they belong
+   * to, shown under that formula while it is unchanged.
+   * @type {Map<string, { source: string, list: FormulaProblem[] }>}
+   */
+  const formulaProblems = new Map();
   const jsonArea = /** @type {HTMLTextAreaElement} */ (h("textarea", { class: "ct-input ct-form__textarea ct-form__textarea--code ct-automation__json", spellcheck: "false", "aria-label": t("automation.json") }));
   const jsonError = h("p", { class: "ct-form__error", role: "alert" });
 
@@ -519,7 +537,7 @@ function ruleEditor(schema, rule, projects) {
           if (next === "add") {
             delete set[field.key];
             action.compute = { ...action.compute, [field.key]: { add: field.type === "duration" ? 60 : 1 } };
-          } else set[field.key] = valueFor(/** @type {any} */ (next), sources[0]?.value ?? "");
+          } else set[field.key] = valueFor(/** @type {any} */ (next), next === "copy" ? (sources[0]?.value ?? "") : "");
           draw();
         },
       },
@@ -532,6 +550,7 @@ function ruleEditor(schema, rule, projects) {
       modeSelect,
       mode === "value" ? literalInput(field, set[field.key], (v) => (set[field.key] = v)) : null,
       mode === "copy" ? copyInput(field, set[field.key], sources, (v) => (set[field.key] = v)) : null,
+      mode === "formula" ? formulaInput(field, set[field.key], `/actions/${state.definition.actions.indexOf(action)}/set/${field.key.replace(/~/g, "~0").replace(/\//g, "~1")}/formula`, (v) => (set[field.key] = v)) : null,
       mode === "add" && field.type === "duration"
         ? durationInput({ class: "ct-input ct-filter__number", "aria-label": t("automation.addBy", { field: field.label }) }, action.compute?.[field.key]?.add ?? 60, (n) => {
             if (action.compute) action.compute[field.key] = { add: n ?? 0 };
@@ -686,6 +705,72 @@ function ruleEditor(schema, rule, projects) {
     );
   };
 
+  /**
+   * A formula on the record that triggered the rule (ADR-0093, step 5): the expression in a code box, checked as it is
+   * typed by the shared checker in the browser (and the target's type), and the server's errors from the last save
+   * while the formula is unchanged; each error names its line and column and shows the line with a caret.
+   * @param {Field} field
+   * @param {any} value
+   * @param {string} pointer where the server reports this formula's errors
+   * @param {(v: unknown) => void} set
+   */
+  const formulaInput = (field, value, pointer, set) => {
+    const errorId = `ct-automation-formula-${pointer.replace(/[^a-z0-9]+/gi, "-")}`;
+    const errors = h("div", { class: "ct-automation__formula-errors", id: errorId, role: "alert" });
+    /** The errors of this formula: the save's while it is the formula saved, else the browser's own check. */
+    const problemsOf = (/** @type {string} */ source) => {
+      const saved = formulaProblems.get(pointer);
+      if (saved && saved.source === source) return saved.list.map((p) => p.formula);
+      if (!source.trim()) return [];
+      const r = checkInBrowser(schema, state.type, null, source);
+      if (!r.ok) return r.errors;
+      const target = formulaTargetError(source, r.resultType, field);
+      return target ? [target] : [];
+    };
+    const show = (/** @type {string} */ source) => {
+      const list = problemsOf(source);
+      render(
+        errors,
+        list.map((p) => {
+          const { line, column } = lineColumn(source, p.at);
+          return h(
+            "div",
+            { class: "ct-form__error" },
+            h("p", {}, t("automation.formulaAt", { line, column, message: t(p.code, p.params) })),
+            h("pre", { class: "ct-automation__caret", "aria-hidden": "true" }, caretLines(source, p)),
+          );
+        }),
+      );
+      if (list.length) {
+        input.setAttribute("aria-invalid", "true");
+        input.setAttribute("aria-describedby", errorId);
+      } else {
+        input.removeAttribute("aria-invalid");
+        input.removeAttribute("aria-describedby");
+      }
+    };
+    const source = typeof value?.formula === "string" ? value.formula : "";
+    // A text area, so a formula written with line breaks (CLI, JSON) keeps them.
+    const input = /** @type {HTMLTextAreaElement} */ (
+      h("textarea", {
+        class: "ct-input ct-input--code ct-automation__formula-input",
+        rows: Math.min(6, Math.max(1, source.split("\n").length)),
+        spellcheck: "false",
+        autocomplete: "off",
+        "aria-label": t("automation.formulaFor", { field: field.label }),
+        placeholder: t("automation.formulaPlaceholder"),
+        oninput: (e) => {
+          const next = /** @type {HTMLTextAreaElement} */ (e.target).value;
+          set({ formula: next });
+          show(next);
+        },
+      })
+    );
+    input.value = source;
+    show(source);
+    return h("div", { class: "ct-automation__formula" }, input, errors, h("p", { class: "ct-form__hint ct-muted" }, t("automation.formulaHint")));
+  };
+
   const projectsPart = () => {
     const d = state.definition;
     if (!entityType(schema, state.type)?.projectScoped || !projects.length) return null;
@@ -730,6 +815,18 @@ function ruleEditor(schema, rule, projects) {
     },
     // The rule as it stands, JSON box included, for "discard your edits?".
     peek: () => [state.type, state.json ? jsonArea.value : state.definition],
+    showErrors: (errors) => {
+      const had = formulaProblems.size > 0;
+      formulaProblems.clear();
+      // Each problem is kept with the formula it is about: once that formula changes (edited, or another formula moved
+      // to its place when an action was removed) the problem is no longer shown.
+      for (const e of formulaErrors(errors)) {
+        const value = /** @type {any} */ (atPointer(state.definition, e.at.replace(/\/formula$/, "")));
+        const source = typeof value?.formula === "string" ? value.formula : null;
+        if (source !== null) formulaProblems.set(e.at, { source, list: [...(formulaProblems.get(e.at)?.list ?? []), e] });
+      }
+      if ((had || formulaProblems.size) && !state.json) draw();
+    },
   };
 }
 
