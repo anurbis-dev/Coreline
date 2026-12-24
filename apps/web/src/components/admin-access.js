@@ -12,6 +12,7 @@ import { entityType, loadSchema } from "../lib/schema.js";
 import { currentUser } from "../lib/session.js";
 import { button, reload } from "./admin-schema.js";
 import { editFilter } from "./ct-filter-dialog.js";
+import { financeFieldsIn } from "../lib/money.js";
 import { accountFacts, keyList, newPasswordInputs, passwordRule, sessionList, showSecretOnce } from "./account-view.js";
 
 /**
@@ -646,6 +647,7 @@ export async function renderRoles(el) {
             // Abilities besides record rules (ADR-0065).
             role.abilities?.includes("project_views") ? h("span", { class: "ct-badge", title: t("admin.abilityProjectViewsHint") }, t("admin.abilityProjectViewsBadge")) : null,
             role.abilities?.includes("project_layouts") ? h("span", { class: "ct-badge", title: t("admin.abilityProjectLayoutsHint") }, t("admin.abilityProjectLayoutsBadge")) : null,
+            role.abilities?.includes("finance") ? h("span", { class: "ct-badge", title: t("admin.abilityFinanceHint") }, t("admin.abilityFinanceBadge")) : null,
           ),
           role.builtin
             ? h("p", { class: "ct-muted" }, t("admin.builtinRoleHint"))
@@ -700,15 +702,28 @@ function editRole(role, roles, schema) {
       { key: "rules", label: t("admin.rules"), type: "custom", wide: true, element: builder.element, read: builder.read },
       { key: "projectViews", label: t("admin.abilityProjectViews"), hint: t("admin.abilityProjectViewsHint"), type: "checkbox", value: role?.abilities?.includes("project_views") ?? false },
       { key: "projectLayouts", label: t("admin.abilityProjectLayouts"), hint: t("admin.abilityProjectLayoutsHint"), type: "checkbox", value: role?.abilities?.includes("project_layouts") ?? false },
+      { key: "finance", label: t("admin.abilityFinance"), hint: t("admin.abilityFinanceHint"), type: "checkbox", value: role?.abilities?.includes("finance") ?? false },
     ],
     submit: (v) => {
       if (!role && roles.some((r) => r.key === v.key.trim())) throw new FormError(t("admin.keyTaken"));
       // Abilities this screen does not know stay as they are.
-      const others = (role?.abilities ?? []).filter((a) => a !== "project_views" && a !== "project_layouts");
-      const abilities = [...others, ...(v.projectViews ? ["project_views"] : []), ...(v.projectLayouts ? ["project_layouts"] : [])];
+      const others = (role?.abilities ?? []).filter((a) => a !== "project_views" && a !== "project_layouts" && a !== "finance");
+      const abilities = [...others, ...(v.projectViews ? ["project_views"] : []), ...(v.projectLayouts ? ["project_layouts"] : []), ...(v.finance ? ["finance"] : [])];
       return api("PUT", `/admin/roles/${role?.key ?? v.key.trim()}`, { name: v.name, rules: v.rules, abilities });
     },
   });
+}
+
+/**
+ * A warning under a rule whose row condition uses a finance field (ADR-0088): the server ignores the rule for people
+ * without the finance ability, since the rows they saw would tell the amounts.
+ * @param {Schema} schema
+ * @param {{ entityType: string, where?: unknown }} m
+ */
+function financeWarning(schema, m) {
+  if (m.where === undefined) return null;
+  const named = financeFieldsIn(schema, m.entityType, m.where);
+  return named.length ? h("p", { class: "ct-form__hint ct-rules__warning", role: "note" }, t("admin.conditionFinance", { fields: named.join(", ") })) : null;
 }
 
 /**
@@ -887,6 +902,7 @@ function ruleBuilder(schema, initial) {
               ),
         ),
         m.where === undefined ? null : h("code", { class: "ct-rules__where" }, JSON.stringify(m.where)),
+        financeWarning(schema, m),
         any ? h("p", { class: "ct-form__hint ct-muted" }, t("admin.conditionNeedsType")) : null,
       ),
       h(

@@ -224,6 +224,9 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
         settings["workload.model"] = workloadFor(all["workload.model"], all["tasks.model"], access);
         // The money model only for finance holders (ADR-0088).
         settings["money.model"] = moneyFor(all["money.model"], all["tasks.model"], access);
+        // Whether the reader holds the finance ability, so clients offer rates and the budget view only where the
+        // server answers them (ADR-0088). Not a stored setting.
+        settings["money.finance"] = access.finance;
         // Overview widgets naming a type or field the reader may not see are left out (ADR-0062).
         const overrides = Object.keys(all["ui.overview"].projects).map(Number);
         const seen = overrides.length

@@ -272,7 +272,9 @@ describe("money", { skip: skipWithoutDb }, () => {
       const schema = (await call(who, "GET", "/api/schema")).body;
       const fields = JSON.stringify(schema);
       assert.ok(!fields.includes('"bill"') && !fields.includes('"budget"'), `${who}: the schema does not name finance fields`);
-      assert.equal((await call(who, "GET", "/api/ui-settings")).body.settings["money.model"], null);
+      const ui = (await call(who, "GET", "/api/ui-settings")).body.settings;
+      assert.equal(ui["money.model"], null);
+      assert.equal(ui["money.finance"], false);
       // Filters, sorts, aggregates and summary columns on them are unknown fields.
       assert.equal((await call(who, "POST", "/api/query", { type: "time_log", filter: { field: "cost", op: "gt", value: 0 } })).status, 400);
       assert.equal((await call(who, "POST", "/api/query", { type: "time_log", sort: [{ field: "bill" }] })).status, 400);
@@ -301,7 +303,9 @@ describe("money", { skip: skipWithoutDb }, () => {
     assert.ok(String(csv.body).includes("Cost"));
     const agg = await call("fin", "POST", "/api/aggregate", { type: "time_log", aggregates: [{ key: "spent", op: "sum", field: "cost" }] });
     assert.equal(agg.status, 200, JSON.stringify(agg.body));
-    assert.deepEqual((await call("fin", "GET", "/api/ui-settings")).body.settings["money.model"], MODEL);
+    const finUi = (await call("fin", "GET", "/api/ui-settings")).body.settings;
+    assert.deepEqual(finUi["money.model"], MODEL);
+    assert.equal(finUi["money.finance"], true);
   });
 
   test("a query field over a finance field is hidden as the field is", async () => {
@@ -337,5 +341,16 @@ describe("money", { skip: skipWithoutDb }, () => {
     assert.equal(r.body.queued, 4);
     await follower.runOnce();
     assert.deepEqual((await costs()).map((c) => c[0]), [60, 90, null, null]);
+  });
+
+  test("a bill rate of null stays none and 0 stays 0 (no type coercion between them)", async () => {
+    for (const [bill, want] of [[null, null], [0, "0.0000"], ["0", "0.0000"]] as const) {
+      const r = await rate("fin", { subject: { type: "person", id: ids.a }, effectiveFrom: "2099-01-01", cost: "70", bill });
+      assert.equal(r.status, 200, JSON.stringify(r.body));
+      assert.equal(r.body.rate.bill, want, `bill ${JSON.stringify(bill)}`);
+      assert.equal((await call("fin", "DELETE", `/api/money/rates/${r.body.rate.id}`)).status, 200);
+    }
+    assert.equal((await rate("fin", { subject: { type: "person", id: ids.a }, effectiveFrom: "2099-01-01", cost: -1 })).status, 400, "a negative cost");
+    assert.equal((await rate("fin", { subject: { type: "person", id: ids.a }, effectiveFrom: "2099-01-01", cost: 1, bill: -1 })).status, 400, "a negative bill");
   });
 });

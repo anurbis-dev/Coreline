@@ -21,6 +21,7 @@ import { readPersonal, writePersonal } from "../lib/personal-storage.js";
 import { loadSchema } from "../lib/schema.js";
 import { loadTheme, saveTheme, schemeOf, switchScheme } from "../lib/theme.js";
 import { loadUiSettings, projectNavOf, uiSettings, workloadModelOf } from "../lib/ui-settings.js";
+import { holdsFinance, moneyModelOf } from "../lib/money.js";
 import { currentUser, onSessionChange, signOut } from "../lib/session.js";
 import { iconButton } from "../ui/controls.js";
 import { icon } from "../ui/icons.js";
@@ -204,9 +205,12 @@ export class CtTopbar extends HTMLElement {
   onNames = () => void this.drawProject();
   /** Whether the reader has the workload page. */
   workload = false;
+  /** Whether the reader holds the finance ability (ADR-0088): rates in the user menu, the project's budget tab. */
+  finance = false;
   onUiSettings = () => {
     void this.drawProject();
     void loadUiSettings().then((ui) => {
+      this.finance = holdsFinance(ui);
       const on = workloadModelOf(ui) !== null;
       if (on === this.workload) return;
       this.workload = on;
@@ -252,6 +256,7 @@ export class CtTopbar extends HTMLElement {
       const [mine, schema, ui] = await Promise.all([loadProjects(), loadSchema(), loadUiSettings()]);
       // The workload link, when the reader gets a workload model (ADR-0064).
       this.workload = workloadModelOf(ui) !== null;
+      this.finance = holdsFinance(ui);
       this.showProjectCount(mine.length);
       if (tasksOf(schema) && currentUser()?.person) {
         // A live view of ids only: the count stays right without fetching any record.
@@ -401,6 +406,8 @@ export class CtTopbar extends HTMLElement {
         { label: t("nav.theme"), icon: "palette", onSelect: () => navigate("/settings/theme") },
         { label: t("nav.downloadDeck"), icon: "download", onSelect: () => navigate("/deck") },
         ...(user?.isAdmin ? [{ label: t("admin.title"), icon: "shield", onSelect: () => navigate("/admin") }] : []),
+        // Finance holders who are not administrators reach the rate editor from here (ADR-0088).
+        ...(!user?.isAdmin && this.finance ? [{ label: t("admin.rates"), icon: "shield", onSelect: () => navigate("/admin/rates") }] : []),
         { separator: true },
         {
           label: t("nav.signOut"),
@@ -450,9 +457,11 @@ export class CtTopbar extends HTMLElement {
       const current = more.find((x) => isHere(hrefOf(x)));
       const name = links.name({ type: "project", id: projectId }) ?? t("grid.project");
       const admin = Boolean(currentUser()?.isAdmin);
+      // The project's budget (ADR-0088), for finance holders when the money model budgets something.
+      const budgetHref = holdsFinance(ui) && (moneyModelOf(ui)?.budgets.length ?? 0) > 0 ? `/projects/${projectId}/budget` : null;
       // Moving between tabs of the same project only moves the highlight: the bar is not rebuilt, so nothing in it
       // flickers or loses hover and focus.
-      const drawn = { projectId, schema, ui, name, admin, current, overviewHref };
+      const drawn = { projectId, schema, ui, name, admin, current, overviewHref, budgetHref };
       const last = this.projectDrawn;
       if (last && !this.project.hidden && Object.entries(drawn).every(([k, v]) => last[/** @type {keyof typeof last} */ (k)] === v)) {
         for (const a of this.project.querySelectorAll("a.ct-bar__tab")) {
@@ -520,6 +529,13 @@ export class CtTopbar extends HTMLElement {
             : null,
           tabs.map(tab),
           moreButton,
+          budgetHref
+            ? h(
+                "a",
+                { class: `ct-bar__tab${isHere(budgetHref) ? " ct-bar__tab--active" : ""}`, href: budgetHref, "data-label": t("budget.title"), "aria-current": isHere(budgetHref) ? "page" : null },
+                t("budget.title"),
+              )
+            : null,
         ),
         // The project's settings menu: its Trash for every member (ADR-0077), its settings for administrators.
         iconButton({

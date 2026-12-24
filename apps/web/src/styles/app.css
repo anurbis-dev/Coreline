@@ -10240,3 +10240,421 @@ button.ct-badge {
 .ct-automation__row > .ct-automation__inline {
   flex: 2 1 16rem;
 }
+
+/* Money (ADR-0088): server-written amounts, the pending cost, "no rate", the rate editor. */
+.ct-field__computed {
+  text-decoration: underline dotted var(--ct-border-secondary);
+  text-underline-offset: 0.2em;
+  cursor: help;
+}
+
+.ct-field__no-rate {
+  cursor: help;
+}
+
+.ct-field__pending {
+  display: inline-flex;
+  align-items: center;
+  cursor: progress;
+}
+
+.ct-field__spinner {
+  display: inline-block;
+  flex: none;
+  width: 0.75rem;
+  height: 0.75rem;
+  border: 2px solid var(--ct-border-secondary);
+  border-top-color: var(--ct-accent-highlight);
+  border-radius: 50%;
+  animation: ct-file-spin 0.9s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ct-field__spinner {
+    animation: none;
+  }
+}
+
+.ct-rules__warning {
+  margin: var(--ct-space-1) 0 0;
+  padding: var(--ct-space-1) var(--ct-space-2);
+  color: var(--ct-critical);
+  border-left: 3px solid var(--ct-critical);
+}
+
+.ct-rates__status:empty {
+  display: none;
+}
+
+.ct-rates__working,
+.ct-rates__done,
+.ct-rates__off {
+  display: flex;
+  align-items: center;
+  gap: var(--ct-space-2);
+  margin: 0 0 var(--ct-space-3);
+  padding: var(--ct-space-2) var(--ct-space-3);
+  border-left: 3px solid var(--ct-accent-highlight);
+  background: var(--ct-surface);
+}
+
+.ct-rates__off {
+  border-left-color: var(--ct-critical);
+}
+
+.ct-rates__sections {
+  display: grid;
+  gap: var(--ct-space-6);
+  margin-top: var(--ct-space-4);
+}
+
+.ct-rates__heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--ct-space-2);
+  margin: 0 0 var(--ct-space-2);
+  font-size: var(--ct-text-md);
+}
+
+.ct-rates__order {
+  font-size: var(--ct-text-sm);
+  font-weight: 400;
+}
+
+.ct-rates__row {
+  display: grid;
+  grid-template-columns: minmax(10rem, 1fr) minmax(0, 2fr) auto;
+  align-items: center;
+  gap: var(--ct-space-2) var(--ct-space-3);
+}
+
+.ct-rates__current {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--ct-space-1) var(--ct-space-3);
+  min-width: 0;
+}
+
+.ct-rates__since,
+.ct-rates__bill {
+  font-size: var(--ct-text-sm);
+}
+
+.ct-rates__history {
+  display: grid;
+  gap: var(--ct-space-1);
+  margin: var(--ct-space-2) 0 0;
+  padding: var(--ct-space-2) 0 0 var(--ct-space-4);
+  list-style: none;
+  border-top: 1px solid var(--ct-border);
+}
+
+.ct-rates__entry {
+  display: grid;
+  grid-template-columns: 8rem 9rem 9rem minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--ct-space-3);
+  font-size: var(--ct-text-sm);
+}
+
+.ct-rates__entry--current {
+  font-weight: 600;
+}
+
+.ct-rates__note {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 40rem) {
+  .ct-rates__row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ct-rates__history {
+    padding-left: 0;
+  }
+
+  .ct-rates__entry {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas: "date amount delete" "bill note note";
+    gap: 0 var(--ct-space-3);
+  }
+
+  .ct-rates__entry > :first-child {
+    grid-area: date;
+  }
+
+  .ct-rates__entry > :nth-child(2) {
+    grid-area: amount;
+  }
+
+  .ct-rates__entry-bill {
+    grid-area: bill;
+  }
+
+  .ct-rates__note {
+    grid-area: note;
+  }
+
+  .ct-rates__delete {
+    grid-area: delete;
+  }
+
+  .ct-rates__entry-bill:empty,
+  .ct-rates__note:empty {
+    display: none;
+  }
+}
+
+/* A project's budget (ADR-0088): cards, notices, the burn chart, per-type tables (cards on a phone). */
+.ct-budget {
+  display: grid;
+  gap: var(--ct-space-4);
+}
+
+.ct-budget__status:empty {
+  display: none;
+}
+
+.ct-budget__status p {
+  margin: 0;
+}
+
+.ct-budget__error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ct-space-2);
+}
+
+.ct-budget__body {
+  display: grid;
+  gap: var(--ct-space-6);
+}
+
+.ct-budget__empty {
+  padding: var(--ct-space-4);
+  border: 1px dashed var(--ct-border-secondary);
+  border-radius: var(--ct-radius);
+}
+
+.ct-budget__empty p {
+  margin: 0 0 var(--ct-space-2);
+}
+
+.ct-budget__cards {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--ct-space-3);
+}
+
+.ct-budget__card {
+  display: grid;
+  align-content: start;
+  gap: var(--ct-space-1);
+  padding: var(--ct-space-3) var(--ct-space-4);
+  background: var(--ct-surface);
+  border: 1px solid var(--ct-border);
+  border-radius: var(--ct-radius);
+}
+
+.ct-budget__card p {
+  margin: 0;
+}
+
+.ct-budget__label {
+  color: var(--ct-muted);
+  font-size: var(--ct-text-sm);
+}
+
+.ct-budget__value {
+  font-size: var(--ct-text-xl);
+  font-weight: 600;
+}
+
+.ct-budget__card--none .ct-budget__value {
+  color: var(--ct-muted);
+}
+
+.ct-budget__card--over {
+  border-color: var(--ct-danger);
+}
+
+.ct-budget__card--over .ct-budget__value {
+  color: var(--ct-danger);
+}
+
+.ct-budget__card--near .ct-budget__value {
+  color: var(--ct-critical);
+}
+
+.ct-budget__note {
+  font-size: var(--ct-text-sm);
+}
+
+.ct-budget__bar {
+  display: block;
+  height: 0.375rem;
+  margin-top: var(--ct-space-1);
+  overflow: hidden;
+  background: var(--ct-border-secondary);
+  border-radius: 999px;
+}
+
+.ct-budget__bar-fill {
+  display: block;
+  height: 100%;
+  background: var(--ct-series-1);
+}
+
+.ct-budget__bar--near .ct-budget__bar-fill {
+  background: var(--ct-critical);
+}
+
+.ct-budget__bar--over .ct-budget__bar-fill {
+  background: var(--ct-danger);
+}
+
+.ct-budget__notices {
+  display: grid;
+  gap: var(--ct-space-2);
+}
+
+.ct-budget__notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ct-space-2);
+  margin: 0;
+  padding: var(--ct-space-2) var(--ct-space-3);
+  background: var(--ct-surface);
+  border-left: 3px solid var(--ct-accent-highlight);
+}
+
+.ct-budget__notice--warn {
+  border-left-color: var(--ct-critical);
+}
+
+.ct-budget__section {
+  display: grid;
+  gap: var(--ct-space-2);
+  min-width: 0;
+}
+
+.ct-budget__section > .ct-section-title {
+  margin: 0;
+}
+
+.ct-budget__type-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ct-space-2);
+}
+
+.ct-budget__over-badge {
+  color: var(--ct-danger);
+  border-color: var(--ct-danger);
+}
+
+.ct-budget__dot--dashed {
+  border: 2px dashed;
+  box-sizing: border-box;
+}
+
+.ct-budget__table-wrap {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.ct-budget__table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--ct-text-sm);
+}
+
+.ct-budget__table th,
+.ct-budget__table td {
+  padding: var(--ct-space-2) var(--ct-space-3);
+  text-align: left;
+  border-bottom: 1px solid var(--ct-border);
+}
+
+.ct-budget__table thead th {
+  color: var(--ct-muted);
+  font-weight: 500;
+}
+
+.ct-budget__table .ct-num {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.ct-budget__table tbody th {
+  font-weight: 500;
+}
+
+.ct-budget__row--over {
+  background: color-mix(in srgb, var(--ct-danger) 8%, transparent);
+}
+
+.ct-budget__over {
+  color: var(--ct-danger);
+  font-weight: 600;
+}
+
+.ct-budget__near {
+  color: var(--ct-critical);
+}
+
+@media (max-width: 48rem) {
+  .ct-budget__cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 40rem) {
+  .ct-budget__value {
+    font-size: var(--ct-text-lg);
+  }
+
+  /* Each record is a card: its name, then label and value per line. */
+  .ct-budget__table thead {
+    display: none;
+  }
+
+  .ct-budget__table,
+  .ct-budget__table tbody,
+  .ct-budget__table tr,
+  .ct-budget__table th,
+  .ct-budget__table td {
+    display: block;
+  }
+
+  .ct-budget__table tr {
+    padding: var(--ct-space-2) 0;
+    border-bottom: 1px solid var(--ct-border);
+  }
+
+  .ct-budget__table th,
+  .ct-budget__table td {
+    padding: var(--ct-space-1) var(--ct-space-2);
+    border: 0;
+  }
+
+  .ct-budget__table td {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--ct-space-3);
+  }
+
+  .ct-budget__table td::before {
+    content: attr(data-label);
+    color: var(--ct-muted);
+    font-weight: 400;
+  }
+}

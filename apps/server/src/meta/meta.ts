@@ -16,7 +16,7 @@ export const KEY_RE = /^[a-z][a-z0-9_]{0,39}$/;
  * Words the web client uses as pages under a project (`/projects/:id/trash`, ADR-0077), where a type's key would sit:
  * a type with one of these keys could not open its grid there.
  */
-export const RESERVED_TYPE_KEYS = new Set(["notes", "workload", "trash", "dashboards"]);
+export const RESERVED_TYPE_KEYS = new Set(["notes", "workload", "trash", "dashboards", "budget"]);
 export const RESERVED_FIELD_KEYS = new Set(["id", "project", "created_at", "updated_at", "created_by", "updated_by", "version", "data", "deleted_at"]);
 const NOT_FILTERABLE: ReadonlySet<FieldType> = new Set(["longtext", "file", "image", "date_ranges", "link_terms"]);
 
