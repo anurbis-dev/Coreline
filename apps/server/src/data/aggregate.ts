@@ -4,7 +4,7 @@
 // join under the reader's row condition, and multi-value fields are counted per element.
 
 import type pg from "pg";
-import { CHOICE_TYPES, LIST_TYPES, NUMBER_TYPES, validateFilter, type FieldDef, type FieldType, type PathStep, type ResolvedCondition } from "@coreline/shared";
+import { CHOICE_TYPES, LIST_TYPES, NUMBER_TYPES, parseTree, validateFilter, type FieldDef, type FieldType, type PathStep, type ResolvedCondition } from "@coreline/shared";
 import { compileFilter, fieldValueExpr, linkExpressions } from "../filter/compile.ts";
 import type { LoadedSchema } from "../meta/meta.ts";
 import type { Access } from "../auth/permissions.ts";
@@ -874,6 +874,16 @@ export interface FacetSection {
   bucket?: Bucket;
   /** The section's own clause (the values ticked in it): applied to every other section, not to this one. */
   selection?: unknown;
+  /**
+   * A condition this section alone counts under (ADR-0094): a tree section's level under one node. Not applied to the
+   * other sections.
+   */
+  within?: unknown;
+  /**
+   * Sections of one group are pieces of one panel section (a tree's levels, ADR-0094): their selections are not
+   * applied to each other, so each piece ignores the section's own ticks.
+   */
+  group?: string;
   order?: "value" | "count";
   limit?: number;
 }
@@ -919,6 +929,27 @@ export function sectionProblem(view: LoadedSchema, type: string, s: { field: unk
 }
 
 /**
+ * Why a stored panel section cannot be counted for this reader, or null: a field section as `sectionProblem` checks
+ * it, or a tree (ADR-0094) whose every level is a single value the reader can group by, every level but the top a link.
+ */
+export function panelSectionProblem(view: LoadedSchema, type: string, s: { field: unknown; bucket?: unknown }): string | null {
+  if (typeof s.field !== "string" || !s.field.includes(">")) return sectionProblem(view, type, s);
+  const tree = parseTree(s.field);
+  if (!tree) return "expected a tree: a link path, then 1 to 3 parent fields, joined by >";
+  if (s.bucket !== undefined) return "a tree takes no bucket";
+  for (const [i, field] of tree.fields.entries()) {
+    const problem = sectionProblem(view, type, { field });
+    if (problem) return `level ${i + 1}: ${problem}`;
+    const v = validateFilter({ field, op: "is_null" }, view.schema, type);
+    const t = v.ok ? (v.filter as ResolvedCondition).field.type : null;
+    if (t !== null && LIST_TYPES.has(t)) return `level ${i + 1}: a tree level holds one value, not a list`;
+    if (i > 0 && t !== "entity") return `level ${i + 1}: every level below the top is a link`;
+  }
+  if (tree.scope && !validateFilter(tree.scope, view.schema, type).ok) return `the leaf link cannot be of type "${tree.leafType}"`;
+  return null;
+}
+
+/**
  * Counts per value for the filter panel's sections (ADR-0048). Section i counts the records
  * matching `filter` and the selection of every other section, so a section's counts ignore its own ticks.
  */
@@ -943,6 +974,11 @@ export async function facetCounts(
     if (!view.types.has(input.type)) throw new QueryError(`unknown entity type "${input.type}"`);
     const problem = sectionProblem(view, input.type, s);
     if (problem) throw new QueryError(`section ${i}: ${problem}`);
+    if (s.group !== undefined && (typeof s.group !== "string" || s.group === "")) throw new QueryError(`section ${i}: group must be a non-empty string`);
+    if (s.within !== undefined) {
+      const w = validateFilter(s.within, view.schema, input.type, { ...(input.timeZone ? { timeZone: input.timeZone } : {}) });
+      if (!w.ok) throw new QueryError(`section ${i} within: ${w.errors.map((e) => `${e.at || "/"} ${e.message}`).join("; ")}`);
+    }
     if (s.selection === undefined) continue;
     // Checked on its own first, so an error names the section rather than a position in the combined filter.
     const v = validateFilter(s.selection, view.schema, input.type, { ...(input.timeZone ? { timeZone: input.timeZone } : {}) });
@@ -950,9 +986,11 @@ export async function facetCounts(
   }
   // Sections whose effective filter is the same (the base and the same other selections) share one scan: every
   // section without a selection of its own sees all the selections, so with three ticked sections there are four.
+  // A section's own `within` narrows it alone; pieces of one group (a tree) do not apply each other's selection.
   const filterOf = (i: number): unknown => {
-    const others = sections.filter((o, j) => j !== i && o.selection !== undefined).map((o) => o.selection);
-    const parts = [...(input.filter !== undefined ? [input.filter] : []), ...others];
+    const me = sections[i]!;
+    const others = sections.filter((o, j) => j !== i && o.selection !== undefined && (me.group === undefined || o.group !== me.group)).map((o) => o.selection);
+    const parts = [...(input.filter !== undefined ? [input.filter] : []), ...others, ...(me.within !== undefined ? [me.within] : [])];
     return parts.length === 0 ? undefined : parts.length === 1 ? parts[0] : { and: parts };
   };
   const out: Record<string, FacetCounts> = {};

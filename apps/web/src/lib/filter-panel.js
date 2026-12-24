@@ -2,6 +2,7 @@
 // sections of a type (the studio setting `ui.filterSections`, else a ranking of the type's fields), the person's own
 // list, the values a date or number section offers.
 
+import { isTreeKey, parseTree, treeKey } from "/shared/filter/tree.ts";
 import { resolvePath } from "./field-paths.js";
 import { usedFields } from "./project-settings.js";
 
@@ -12,10 +13,13 @@ import { usedFields } from "./project-settings.js";
  * @typedef {import("./grid-state.js").GridState} GridState
  * @typedef {"day" | "week" | "month" | "year" | { width: number }} Bucket
  * @typedef {{ field: string, bucket?: Bucket }} SectionSpec `field` is a field or a path through single links
- * @typedef {"values" | "date" | "number" | "text"} SectionKind
- * @typedef {{ key: string, spec: SectionSpec, field: Field, label: string, kind: SectionKind, list: boolean }} Section
- *   `key`: the field path, which also keys its ticks in the grid state; `list`: a multi-value field, ticks match
- *   records holding any of the values
+ * @typedef {"values" | "date" | "number" | "text" | "tree"} SectionKind
+ * @typedef {import("/shared/filter/tree.ts").Tree} Tree
+ * @typedef {{ field: Field, path: string, label: string }} TreeLevel a tree level: the field it groups by, top first
+ * @typedef {{ key: string, spec: SectionSpec, field: Field, label: string, kind: SectionKind, list: boolean,
+ *   tree?: Tree, levels?: TreeLevel[] }} Section
+ *   `key`: the field path (a tree key for a tree, ADR-0094), which also keys its ticks in the grid state; `list`: a
+ *   multi-value field, ticks match records holding any of the values; `field` of a tree is its top level's
  */
 
 /** Field types whose values a section lists with counts. */
@@ -69,6 +73,7 @@ export function cleanSpec(raw) {
  * @returns {Section | null}
  */
 export function resolveSection(schema, type, spec) {
+  if (isTreeKey(spec.field)) return resolveTree(schema, type, spec.field);
   const path = resolvePath(schema, type.key, spec.field);
   if (!path) return null;
   const kind = sectionKind(path.field);
@@ -79,6 +84,94 @@ export function resolveSection(schema, type, spec) {
   // A date-time is counted in buckets only; without one its section has presets and a range, no value list.
   return { key: spec.field, spec, field: path.field, label: path.label, kind, list: LIST_TYPES.has(path.field.type) };
 }
+
+// --- Trees (ADR-0094) ------------------------------------------------------------------------------
+
+/** Single-value field types a tree level can group by; every level below the top is a link. */
+const TREE_TOP_TYPES = new Set(["entity", "status", "enum", "checkbox"]);
+/** The separator in a tree's label, top level first: "Episode › Sequence › Shot". */
+export const TREE_SEPARATOR_LABEL = " › ";
+
+/**
+ * Reads a tree section against the schema; null when a level cannot be followed, is hidden, or cannot be a level.
+ * @param {Schema} schema
+ * @param {EntityType} type
+ * @param {string} key
+ * @returns {Section | null}
+ */
+export function resolveTree(schema, type, key) {
+  const tree = parseTree(key);
+  if (!tree) return null;
+  /** @type {TreeLevel[]} */
+  const levels = [];
+  for (const [i, path] of tree.fields.entries()) {
+    const resolved = resolvePath(schema, type.key, path);
+    if (!resolved) return null;
+    const t = resolved.field.type;
+    if (i > 0 ? t !== "entity" : !TREE_TOP_TYPES.has(t)) return null;
+    const leaf = i === tree.fields.length - 1;
+    // A leaf read as one type ("entity:shot") is named after the type: "Shot", not "Link".
+    const linked = leaf && tree.leafType ? schema.entityTypes.find((x) => x.key === tree.leafType) : null;
+    if (leaf && tree.leafType && !linked) return null;
+    levels.push({ field: resolved.field, path, label: linked ? linked.label : resolved.field.label });
+  }
+  const top = /** @type {TreeLevel} */ (levels[0]);
+  return { key, spec: { field: key }, field: top.field, label: levels.map((l) => l.label).join(TREE_SEPARATOR_LABEL), kind: "tree", list: false, tree, levels };
+}
+
+/**
+ * The paths a section's counts read: its field, or every level of a tree (the panel's live signal watches them).
+ * @param {Section} s
+ * @returns {string[]}
+ */
+export function sectionPaths(s) {
+  return s.tree ? s.tree.fields : [s.key];
+}
+
+/**
+ * @typedef {{ path: string, type: EntityType, label: string }} TreeLeaf a link a tree can end with, read as one type
+ * @typedef {{ key: string, field: Field, next: EntityType | null }} TreeParent a field a level above can group by;
+ *   `next`: the type a single-target link leads to, so a level can go above it again
+ */
+
+/**
+ * The links a tree can be built down to: the type's own single links (not system ones), one per target type, so a
+ * polymorphic link names the type it is read as ("Link ▸ Shot").
+ * @param {Schema} schema
+ * @param {EntityType} type
+ * @returns {TreeLeaf[]}
+ */
+export function treeLeaves(schema, type) {
+  /** @type {TreeLeaf[]} */
+  const out = [];
+  for (const f of usedFields(type.fields)) {
+    if (f.builtin || f.type !== "entity") continue;
+    const targets = f.targets ?? f.settings?.targets ?? [];
+    for (const k of targets) {
+      const t = schema.entityTypes.find((x) => x.key === k);
+      if (t) out.push({ path: targets.length > 1 ? `${f.key}:${k}` : f.key, type: t, label: targets.length > 1 ? `${f.label} ▸ ${t.label}` : f.label });
+    }
+  }
+  return out;
+}
+
+/**
+ * The fields of a type that a level above it can group by: links, statuses, choices, checkboxes (not system fields).
+ * @param {Schema} schema
+ * @param {EntityType} type
+ * @returns {TreeParent[]}
+ */
+export function treeParents(schema, type) {
+  return usedFields(type.fields)
+    .filter((f) => !f.builtin && TREE_TOP_TYPES.has(f.type))
+    .map((f) => {
+      const targets = f.type === "entity" ? (f.targets ?? f.settings?.targets ?? []) : [];
+      const next = targets.length === 1 ? (schema.entityTypes.find((x) => x.key === targets[0]) ?? null) : null;
+      return { key: f.key, field: f, next };
+    });
+}
+
+export { treeKey };
 
 /**
  * The type's own fields that can be sections, in schema order (system fields left out).

@@ -2,7 +2,7 @@
 // personal or shared, for one project or all. Changes are journaled as "_view" events.
 
 import type pg from "pg";
-import { validateFilter, type ResolvedCondition } from "@coreline/shared";
+import { isTreeKey, parseTree, validateFilter, type ResolvedCondition } from "@coreline/shared";
 import type { Access } from "../auth/permissions.ts";
 import { appendEvents, inTransaction, notifyEvents } from "../journal.ts";
 import type { LoadedSchema } from "../meta/meta.ts";
@@ -207,8 +207,17 @@ function checkLayout(layout: unknown, usable: (path: unknown) => boolean, hasRol
     }
   }
   // The thumbnail column is the page's own, not a field.
-  for (const path of named) if (path !== "@thumbnail" && !usable(path)) throw new ViewError(400, `unknown field in layout "${String(path)}"`);
+  for (const path of named) if (path !== "@thumbnail" && !treeAware(usable)(path)) throw new ViewError(400, `unknown field in layout "${String(path)}"`);
   if (l.filter !== undefined && l.filter !== null && !validFilter(l.filter)) throw new ViewError(400, "invalid filter in layout");
+}
+
+/** A field check that also reads a tree section's key (ADR-0094): usable when every level of the tree is. */
+function treeAware(usable: (path: unknown) => boolean): (path: unknown) => boolean {
+  return (path) => {
+    if (!isTreeKey(path)) return usable(path);
+    const tree = parseTree(path);
+    return tree !== null && tree.fields.every(usable);
+  };
 }
 
 /** The keys of an object whose names pass a check. */
@@ -226,7 +235,8 @@ export function readerDefinition(d: ViewDefinition, access: Access, type: string
   if (typeof d !== "object" || d === null) return { definition: d, fits: true };
   const usable = usableFor(access, type);
   const valid = (filter: unknown) => filter === undefined || filter === null || validateFilter(filter, access.schema.schema, type, { me: access.user.person, myProjects: access.myProjects }).ok;
-  const own = (k: unknown) => k === "@thumbnail" || usable(k);
+  // Panel sections and their ticks may name a tree (ADR-0094): every level must be usable.
+  const own = (k: unknown) => k === "@thumbnail" || treeAware(usable)(k);
   const out: ViewDefinition = { ...d };
   if (Array.isArray(d.fields)) out.fields = d.fields.filter(usable);
   // Path columns by their path; other kinds (summaries, steps, rollups) are checked when the view's rows are read.

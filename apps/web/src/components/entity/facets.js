@@ -6,13 +6,15 @@
 // A section's counts leave out its own ticks, so the other values stay countable. All open sections are counted in
 // one request (the batch form of /api/group-counts).
 // Section kinds: values (choices, links, lists, through link paths too), dates (presets, periods with counts, a
-// range), numbers (bands with counts when the section has a bucket, a range) and text ("contains").
+// range), numbers (bands with counts when the section has a bucket, a range), text ("contains") and trees (ADR-0094:
+// Episode > Sequence > Shot, each node ticked like a value, children counted when the node is opened).
 
 import { t } from "../../i18n/index.js";
 import { api, errorMessageKey } from "../../lib/api.js";
 import { h, render } from "../../lib/dom.js";
 import { PATH_SEPARATOR, pathChoices, resolvePath } from "../../lib/field-paths.js";
-import { DATE_PRESETS, LIST_TYPES, bucketRange, changeSections, panelSections, sectionKind, watchSpec } from "../../lib/filter-panel.js";
+import { treeNodeCondition } from "/shared/filter/tree.ts";
+import { DATE_PRESETS, LIST_TYPES, TREE_SEPARATOR_LABEL, bucketRange, changeSections, panelSections, sectionKind, sectionPaths, treeKey, treeLeaves, treeParents, watchSpec } from "../../lib/filter-panel.js";
 import { formatValue } from "../../lib/format.js";
 import { clearedFilters, countConditions, facetCondition, viewFilter } from "../../lib/grid-state.js";
 import { NAMES_EVENT, links } from "../../lib/links.js";
@@ -51,6 +53,19 @@ const MAX_BATCH = 20;
 const STALE_MS = 1000;
 /** Typing in a text or range box filters after this pause. */
 const TYPING_MS = 400;
+/** Nodes of one tree level shown before "Show more". */
+const TREE_PAGE = 50;
+/** Open nodes of one tree whose children are counted (the rest of a request's room goes to the tree's top level). */
+const TREE_OPEN = MAX_BATCH - 1;
+/** Levels a tree built in the picker may have, the leaf included (the server's limit, ADR-0094). */
+const TREE_LEVELS = 4;
+
+/**
+ * A tree node's id within its tree: its level and value.
+ * @param {number} level
+ * @param {unknown} value
+ */
+const nodeId = (level, value) => `${level}:${JSON.stringify(value ?? null)}`;
 
 /**
  * An instant as a datetime-local input shows it: the reader's local wall time, to the minute.
@@ -124,6 +139,14 @@ export function createFacets(o) {
   const limits = {};
   /** @type {Record<string, string>} */
   const searches = {};
+  /** Open tree nodes per tree section (ADR-0094), by node id. @type {Record<string, Map<string, { level: number, value: unknown }>>} */
+  const expanded = {};
+  /** Counts of the children of open tree nodes, per tree section and node id. @type {Record<string, Record<string, { groups: { value: unknown, count: number }[], truncated: boolean }>>} */
+  const kids = {};
+  /** The tree node that takes the focus (roving tabindex), per tree section. @type {Record<string, string>} */
+  const treeFocus = {};
+  /** Open nodes whose children have been loading long enough to say so. @type {Set<string>} */
+  const slow = new Set();
   /** Inputs kept across redraws, so typing is never cut by a refresh. @type {Record<string, HTMLInputElement>} */
   const inputs = {};
   /** @type {Record<string, ReturnType<typeof setTimeout>>} */
@@ -157,10 +180,52 @@ export function createFacets(o) {
 
   /** What a section is counted by: dates always in periods, numbers only when the section has a band width. */
   const countable = (/** @type {Section} */ s) => {
-    if (s.kind === "values") return {};
+    if (s.kind === "values" || s.kind === "tree") return {};
     if (s.kind === "date") return { bucket: s.spec.bucket ?? DATE_BUCKET };
     if (s.kind === "number" && s.spec.bucket) return { bucket: s.spec.bucket };
     return null;
+  };
+
+  /**
+   * The open nodes of a tree whose children are counted: those shown, every node above them open too, walked from
+   * the counts already known; at most TREE_OPEN, top first.
+   * @param {Section} s
+   * @returns {{ id: string, level: number, value: unknown }[]}
+   */
+  const openNodes = (s) => {
+    const open = expanded[s.key];
+    const tree = s.tree;
+    if (!open?.size || !tree) return [];
+    /** @type {{ id: string, level: number, value: unknown }[]} */
+    const out = [];
+    const walk = (/** @type {{ value: unknown }[]} */ groups, /** @type {number} */ level) => {
+      if (level >= tree.fields.length - 1) return;
+      for (const g of groups) {
+        const id = nodeId(level, g.value);
+        if (!open.has(id) || out.length >= TREE_OPEN) continue;
+        out.push({ id, level, value: g.value });
+        walk(kids[s.key]?.[id]?.groups ?? [], level + 1);
+      }
+    };
+    walk(options[s.key]?.groups ?? [], 0);
+    return out;
+  };
+
+  /**
+   * What one section sends to /group-counts (ADR-0048): itself, or for a tree (ADR-0094) its top level and one piece
+   * per open node, all in one group so the tree's own ticks are left out of each of them.
+   * @param {Section} s
+   * @param {Record<string, unknown[]>} ticks
+   * @returns {Record<string, unknown>[]}
+   */
+  const pieces = (s, ticks) => {
+    const selection = ticks[s.key]?.length ? facetCondition(s.key, ticks[s.key] ?? [], s.list) : null;
+    const tree = s.tree;
+    if (!tree) return [{ key: s.key, field: s.key, ...countable(s), ...(selection ? { selection } : {}) }];
+    return [
+      { key: s.key, field: tree.fields[0], group: s.key, ...(tree.scope ? { within: tree.scope } : {}), ...(selection ? { selection } : {}) },
+      ...openNodes(s).map((n) => ({ key: `${s.key}#${n.id}`, field: tree.fields[n.level + 1], group: s.key, within: treeNodeCondition(tree, n.level, n.value) })),
+    ];
   };
 
   /** The newest request per section: a late answer for an older filter must not overwrite newer counts. @type {Record<string, number>} */
@@ -190,10 +255,7 @@ export function createFacets(o) {
         type: o.type.key,
         ...(filter ? { filter } : {}),
         timeZone,
-        sections: part.map((s) => {
-          const selection = ticks[s.key]?.length ? facetCondition(s.key, ticks[s.key] ?? [], s.list) : null;
-          return { key: s.key, field: s.key, ...countable(s), ...(selection ? { selection } : {}) };
-        }),
+        sections: part.flatMap((s) => pieces(s, ticks)),
       };
       return /** @type {Promise<{ sections: Record<string, { groups: { value: unknown, count: number }[], truncated: boolean }> }>} */ (api("POST", "/group-counts", body));
     };
@@ -206,6 +268,16 @@ export function createFacets(o) {
           delete failed[s.key];
           const one = res.sections[s.key];
           if (one) options[s.key] = { groups: one.groups, truncated: Boolean(one.truncated) };
+          // A tree's open nodes: the children counted now replace the ones before (nodes no longer shown are dropped).
+          if (s.tree) {
+            /** @type {Record<string, { groups: { value: unknown, count: number }[], truncated: boolean }>} */
+            const mine = {};
+            for (const id of openNodes(s).map((n) => n.id)) {
+              const r = res.sections[`${s.key}#${id}`];
+              if (r) mine[id] = { groups: r.groups, truncated: Boolean(r.truncated) };
+            }
+            kids[s.key] = mine;
+          }
         }
       } catch (e) {
         // One section the server refuses must not hide the others' counts: a failed request is asked again one
@@ -217,8 +289,20 @@ export function createFacets(o) {
         for (const s of part) if (fresh(s)) failed[s.key] = t(errorMessageKey(e));
       }
     };
+    // A request holds at most MAX_BATCH pieces; a tree's pieces stay in one request, so its own ticks are left out
+    // of all of them and applied to the request's other sections.
+    /** @type {Section[][]} */
     const parts = [];
-    for (let i = 0; i < open.length; i += MAX_BATCH) parts.push(open.slice(i, i + MAX_BATCH));
+    let room = 0;
+    for (const s of open) {
+      const size = s.tree ? 1 + openNodes(s).length : 1;
+      if (!parts.length || room < size) {
+        parts.push([]);
+        room = MAX_BATCH;
+      }
+      /** @type {Section[]} */ (parts[parts.length - 1]).push(s);
+      room -= size;
+    }
     await Promise.all(parts.map(count));
     if (!destroyed) draw();
   };
@@ -255,7 +339,7 @@ export function createFacets(o) {
   };
   const watch = () => {
     if (destroyed) return;
-    const spec = watchSpec(o.type.key, sections().map((s) => s.key), viewFilter(o.state(), o.projectId, o.extra, isList), typeOnly);
+    const spec = watchSpec(o.type.key, sections().flatMap(sectionPaths), viewFilter(o.state(), o.projectId, o.extra, isList), typeOnly);
     const key = JSON.stringify(spec);
     if (unwatch && key === watched) return;
     unwatch?.();
@@ -386,10 +470,44 @@ export function createFacets(o) {
     }
     return items.length ? items : [{ label: t("filter.nothingToAdd"), disabled: true }];
   };
+  /**
+   * Trees (ADR-0094), built from the schema's links: a link of the page's type is the bottom level, then each level
+   * above is a field of the record one level down (a link, a status, a choice), up to TREE_LEVELS levels.
+   * @returns {import("../../ui/popover.js").MenuItem[]}
+   */
+  const treeItems = () => {
+    const shown = new Set(sections().map((s) => s.key));
+    /**
+     * @param {string} leaf
+     * @param {string[]} parents parent keys chosen so far, going up
+     * @param {EntityType} type the type whose fields the next level up groups by
+     * @param {string[]} labels level labels so far, the leaf first
+     * @returns {import("../../ui/popover.js").MenuItem[]}
+     */
+    const above = (leaf, parents, type, labels) => {
+      /** @type {import("../../ui/popover.js").MenuItem[]} */
+      const items = [];
+      for (const p of treeParents(o.schema, type)) {
+        const key = treeKey(leaf, [...parents, p.key]);
+        const name = [p.field.label, ...labels].join(TREE_SEPARATOR_LABEL);
+        if (!shown.has(key)) items.push({ label: name, onSelect: () => addSection({ field: key }) });
+        const next = p.next;
+        if (next && parents.length + 2 < TREE_LEVELS) items.push({ label: `${name}${TREE_SEPARATOR_LABEL}…`, submenu: () => above(leaf, [...parents, p.key], next, [p.field.label, ...labels]) });
+      }
+      return items.length ? items : [{ label: t("filter.nothingToAdd"), disabled: true }];
+    };
+    const leaves = treeLeaves(o.schema, o.type);
+    return leaves.length ? leaves.map((l) => ({ label: `${l.label}${PATH_SEPARATOR}…`, submenu: () => above(l.path, [], l.type, [l.type.label]) })) : [{ label: t("filter.noTrees"), disabled: true }];
+  };
   const openAdd = (/** @type {Element} */ anchor) => {
     openMenu({
       anchor,
-      items: [...pickerItems(o.type, "", 0), ...(o.sections?.() ? [{ separator: true }, { label: t("filter.resetSections"), onSelect: resetSections }] : [])],
+      items: [
+        ...pickerItems(o.type, "", 0),
+        { separator: true },
+        { label: t("filter.addTree"), icon: "tree", submenu: treeItems },
+        ...(o.sections?.() ? [{ separator: true }, { label: t("filter.resetSections"), onSelect: resetSections }] : []),
+      ],
     });
   };
 
@@ -466,6 +584,219 @@ export function createFacets(o) {
   };
 
   /**
+   * Opens or closes a tree node; an opened node's children are counted (the top level and the other open nodes come
+   * from the server's counts cache, ADR-0048).
+   * @param {Section} s
+   * @param {number} level
+   * @param {unknown} value
+   */
+  const toggleNode = (s, level, value) => {
+    const open = (expanded[s.key] ??= new Map());
+    const id = nodeId(level, value);
+    if (open.has(id)) open.delete(id);
+    else {
+      open.set(id, { level, value });
+      const wait = `${s.key}#${id}`;
+      setTimeout(() => {
+        if (destroyed || !expanded[s.key]?.has(id) || kids[s.key]?.[id]) return;
+        slow.add(wait);
+        draw();
+      }, 300);
+      void load([s]).then(() => slow.delete(wait));
+    }
+    treeFocus[s.key] = id;
+    draw();
+  };
+
+  /**
+   * A tree section (ADR-0094): its nodes as one flat list of tree items (`aria-level`), the top level first and each
+   * open node's children under it, every node with its count and a tick like a value's. A node ticked while its
+   * parent is not open (a saved view, a shared link) is listed above the tree, so no tick filters out of sight.
+   * Keys: arrows move and open or close, Home / End, Space or Enter ticks (with Ctrl, collected), as in the
+   * WAI-ARIA tree pattern.
+   * @param {Section} s
+   */
+  const treeBody = (s) => {
+    const tree = /** @type {NonNullable<Section["tree"]>} */ (s.tree);
+    const levels = /** @type {NonNullable<Section["levels"]>} */ (s.levels);
+    if (failed[s.key]) return [h("p", { class: "ct-form__error ct-facets__loading" }, failed[s.key])];
+    const got = options[s.key];
+    if (!got) return [h("p", { class: "ct-muted ct-facets__loading" }, t("app.loading"))];
+    const chosen = /** @type {{ level: number, value: unknown }[]} */ ((current()[s.key] ?? []).filter((v) => v && typeof v === "object" && Number.isInteger(/** @type {any} */ (v).level)));
+    const isOn = (/** @type {number} */ level, /** @type {unknown} */ value) => chosen.some((v) => v.level === level && same(v.value ?? null, value ?? null));
+    const last = tree.fields.length - 1;
+    const label = (/** @type {number} */ level, /** @type {unknown} */ value) => facetLabel(o.schema, /** @type {Field} */ (levels[level]?.field), value);
+    /** Ticked nodes drawn in the tree. @type {Set<string>} */
+    const drawn = new Set();
+    /** @type {HTMLElement[]} */
+    const rows = [];
+    const open = expanded[s.key];
+    const focusId = treeFocus[s.key];
+    /**
+     * @param {{ value: unknown, count: number }[]} groups
+     * @param {number} level
+     * @param {boolean} covered a node above is ticked: these records are already in
+     * @param {boolean} truncated
+     * @param {string} parent the parent's node id ("" at the top)
+     */
+    const walk = (groups, level, covered, truncated, parent) => {
+      const pageKey = `${s.key}#${parent}`;
+      const limit = limits[pageKey] ?? TREE_PAGE;
+      groups.slice(0, limit).forEach((g, i) => {
+        const id = nodeId(level, g.value);
+        const leaf = level === last;
+        const isOpen = !leaf && Boolean(open?.has(id));
+        const on = isOn(level, g.value);
+        if (on) drawn.add(id);
+        const name = label(level, g.value);
+        const row = h(
+          "div",
+          {
+            class: `ct-tree__item${g.count === 0 && !on ? " ct-check-item--empty" : ""}${covered && !on ? " ct-tree__item--covered" : ""}`,
+            role: "treeitem",
+            "aria-level": level + 1,
+            "aria-setsize": Math.min(groups.length, limit),
+            "aria-posinset": i + 1,
+            "aria-checked": String(on),
+            "aria-expanded": leaf ? null : String(isOpen),
+            "data-tree": s.key,
+            "data-node": id,
+            tabindex: "-1",
+            style: `--ct-tree-level:${level}`,
+            onclick: (/** @type {Event} */ e) => {
+              treeFocus[s.key] = id;
+              toggle(s, { level, value: g.value ?? null }, /** @type {MouseEvent} */ (e));
+            },
+          },
+          leaf
+            ? h("span", { class: "ct-tree__toggle ct-tree__toggle--leaf", "aria-hidden": "true" })
+            : h(
+                "span",
+                {
+                  class: "ct-tree__toggle",
+                  "aria-hidden": "true",
+                  title: t(isOpen ? "filter.treeCollapse" : "filter.treeExpand", { name }),
+                  onclick: (/** @type {Event} */ e) => {
+                    e.stopPropagation();
+                    toggleNode(s, level, g.value ?? null);
+                  },
+                },
+                icon("chevron-right", { class: isOpen ? "ct-tree__arrow ct-tree__arrow--open" : "ct-tree__arrow" }),
+              ),
+          icon(on || covered ? "checked" : "unchecked", { class: on ? "ct-check-item__box ct-check-item__box--on" : "ct-check-item__box" }),
+          h("span", { class: "ct-check-item__label" }, name),
+          h("span", { class: "ct-check-item__badge" }, String(g.count)),
+        );
+        rows.push(row);
+        if (!isOpen) return;
+        const k = kids[s.key]?.[id];
+        if (k) walk(k.groups, level + 1, covered || on, k.truncated, id);
+        // "Loading…" only once the wait is long enough to be seen (docs/ui-states.md rule 9).
+        else if (slow.has(`${s.key}#${id}`)) rows.push(h("div", { class: "ct-muted ct-tree__note", style: `--ct-tree-level:${level + 1}` }, t("app.loading")));
+      });
+      if (groups.length > limit)
+        rows.push(
+          h(
+            "button",
+            {
+              type: "button",
+              class: "ct-link-button ct-facets__more ct-tree__note",
+              style: `--ct-tree-level:${level}`,
+              onclick: () => {
+                limits[pageKey] = limit + TREE_PAGE;
+                draw();
+              },
+            },
+            icon("plus", { size: 12 }),
+            t("filter.showMore", { count: groups.length - limit }),
+          ),
+        );
+      if (truncated) rows.push(h("p", { class: "ct-muted ct-tree__note", style: `--ct-tree-level:${level}` }, t("filter.treeTruncated")));
+    };
+    walk(got.groups, 0, false, got.truncated, "");
+    // The roving tab stop: the node last moved to, else the first.
+    const stop = rows.find((r) => r.dataset.node === focusId) ?? rows.find((r) => r.dataset.node);
+    stop?.setAttribute("tabindex", "0");
+    const hidden = chosen.filter((v) => !drawn.has(nodeId(v.level, v.value)));
+    return [
+      hidden.length
+        ? h(
+            "div",
+            { class: "ct-tree__hidden", role: "group", "aria-label": t("filter.treeSelected") },
+            hidden.map((v) => checkItem({ checked: true, label: `${levels[v.level]?.label ?? ""}: ${label(v.level, v.value)}`, onclick: (e) => toggle(s, { level: v.level, value: v.value ?? null }, e) })),
+          )
+        : null,
+      rows.length
+        ? h("div", { class: "ct-tree", role: "tree", "aria-label": s.label, "aria-multiselectable": "true", onkeydown: (/** @type {Event} */ e) => treeKey_(s, /** @type {KeyboardEvent} */ (e)) }, rows)
+        : h("p", { class: "ct-muted ct-facets__loading" }, t("grid.empty")),
+    ];
+  };
+
+  /**
+   * The tree's keys (WAI-ARIA tree pattern) on its flat list of items.
+   * @param {Section} s
+   * @param {KeyboardEvent} e
+   */
+  const treeKey_ = (s, e) => {
+    const el = /** @type {HTMLElement | null} */ (e.target instanceof HTMLElement ? e.target.closest("[role=treeitem]") : null);
+    const list = /** @type {HTMLElement} */ (e.currentTarget);
+    if (!el) return;
+    const items = /** @type {HTMLElement[]} */ ([...list.querySelectorAll("[role=treeitem]")]);
+    const at = items.indexOf(el);
+    const level = Number(el.getAttribute("aria-level"));
+    const move = (/** @type {HTMLElement | undefined} */ to) => {
+      if (!to) return;
+      e.preventDefault();
+      for (const x of items) x.setAttribute("tabindex", x === to ? "0" : "-1");
+      treeFocus[s.key] = to.dataset.node ?? "";
+      to.focus();
+    };
+    const node = () => {
+      const id = el.dataset.node ?? "";
+      const split = id.indexOf(":");
+      return { level: Number(id.slice(0, split)), value: JSON.parse(id.slice(split + 1)) };
+    };
+    switch (e.key) {
+      case "ArrowDown":
+        return move(items[at + 1]);
+      case "ArrowUp":
+        return move(items[at - 1]);
+      case "Home":
+        return move(items[0]);
+      case "End":
+        return move(items[items.length - 1]);
+      case "ArrowRight": {
+        const state = el.getAttribute("aria-expanded");
+        if (state === "false") {
+          e.preventDefault();
+          const n = node();
+          return toggleNode(s, n.level, n.value);
+        }
+        if (state === "true" && Number(items[at + 1]?.getAttribute("aria-level")) === level + 1) return move(items[at + 1]);
+        return;
+      }
+      case "ArrowLeft": {
+        if (el.getAttribute("aria-expanded") === "true") {
+          e.preventDefault();
+          const n = node();
+          return toggleNode(s, n.level, n.value);
+        }
+        for (let i = at - 1; i >= 0; i--) if (Number(items[i]?.getAttribute("aria-level")) === level - 1) return move(items[i]);
+        return;
+      }
+      case " ":
+      case "Enter": {
+        e.preventDefault();
+        const n = node();
+        treeFocus[s.key] = el.dataset.node ?? "";
+        // A keyboard tick with Ctrl held is collected like a click with Ctrl, and applied when Ctrl is released.
+        return toggle(s, n, /** @type {MouseEvent} */ (/** @type {unknown} */ (e)));
+      }
+      default:
+    }
+  };
+
+  /**
    * A period's or band's label: "Week of Dec 7, 2026", "Dec 2026", "10 – 15".
    * @param {Section} s
    * @param {unknown} value
@@ -531,6 +862,7 @@ export function createFacets(o) {
       return [box];
     }
     if (s.kind === "values") return valueList(s);
+    if (s.kind === "tree") return treeBody(s);
     const chosen = current()[s.key] ?? [];
     return [
       // Date presets: OR-ed with the section's other ticks, like any value.
@@ -549,6 +881,8 @@ export function createFacets(o) {
     if (destroyed) return;
     // Whatever had the focus inside the panel gets it back after the redraw (inputs are kept, not rebuilt).
     const focused = box.contains(document.activeElement) ? /** @type {HTMLElement} */ (document.activeElement) : null;
+    // A tree item is drawn anew: it is found again by its tree and node.
+    const focusedNode = focused?.dataset.node !== undefined ? { tree: focused.dataset.tree, node: focused.dataset.node } : null;
     const state = o.state();
     const any = activeFilterCount(state) > 0;
     const list = sections();
@@ -637,6 +971,10 @@ export function createFacets(o) {
       ),
     );
     if (focused && focused.isConnected && document.activeElement !== focused) focused.focus();
+    else if (focusedNode) {
+      const again = /** @type {HTMLElement[]} */ ([...box.querySelectorAll("[data-node]")]).find((x) => x.dataset.tree === focusedNode.tree && x.dataset.node === focusedNode.node);
+      again?.focus();
+    }
   };
 
   window.addEventListener("keyup", applyStaged);

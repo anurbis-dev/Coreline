@@ -205,6 +205,13 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     assert.deepEqual(sections.sections.status.groups.map((g: { value: string }) => g.value), ["fin", "wtg"]);
     assert.deepEqual(sections.sections.assignees, { groups: [{ value: { type: "person", id: 1 }, count: 1 }], total: 1, truncated: false });
     assert.equal((await cli("admin", ["group", "task", "cost", "--bucket", "fortnight"])).code, EXIT.usage);
+    // A Filters panel tree with counts (ADR-0094): the project's name, then the project, each node with its count.
+    const tree = await ok("admin", ["tree", "task", "project>name"]);
+    assert.deepEqual(tree.levels, ["project.name", "project"]);
+    assert.equal(tree.nodes.length, 1);
+    assert.deepEqual(tree.nodes[0].children.map((n: { value: { type: string }; count: number }) => [n.value.type, n.count]), [["project", tree.nodes[0].count]]);
+    assert.equal((await ok("admin", ["tree", "task", "project>name", "--depth", "1"])).nodes[0].children, undefined);
+    assert.equal((await cli("admin", ["tree", "task", "status"])).code, EXIT.usage);
     // Summaries (ADR-0048): --agg FIELD:OP[:VALUES], --group PATH[:BUCKET].
     const summary = await ok("admin", ["aggregate", "task", "--agg", "count", "--agg", "cost:sum", "--agg", "status:percent:fin", "--group", "cost:5"]);
     assert.deepEqual(summary.values, { count: 2, "cost:sum": 16, "status:percent": 50 });
