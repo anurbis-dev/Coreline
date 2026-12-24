@@ -37,6 +37,7 @@ Option 3.
 - **Group by and summaries (ADR-0048 amendment of ADR-0070):** grouped as a link (id and type), so group headers show the record's name.
 - **Not sortable,** like every link.
 - **Not a path hop.** A filter, sort, column or formula path cannot continue past a computed link (`latest_version.status`): the shared validator, the formula checker and the web path picker refuse it. A hop through a computed link would need the hop chain in four compilers (filter, sort, aggregate, formula) and the realtime dependency set of the hop; it is a separate step if studios ask. `latest_version_code` and `latest_version_status` (ADR-0096) cover the common columns.
+- **Nothing looks records up by a computed link:** it has no stored value. `related` filters and automation triggers or targets, summary and step columns, rollups and thumbnail `latest` sources refuse one as their `via` (400), as `query.via` already did.
 - A formula may test `isblank({latest_version})`.
 
 ### Thumbnail
@@ -48,9 +49,8 @@ Option 3.
 ### Realtime (rule 5)
 
 - As for every query field: no values in deltas; a visible change of the child type (a new version, an edit, a delete or a move to Trash) sends `columns_stale`; the thumbnail column depends on the child type and the child type's thumbnail sources. The client re-reads the field and the thumbnail for its visible rows.
-- **Two fixes in the hub that this needs:**
-  - The check "a change the reader may see" read live records only, so a visible latest version moved to Trash sent nothing: it now reads deleted records too (the row condition still applies to them).
-  - Column dependency types (summary, path and thumbnail columns, ADR-0020, ADR-0028) sent `columns_stale` on any change of the type, hidden records included. They now go through the same check, so a notice never reveals activity on a hidden record (rule 3).
+- **A fix in the hub that this needs:** the check "a change the reader may see", behind query field notices, read live records only, so a visible latest version moved to Trash sent nothing. It now reads deleted records too (the row condition still applies to them).
+- Extra columns (the thumbnail column, like summary and path columns, ADR-0020) keep their rule: any change of a type they depend on marks them stale, since a record that just left the reader's view changes them too.
 - **Known limit, as for every query field:** a record that leaves the reader's visibility (a version made private) changes their latest record without a notice, until the next visible change or a reload.
 - Agent sync carries no computed values (ADR-0070): unchanged.
 

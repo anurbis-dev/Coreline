@@ -23,6 +23,7 @@ export function rollupProblem(schema: LoadedSchema, parentType: string, parent: 
   if (!child) return `unknown entity type "${r.type}"`;
   const via = child.fields.get(r.via);
   if (!via || (via.def.type !== "entity" && via.def.type !== "multi_entity") || !via.def.targets?.includes(parentType)) return `"${r.type}.${r.via}" is not a link to "${parentType}"`;
+  if (via.def.computed) return `"${r.type}.${r.via}" is a computed link; rollups go through stored links`;
   const field = child.fields.get(r.field);
   if (!field || (field.def.type !== "status" && field.def.type !== "enum")) return `"${r.type}.${r.field}" is not a status or choice field`;
   if (field.def.computed) return `"${r.type}.${r.field}" is a computed field; rollups read stored fields`;

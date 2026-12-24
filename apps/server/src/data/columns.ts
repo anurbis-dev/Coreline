@@ -237,8 +237,9 @@ function summaryColumn(
   const child = access.schema.types.get(s.type);
   if (!child) throw new QueryError(`${at}: unknown entity type "${s.type}"`);
   const via = child.fields.get(s.via);
-  if (!via || (via.def.type !== "entity" && via.def.type !== "multi_entity") || !via.def.targets?.includes(parentType))
-    throw new QueryError(`${at}: "${s.type}.${s.via}" is not a link to "${parentType}"`);
+  // A computed link (a query field's latest record, ADR-0097) has no stored value to group by.
+  if (!via || via.def.computed || (via.def.type !== "entity" && via.def.type !== "multi_entity") || !via.def.targets?.includes(parentType))
+    throw new QueryError(`${at}: "${s.type}.${s.via}" is not a stored link to "${parentType}"`);
   let field: FieldDef | null = null;
   if (s.op !== "count") {
     const f = s.field ? child.fields.get(s.field) : undefined;
@@ -375,10 +376,10 @@ function stepTasksColumn(pool: pg.Pool, schema: LoadedSchema, access: Access, pa
   const child = typeof s.type === "string" ? access.schema.types.get(s.type) : undefined;
   if (!child) throw new QueryError(`${at}: unknown entity type "${String(s.type)}"`);
   const via = typeof s.via === "string" ? child.fields.get(s.via) : undefined;
-  if (!via || via.def.type !== "entity" || !via.def.targets?.includes(parentType)) throw new QueryError(`${at}: "${s.type}.${String(s.via)}" is not a single link to "${parentType}"`);
+  if (!via || via.def.computed || via.def.type !== "entity" || !via.def.targets?.includes(parentType)) throw new QueryError(`${at}: "${s.type}.${String(s.via)}" is not a single link to "${parentType}"`);
   const step = typeof s.step === "string" ? child.fields.get(s.step) : undefined;
   // One target type, so a step id names one record (a link to steps or departments could repeat an id).
-  if (!step || step.def.type !== "entity" || step.def.targets?.length !== 1) throw new QueryError(`${at}: "${s.type}.${String(s.step)}" is not a single link to one type`);
+  if (!step || step.def.computed || step.def.type !== "entity" || step.def.targets?.length !== 1) throw new QueryError(`${at}: "${s.type}.${String(s.step)}" is not a single link to one type`);
   if (!Array.isArray(s.fields) || s.fields.length > 50 || s.fields.some((f) => typeof f !== "string")) throw new QueryError(`${at}: fields must be a list of at most 50 field keys`);
   // Fields the reader may not see, and unknown ones, are left out alike: the answer does not tell them apart.
   const fields = s.fields.filter((f) => child.fields.has(f));
@@ -519,7 +520,10 @@ function thumbnailColumn(
         const col = summaryColumn(pool, schema, access, type, key, { type: l.type, via: l.via, op: "latest", field: l.field, filter, ...(l.sort ? { sort: l.sort } : {}) }, i, timeZone);
         parts.push(fromFiles(col.dependsOn, async (ids, records) => new Map([...(await col.compute(ids, records))].map(([id, v]) => [id, (v as { value?: unknown } | null)?.value]))));
       } else {
-        parts.push(linkedThumbnail(pool, schema, access, view, source.link, key, timeZone, pictures, depth));
+        const part = linkedThumbnail(pool, schema, access, view, source.link, key, timeZone, pictures, depth);
+        // A query field's latest record (ADR-0097) also changes with what the field reads.
+        if (view.fields.get(source.link)?.def.computed) part.dependsOn = [...part.dependsOn, ...computedFieldTypes(schema, access, type, source.link)];
+        parts.push(part);
       }
     } catch (err) {
       // The schema changed since the sources were set, or the reader may not see this source.

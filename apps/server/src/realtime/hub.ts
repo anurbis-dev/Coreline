@@ -686,10 +686,7 @@ export class RealtimeHub {
           return changed.some((id) => v.has(id));
         };
         if (sub.columns || sub.queryTypes.size || sub.formulaOwn) {
-          // Only changes the reader may see (rule 3): a change of a hidden record cannot change a column read with their
-          // access, and noticing it would reveal activity on hidden records.
-          const types: string[] = [];
-          for (const t of sub.columns ? sub.columnTypes : []) if (await seenChange(t)) types.push(t);
+          const types = [...(sub.columns ? sub.columnTypes : [])].filter((t) => (byType.get(t) ?? []).some((x) => x.seq > sub.fromSeq));
           // Query field values (ADR-0070) are not in deltas: the client re-reads them for its visible rows, after a
           // visible change of what they count, or after an edit of the row itself (its delta carries none).
           for (const t of sub.queryTypes) if (!types.includes(t) && (await seenChange(t))) types.push(t);

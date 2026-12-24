@@ -147,6 +147,12 @@ describe("latest record query fields (ADR-0097)", { skip: skipWithoutDb }, () =>
     assert.equal((await call("admin", "POST", "/api/query", { type: "shot", filter: { field: "latest_version.code", op: "is", value: "v2" } })).status, 400);
     assert.equal((await call("admin", "POST", "/api/query", { type: "shot", columns: [{ path: "latest_version.code" }] })).status, 400);
     await assert.rejects(meta.createField(null, "shot", { key: "f", label: "F", type: "text", settings: { formula: "{latest_version.code}" } } as never), MetaError);
+    // Nothing looks records up by a computed link: related filters, summaries, step columns, thumbnail sources.
+    const versions = (body: Record<string, unknown>) => call("admin", "POST", "/api/query", { type: "version", ...body });
+    assert.equal((await versions({ filter: { related: "shot.latest_version", match: "any" } })).status, 400);
+    assert.equal((await versions({ columns: [{ summary: { type: "shot", via: "latest_version", op: "count" } }] })).status, 400);
+    assert.equal((await versions({ columns: [{ stepTasks: { type: "shot", via: "latest_version", step: "latest_version", fields: [] } }] })).status, 400);
+    assert.equal((await call("admin", "PATCH", "/api/schema/entity-types/version", { thumbnail: [{ latest: { type: "shot", via: "latest_version", field: "code" } }] })).status, 400);
   });
 
   test("the thumbnail of the linked record, for the page, through the reader's access", async () => {
@@ -218,11 +224,12 @@ describe("latest record query fields (ADR-0097)", { skip: skipWithoutDb }, () =>
       const back = await call("ann", "POST", "/api/columns", { type: "shot", ids: [ids.s2], columns: [{ field: "latest_version" }] });
       assert.equal(back.body.values[ids.s2!].latest_version, null);
 
-      // A private version is not Ann's: nothing reaches her.
+      // A private version is not Ann's: her query fields are not re-read for it. (Extra columns, like the thumbnail,
+      // are marked stale on any change of their types, ADR-0020: a record that just left her view changes them too.)
       mark = inbox.length;
       await create("version", { code: "v5", entity: shot("s3"), public: false });
       await new Promise((r) => setTimeout(r, 300));
-      assert.equal(inbox.slice(mark).some((m) => m.t === "columns_stale"), false, JSON.stringify(inbox.slice(mark)));
+      assert.equal(inbox.slice(mark).some((m) => m.t === "columns_stale" && m.sub === "plain"), false, JSON.stringify(inbox.slice(mark)));
     } finally {
       ws.close();
       await hub.stop();

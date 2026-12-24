@@ -519,7 +519,7 @@ export class CtGrid extends HTMLElement {
         this.editing = false;
         this.scheduleDraw();
       },
-      linkPicture: (record, field) => linkPicture(this.view?.columns, record.id, field.key),
+      linkPicture: (record, field) => (record.type === type.key ? linkPicture(this.view?.columns, record.id, field.key) : undefined),
     };
     // Choice columns as wide as their longest label, hidden ones too (records may still hold them), so a status
     // pill is read whole; a column through links gets the same.

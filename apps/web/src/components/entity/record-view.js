@@ -300,7 +300,8 @@ export class CtRecordView extends HTMLElement {
         this.editing = false;
         this.schedule();
       },
-      linkPicture: (record, field) => linkPicture(this.view?.columns, record.id, field.key),
+      // Only for the page's own record: rows of other types in its tabs share this context, not its columns.
+      linkPicture: (record, field) => (record.type === type.key ? linkPicture(this.view?.columns, record.id, field.key) : undefined),
     };
     this.failure = null;
     this.absence = null;

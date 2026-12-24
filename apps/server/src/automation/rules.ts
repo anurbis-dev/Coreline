@@ -140,6 +140,8 @@ export function compileRule(schema: LoadedSchema, meta: { id: number; key: strin
     const via = findField(s, type, key);
     if (!via) return fail(at, `unknown field "${key}" on "${type}"`);
     if ((via.type !== "entity" && via.type !== "multi_entity") || !via.targets?.includes(parent)) return fail(at, `"${path}" is not a link that can point at "${parent}"`);
+    // A computed link (a query field's latest record, ADR-0097) has no stored value to look records up by.
+    if (via.computed) return fail(at, `"${path}" is a computed link`);
     return { type, via };
   };
   /** A list of field keys of `type`, each existing. */

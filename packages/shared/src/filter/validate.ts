@@ -139,6 +139,8 @@ export function validateFilter(filter: unknown, schema: Schema, entityType: stri
     const via = findField(schema, relType, viaKey);
     if (!via) return fail(`${at}/related`, `unknown field "${viaKey}" on "${relType}"`);
     if ((via.type !== "entity" && via.type !== "multi_entity") || !via.targets?.includes(type)) return fail(`${at}/related`, `"${relType}.${viaKey}" is not a link that can point at "${type}"`);
+    // A computed link (a query field's latest record, ADR-0097) has no stored value to look records up by.
+    if (via.computed) return fail(`${at}/related`, `"${relType}.${viaKey}" is a computed link`);
     if ((f.match === undefined) === (f.count === undefined)) return fail(at, 'give either "match" or "count"');
     let match: RelatedMatch | "count";
     let count: { op: CountOp; value: number } | undefined;
