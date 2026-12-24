@@ -14,6 +14,7 @@ import { loadUiSettings, tasksModelOf } from "../lib/ui-settings.js";
 import { iconButton } from "../ui/controls.js";
 import { openMenu } from "../ui/popover.js";
 import { button } from "./admin-schema.js";
+import { durationText, readDuration } from "../lib/duration.js";
 
 /**
  * @typedef {import("../lib/template-editor.js").Draft} Draft
@@ -300,17 +301,20 @@ function extraInput(f, item, schema) {
       choicesOf(schema, f).map((c) => h("option", { value: c.key, selected: c.key === value }, t("templateAdmin.fieldValue", { field: f.label, value: c.label ?? c.key }))),
     );
   if (f.type === "checkbox") return h("label", { class: "ct-check" }, h("input", { type: "checkbox", checked: value === true, onchange: (e) => set(/** @type {HTMLInputElement} */ (e.target).checked) }), f.label);
-  const numeric = ["number", "percent", "duration", "currency"].includes(f.type);
+  const numeric = ["number", "percent", "currency"].includes(f.type);
+  // A duration is typed as people write it ("1h 30m"; lib/duration.js); text it cannot read is kept as typed, so the
+  // save says the value is wrong rather than storing a silent 0.
+  const duration = f.type === "duration";
   return h("input", {
     class: "ct-input ct-template-items__extra",
     type: numeric ? "number" : f.type === "date" ? "date" : "text",
     "aria-label": f.label,
     placeholder: f.label,
-    title: f.label,
-    value: value === null || value === undefined ? null : String(value),
+    title: duration ? `${f.label} (${t("field.durationHint")})` : f.label,
+    value: value === null || value === undefined ? null : duration && typeof value === "number" ? durationText(value) : String(value),
     oninput: (e) => {
       const raw = /** @type {HTMLInputElement} */ (e.target).value;
-      set(raw === "" ? null : numeric ? Number(raw) : raw);
+      set(raw.trim() === "" ? null : numeric ? Number(raw) : duration ? (readDuration(raw) ?? raw) : raw);
     },
   });
 }

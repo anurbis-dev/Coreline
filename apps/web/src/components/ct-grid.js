@@ -19,7 +19,7 @@ import { recordHref } from "../lib/record-paths.js";
 import { keepScroll, navigate, replaceAddress, restoredScroll } from "../lib/router.js";
 import { markFirstRows } from "../lib/timing.js";
 import { saveField } from "../lib/save.js";
-import { choicesOf, entityType, loadSchema, rereadFields } from "../lib/schema.js";
+import { choicesOf, entityType, loadSchema, rereadFields, volatileFields } from "../lib/schema.js";
 import { clickSelection } from "../lib/selection.js";
 import { currentUser } from "../lib/session.js";
 import { THUMBNAIL_COLUMN, THUMBNAIL_KEY } from "../lib/thumbnails.js";
@@ -1012,6 +1012,7 @@ export class CtGrid extends HTMLElement {
         },
         fetchColumns: columns.length ? async (ids) => (await api("POST", "/columns", { type: type.key, ids, columns })).values : null,
         computed: rereadFields(type.fields),
+        volatile: volatileFields(type.fields),
       },
     );
     view.addEventListener(CHANGE_EVENT, this.onChange);

@@ -1,8 +1,11 @@
 // What value a filter condition takes, by field type and operator, and how typed text becomes that value.
 // The operators themselves come from the shared filter language (OPERATORS_BY_TYPE).
 
+import { durationText, readDuration } from "./duration.js";
+
 /**
- * @typedef {"text" | "number" | "choice" | "bool" | "date" | "datetime" | "link"} InputKind
+ * @typedef {"text" | "number" | "duration" | "choice" | "bool" | "date" | "datetime" | "link"} InputKind
+ *   "duration": seconds, typed as people write them ("1h 30m", "90m"; lib/duration.js)
  * @typedef {{ kind: "none" } | { kind: "relative" } | { kind: "calendar" } | { kind: "types" }
  *   | { kind: "scalar" | "list" | "range", input: InputKind }} ValueKind
  */
@@ -25,10 +28,11 @@ export function inputKind(fieldType) {
       return "choice";
     case "number":
     case "percent":
-    case "duration":
     case "currency":
     case "timecode":
       return "number";
+    case "duration":
+      return "duration";
     case "checkbox":
       return "bool";
     case "date":
@@ -97,6 +101,8 @@ export function parseInput(input, text) {
       const n = Number(s);
       return Number.isFinite(n) ? n : null;
     }
+    case "duration":
+      return readDuration(s);
     case "bool":
       return s === "true";
     case "datetime": {
@@ -122,6 +128,7 @@ export function parseInput(input, text) {
  */
 export function formatInput(input, value) {
   if (value === null || value === undefined) return "";
+  if (input === "duration" && typeof value === "number") return durationText(value);
   if (input === "datetime" && typeof value === "string") {
     const at = new Date(value);
     const pad = (/** @type {number} */ n) => String(n).padStart(2, "0");

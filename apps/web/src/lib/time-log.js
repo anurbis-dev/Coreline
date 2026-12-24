@@ -3,6 +3,7 @@
 // client needs to know comes from the setting; no type or field is named here.
 
 import { t } from "../i18n/index.js";
+import { readDuration } from "./duration.js";
 import { errorText, FormError, openForm } from "./form.js";
 
 /**
@@ -14,30 +15,17 @@ import { errorText, FormError, openForm } from "./form.js";
 export const MAX_SECONDS = 24 * 3600;
 
 /**
- * Seconds from what people type: "1h30m", "1h30", "1:30", "1.5h", "45m", "90s", or a plain number of minutes; null
- * for an empty text.
+ * Seconds from what people type: "1h30m", "1h 30m", "1h30", "1:30", "1.5h", "45m", "90s", or a plain number of minutes
+ * (the shared parser, lib/duration.js); null for an empty text.
  * @param {string} text
  * @returns {number | null}
  * @throws {Error} when the text is not a duration from one minute to a day
  */
 export function parseDuration(text) {
-  const s = text.trim().toLowerCase().replace(/,/g, ".");
-  if (!s) return null;
-  /** @type {number} */
-  let seconds = NaN;
-  const clock = /^(\d+):([0-5]\d)$/.exec(s);
-  const units = /^(?:(\d+(?:\.\d+)?)\s*h)?\s*(?:(\d+(?:\.\d+)?)\s*(m|min)?)?\s*(?:(\d+)\s*s)?$/.exec(s);
-  // A bare number is minutes: what people type when asked how long something took.
-  const onlySeconds = /^(\d+)\s*s$/.exec(s);
-  if (/^\d+(?:\.\d+)?$/.test(s)) seconds = Number(s) * 60;
-  else if (onlySeconds) seconds = Number(onlySeconds[1]);
-  else if (clock) seconds = Number(clock[1]) * 3600 + Number(clock[2]) * 60;
-  else if (units && (units[1] || units[2] || units[4])) {
-    // "1h30": minutes after hours need no unit.
-    seconds = Number(units[1] ?? 0) * 3600 + Number(units[2] ?? 0) * 60 + Number(units[4] ?? 0);
-  }
-  if (!Number.isFinite(seconds) || seconds < 60 || seconds > MAX_SECONDS) throw new Error("not a duration");
-  return Math.round(seconds);
+  if (!text.trim()) return null;
+  const seconds = readDuration(text);
+  if (seconds === null || seconds < 60 || seconds > MAX_SECONDS) throw new Error("not a duration");
+  return seconds;
 }
 
 /**
