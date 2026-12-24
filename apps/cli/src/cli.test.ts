@@ -506,6 +506,14 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal((await cli("admin", ["automation", "create"])).code, EXIT.usage);
     assert.equal((await cli("admin", ["automation", "show", "nope"])).code, EXIT.notFound);
     assert.equal((await cli("admin", ["automation", "frobnicate"])).code, EXIT.usage);
+    // A formula value (ADR-0093, step 5): a refused formula comes back with a caret under the error's place.
+    const badFile = join(dir, "bad-rule.json");
+    await writeFile(badFile, JSON.stringify({ key: "bad_formula", name: "Bad", type: "task", definition: { triggers: [{ on: "update" }], actions: [{ target: "self", set: { cost: { formula: "cost + nope" } } }] } }));
+    const bad = await cli("admin", ["automation", "create", "--file", badFile]);
+    assert.equal(bad.code, EXIT.invalid);
+    const [problem] = bad.error.details.details.errors;
+    assert.equal(problem.at, "/actions/0/set/cost/formula");
+    assert.equal(problem.pointer, "cost + nope\n       ^^^^");
     await ok("admin", ["automation", "delete", "final_costs_zero"]);
   });
 

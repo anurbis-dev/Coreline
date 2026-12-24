@@ -2516,12 +2516,14 @@ async function automation(rest: string[], io: Io): Promise<unknown> {
       if (values.limit) q.set("limit", String(int(values.limit, "--limit")));
       return api.call("GET", `/api/automation/runs${q.size ? `?${q}` : ""}`);
     }
-    case "create":
-      return api.call("POST", "/api/automation/rules", await file());
+    case "create": {
+      const body = await file();
+      return formulaPointers(body.definition, api.call("POST", "/api/automation/rules", body));
+    }
     case "update": {
       const k = key();
       const { key: _k, position: _p, ...body } = await file();
-      return api.call("PATCH", `/api/automation/rules/${encodeURIComponent(k)}`, { ...body, version: (await current(k)).version });
+      return formulaPointers(body.definition, api.call("PATCH", `/api/automation/rules/${encodeURIComponent(k)}`, { ...body, version: (await current(k)).version }));
     }
     case "enable":
     case "disable": {
@@ -2538,7 +2540,7 @@ async function automation(rest: string[], io: Io): Promise<unknown> {
       const id = int(values.id, "--id");
       if (values.file) {
         const r = await file();
-        return api.call("POST", "/api/automation/test", { id, ...(positionals[0] ? { key: positionals[0] } : {}), rule: { type: r.type, definition: r.definition, ...(r.name ? { name: r.name } : {}), ...(r.key ? { key: r.key } : {}) } });
+        return formulaPointers(r.definition, api.call("POST", "/api/automation/test", { id, ...(positionals[0] ? { key: positionals[0] } : {}), rule: { type: r.type, definition: r.definition, ...(r.name ? { name: r.name } : {}), ...(r.key ? { key: r.key } : {}) } }));
       }
       return api.call("POST", "/api/automation/test", { id, key: key() });
     }
@@ -2555,6 +2557,29 @@ async function automation(rest: string[], io: Io): Promise<unknown> {
     }
     default:
       throw new CliError(EXIT.usage, usage);
+  }
+}
+
+/**
+ * A refused rule's formula errors (ADR-0093, step 5) with the formula's line and a caret under the error's place, as
+ * `formula check` prints them. The error's `at` is a JSON pointer into the definition, ending in "/formula".
+ */
+async function formulaPointers<T>(definition: unknown, request: Promise<T>): Promise<T> {
+  try {
+    return await request;
+  } catch (e) {
+    // The server's error object: { code, message, details: { errors } }.
+    const error = e instanceof CliError ? (e.details as { details?: { errors?: unknown } } | undefined) : undefined;
+    const errors = error?.details?.errors;
+    if (!(e instanceof CliError) || !Array.isArray(errors)) throw e;
+    const withPointers = errors.map((x: { at?: unknown; formula?: { at: number; length: number } }) => {
+      if (!x.formula || typeof x.at !== "string") return x;
+      let node: unknown = definition;
+      for (const part of x.at.split("/").slice(1)) node = node && typeof node === "object" ? (node as Record<string, unknown>)[part.replace(/~1/g, "/").replace(/~0/g, "~")] : undefined;
+      if (typeof node !== "string") return x;
+      return { ...x, pointer: `${node}\n${" ".repeat(x.formula.at)}${"^".repeat(Math.max(x.formula.length, 1))}` };
+    });
+    throw new CliError(e.code, e.message, { ...error, details: { ...error!.details, errors: withPointers } });
   }
 }
 

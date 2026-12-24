@@ -3,13 +3,15 @@
 // path as the system. Rules triggered by those writes run in the next round, up to RULE_LIMITS.rounds.
 
 import type pg from "pg";
-import { isEntityRef, resolveFieldDefault, validateFilter, type EntityRef, type FieldDef } from "@coreline/shared";
+import { formulaValue, isEntityRef, resolveFieldDefault, validateFilter, type EntityRef, type FieldDef } from "@coreline/shared";
 import type { LoadedSchema } from "../meta/meta.ts";
 import { compileFilter, fieldValueExpr, linkExpressions } from "../filter/compile.ts";
 import { rowToRecord, selectColumns, type StoredRecord } from "../data/records.ts";
 import { PermissionError } from "../auth/permissions.ts";
 import { ConflictError, WriteError, applyOpsIn, type FieldChange, type OpResult, type WriteOp } from "../data/write.ts";
 import { computedFor } from "../data/query.ts";
+import { todayIn } from "../data/computed.ts";
+import { compileFormula, formulaOutputSql } from "../filter/formula-sql.ts";
 import { dependencyCycle } from "../tasks/dependencies.ts";
 import { RULE_LIMITS, type CompiledAction, type CompiledRule, type ValueSpec } from "./rules.ts";
 
@@ -287,8 +289,9 @@ export async function runAutomation(client: pg.ClientBase, schema: LoadedSchema,
     const ids = await targetsOf(action, subject);
     if (!ids.length) return [];
     const fields: Record<string, unknown> = {};
+    const formulas = await formulaValues(action, subject);
     for (const [key, { def, value }] of action.set) {
-      const v = await valueOf(value, def, subject);
+      const v = value.kind === "formula" ? formulas.get(key) : await valueOf(value, def, subject);
       // A dynamic value with nothing to resolve to ({ me } on a write with no person) leaves the field as it is.
       if (v === undefined) continue;
       fields[key] = v;
@@ -343,9 +346,35 @@ export async function runAutomation(client: pg.ClientBase, schema: LoadedSchema,
     return r.rows[0] ? rowToRecord(type, r.rows[0]) : null;
   }
 
+  /**
+   * The values of an action's formulas on the subject (ADR-0093, step 5), in one statement: compiled by the server's
+   * formula compiler as a reader with every field visible (rules run as the system), read inside the transaction so
+   * paths, nested formulas and query fields see the batch's writes, today() in the writer's time zone. Each value is
+   * then given the target field's form (its decimals; empty text, a malformed date or date-time is null).
+   */
+  async function formulaValues(action: CompiledAction, subject: StoredRecord): Promise<Map<string, unknown>> {
+    const out = new Map<string, unknown>();
+    const specs = [...action.set].filter(([, { value }]) => value.kind === "formula");
+    if (!specs.length) return out;
+    const type = schema.types.get(subject.type)!;
+    const params: unknown[] = [subject.id];
+    const today = todayIn(options.timeZone, now);
+    const columns = specs.map(([, { value }], i) => {
+      if (value.kind !== "formula") throw new Error("unreachable");
+      const c = compileFormula(value.formula, schema.storage, { alias: "t", paramOffset: params.length, computed: computedFor(schema, undefined, options.timeZone), today });
+      params.push(...c.params);
+      return `${formulaOutputSql(c)} AS "v${i}"`;
+    });
+    const r = await client.query(`SELECT ${columns.join(", ")} FROM "${type.table}" t WHERE t.id = $1 AND t.deleted_at IS NULL`, params);
+    const row = r.rows[0] as Record<string, unknown> | undefined;
+    for (const [i, [key, { def }]] of specs.entries()) out.set(key, formulaValue(def, row?.[`v${i}`] ?? null));
+    return out;
+  }
+
   async function valueOf(spec: ValueSpec, def: FieldDef, subject: StoredRecord): Promise<unknown> {
     if (spec.kind === "literal") return spec.value;
     if (spec.kind === "dynamic") return resolveFieldDefault(def, spec.value, { now, timeZone: options.timeZone, me: await actorPerson() }) ?? undefined;
+    if (spec.kind !== "copy") throw new Error(`unexpected value kind "${spec.kind}"`);
     let rec: StoredRecord | null = subject;
     for (const step of spec.steps) rec = await follow(rec, step.field, step.to);
     const value = rec?.fields[spec.field.key] ?? null;

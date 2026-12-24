@@ -234,6 +234,10 @@ Small PRs on `stage/p32-automation-<part>`:
 5. rollups: "Create automation rules from this rollup" and `from-rollup` (done: see "Existing cascades and rollups");
 6. Undo's settle pass (`stage/p32-undo-settle`, see Undo).
 
+## Amendment 2026-12-24: formula values (ADR-0093, step 5)
+
+A `set` value may be `{ "formula": "<expression>" }`: an expression in the formula language (ADR-0093) on the subject, checked on save (positioned errors under `formula` in each problem), evaluated in SQL on the subject inside the transaction just before the action writes, and written in the target field's form; today() is the writer's date. It may read stored fields, paths up single links, formula fields and query fields. See ADR-0093's step 5 amendment for the target types, finance and refusals. `copy` and `compute` are unchanged.
+
 ## Consequences
 
 - One Undo takes back a change and everything rules made of it; readers never see half of it.
