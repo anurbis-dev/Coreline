@@ -243,6 +243,8 @@ export function createFacets(o) {
     if (!open.length) return;
     const tickets = Object.fromEntries(open.map((s) => [s.key, (asked[s.key] = (asked[s.key] ?? 0) + 1)]));
     const fresh = (/** @type {Section} */ s) => tickets[s.key] === asked[s.key] && !destroyed;
+    /** Trees with open nodes this round did not count. @type {Set<Section>} */
+    const again = new Set();
     const ticks = current();
     const { facets: _facets, ...rest } = o.state();
     const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -277,6 +279,9 @@ export function createFacets(o) {
               if (r) mine[id] = { groups: r.groups, truncated: Boolean(r.truncated) };
             }
             kids[s.key] = mine;
+            // An open node that came back with these counts (it had none under the filter before) was not asked
+            // for: its children are counted now, rather than drawn open with nothing under it.
+            if (openNodes(s).some((n) => !mine[n.id])) again.add(s);
           }
         }
       } catch (e) {
@@ -304,6 +309,10 @@ export function createFacets(o) {
       room -= size;
     }
     await Promise.all(parts.map(count));
+    if (again.size && !destroyed) {
+      void load([...again]);
+      return;
+    }
     if (!destroyed) draw();
   };
   /**
@@ -601,8 +610,9 @@ export function createFacets(o) {
       for (let at = node; at; at = open.get(at)?.parent ?? "") if (at === above) return true;
       return false;
     };
+    // Collected before deleting: `under` follows the parent links that the deletes would cut.
     const close = (/** @type {string} */ top) => {
-      for (const k of [...open.keys()]) if (under(k, top)) open.delete(k);
+      for (const k of [...open.keys()].filter((k) => under(k, top))) open.delete(k);
     };
     if (open.has(id)) close(id);
     else {

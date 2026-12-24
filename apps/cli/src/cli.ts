@@ -945,6 +945,8 @@ async function treeCounts(rest: string[], io: Io): Promise<unknown> {
       n.children = nodes(got[`n${i}`]!);
       if (got[`n${i}`]!.truncated) n.truncated = true;
     });
+    // Nodes past the limit are not opened: they say so, rather than look like nodes with nothing under them.
+    for (const n of level.slice(TREE_OPEN_LIMIT)) n.truncated = true;
     level = open.flatMap((n) => n.children ?? []);
   }
   return { tree: key, levels: tree.fields, nodes: root.children, truncated: Boolean(root.truncated) };
