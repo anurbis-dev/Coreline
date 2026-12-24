@@ -173,7 +173,7 @@ describe("automation rules (ADR-0087)", { skip: skipWithoutDb }, () => {
         ["task", null],
         ["shot", "automation"],
       ],
-      "undo runs no rules and keeps the rule's attribution",
+      "the rule's change is undone with its attribution; the settle pass finds nothing more to change",
     );
     // Redo (undo of the undo) brings both back.
     assert.equal((await call("ann", "POST", "/api/undo", { tx: undo.body.tx })).status, 200);
@@ -354,9 +354,74 @@ describe("automation rules (ADR-0087)", { skip: skipWithoutDb }, () => {
     assert.equal(undo.status, 200, JSON.stringify(undo.body));
     assert.ok(!JSON.stringify(undo.body).includes("secret"), "a field Ann may not see is never named to her");
     assert.equal((await one("task", tasks[0]!.id)).fields.due, null);
+    // The undo's settle pass runs the rule again (the due date changed), but leaves the field the administrator edited.
     s = await one("shot", shot.id);
     assert.equal(s.fields.secret, "changed");
+    // A write by the server (no actor) since is not a person's edit: the settle pass sets the field as the rule says.
+    const t = await one("task", tasks[0]!.id);
+    const again = await batch("ann", [{ op: "update", type: "task", id: t.id, version: t.version, fields: { due: "2027-01-06" } }]);
+    const { applyBatch } = await import("../data/write.ts");
+    await applyBatch(db.pool, await meta.load(), null, [{ op: "update", type: "shot", id: shot.id, fields: { secret: "by the server" } }]);
+    assert.equal((await call("ann", "POST", "/api/undo", { tx: again.seq!.first })).status, 200);
+    assert.equal((await one("shot", shot.id)).fields.secret, "marked");
     await disable("mark_secret");
+  });
+
+  test("Undo's settle pass: a rule is not triggered by the revert of its own write, and counts dates in the undoer's zone", async () => {
+    // A rule that pins n6 to 1 whenever it changes.
+    const pin = await rule({ key: "pin_n6", name: "Pin n6", type: "shot", definition: { triggers: [{ on: "update", fields: ["n6"] }], actions: [{ target: "self", set: { n6: 1 } }] } });
+    let { shot } = await shotWith([]);
+    // The administrator sets n6 and the rule pins it in the same transaction; the undo puts back the value before both,
+    // and the rule does not see that revert of its own write.
+    const set = await batch("admin", [{ op: "update", type: "shot", id: shot.id, version: shot.version, fields: { n6: 3 } }]);
+    assert.equal((await one("shot", shot.id)).fields.n6, 1);
+    const undone = await call("admin", "POST", "/api/undo", { tx: set.seq!.first });
+    assert.equal(undone.status, 200, JSON.stringify(undone.body));
+    assert.equal(undone.body.automation, undefined);
+    assert.equal((await one("shot", shot.id)).fields.n6 ?? null, null);
+    // The same revert seen by the rule would pin it again; only the rules named for the field are blind to it.
+    ({ shot } = await shotWith([]));
+    const { applyBatch } = await import("../data/write.ts");
+    const schema = await meta.load();
+    const run = (n6: number, rules: number[]) =>
+      applyBatch(db.pool, schema, 1, [], undefined, {
+        systemOps: [{ op: { op: "update", type: "shot", id: shot.id, fields: { n6 } }, ruleId: rules[0] ?? pin.id }],
+        automationHidden: new Map([[`shot:${shot.id}`, new Map([["n6", new Set(rules)]])]]),
+      });
+    assert.equal((await run(7, [pin.id])).automation, undefined);
+    assert.equal((await one("shot", shot.id)).fields.n6, 7);
+    assert.equal((await run(8, [])).automation?.changed, 1);
+    assert.equal((await one("shot", shot.id)).fields.n6, 1);
+    // Two rules wrote the field in the undone transaction (journaled as the last): neither sees the revert.
+    const five = await rule({ key: "pin_n6_five", name: "Pin n6 to 5", type: "shot", definition: { triggers: [{ on: "update", fields: ["n6"] }], actions: [{ target: "self", set: { n6: 5 } }] } });
+    const both = await applyBatch(db.pool, await meta.load(), 1, [], undefined, {
+      systemOps: [{ op: { op: "update", type: "shot", id: shot.id, fields: { n6: 9 } }, ruleId: five.id }],
+      automationHidden: new Map([[`shot:${shot.id}`, new Map([["n6", new Set([pin.id, five.id])]])]]),
+    });
+    assert.equal(both.automation, undefined);
+    assert.equal((await one("shot", shot.id)).fields.n6, 9);
+    await disable("pin_n6");
+    await disable("pin_n6_five");
+
+    // Dates the settle pass writes are counted in the zone the undo names, as for a batch.
+    await meta.createField(null, "task", { key: "label", label: "Label", type: "text" });
+    await rule({ key: "due_today", name: "Due today", type: "shot", definition: { triggers: [{ on: "related", via: "task.entity", fields: ["label"] }], actions: [{ target: "self", set: { due: { today: true } } }] } });
+    const { shot: s2, tasks } = await shotWith(["ip"]);
+    const done = await batch("ann", [{ op: "update", type: "task", id: tasks[0]!.id, version: tasks[0]!.version, fields: { label: "a" } }]);
+    // Kiritimati is UTC+14 and Pago Pago UTC-11: their dates always differ.
+    const today = (timeZone: string) => new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+    // (The rule already set today's UTC date when the tasks were created, so a settle pass may find the date right and
+    // write nothing: only the resulting date is checked.)
+    const undo = await call("ann", "POST", "/api/undo", { tx: done.seq!.first, timeZone: "Pacific/Kiritimati" });
+    assert.equal(undo.status, 200, JSON.stringify(undo.body));
+    assert.equal((await one("shot", s2.id)).fields.due, today("Pacific/Kiritimati"));
+    const redo = await call("ann", "POST", "/api/undo", { tx: undo.body.tx, timeZone: "Pacific/Pago_Pago" });
+    assert.equal(redo.status, 200, JSON.stringify(redo.body));
+    assert.equal((await one("shot", s2.id)).fields.due, today("Pacific/Pago_Pago"));
+    assert.equal((await call("ann", "POST", "/api/undo", { tx: redo.body.tx, timeZone: "Not a zone!" })).status, 400);
+    // A zone name with digits in its first part is a zone too.
+    assert.equal((await call("ann", "POST", "/api/undo", { tx: redo.body.tx, timeZone: "EST5EDT" })).status, 200);
+    await disable("due_today");
   });
 
   test("copying a query field is refused, and { me } on a write with no person leaves the field", async () => {
