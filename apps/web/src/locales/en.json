@@ -1225,6 +1225,26 @@
   "create.missing": "Fill in: {fields}.",
   "create.unread": "Not a value, so not kept: {fields}. Check the field and press Create again.",
   "create.done": "{type} created.",
+  "create.doneMany": {
+    "one": "{count} {type} created.",
+    "other": "{count} {type} created."
+  },
+  "create.submitKeys": "Create ({keys})",
+  "create.more": "Create another",
+  "create.madeCount": {
+    "one": "{count} {type} created in this dialog",
+    "other": "{count} {type} created in this dialog"
+  },
+  "create.madeMore": "… and {count} earlier",
+  "create.undoOne": "Undo {name}",
+  "create.undoing": "Undoing…",
+  "create.undone": "undone",
+  "create.pasteOffer": "You pasted {count} lines into {field}: create {count} {type}, one per line, each with the other values of this form?",
+  "create.pasteCreate": "Create {count} {type}",
+  "create.pasteAsOne": "Paste as one line",
+  "create.pasteFirstColumn": "The pasted cells have {count} columns: the first one names the records. Import takes whole tables.",
+  "create.pasteCreating": "Creating {count} {type}…",
+  "create.pasteTooMany": "You pasted {count} lines: at most {max} {type} at once from here. Use Import for a longer list.",
   "create.noFields": "This record takes no values here; Create makes it with its defaults.",
   "create.moreFields": "More fields",
   "record.sharedLayout": "Shared layout for roles…",
