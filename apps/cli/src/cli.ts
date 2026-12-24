@@ -102,6 +102,10 @@ Automation   automation list | show KEY | runs [KEY] [--errors] [--limit N]   (A
              automation test (KEY | --file RULE.json) --id N   (a dry run on one record: what would change, nothing written)
              automation from-rollup TYPE FIELD [--dry-run]   (a status rollup's rules as automation rules; switches its "auto" off)
              RULE.json: { key, name, type, description?, enabled?, definition: { projects?, triggers, condition?, actions } }
+Webhooks     webhooks list | show KEY   (ADR-0091; administrators)
+             webhooks create --file HOOK.json | update KEY --file HOOK.json | enable KEY | disable KEY | delete KEY
+             webhooks rotate-secret KEY   (a new secret, printed once; the old one keeps signing for 24 hours)
+             HOOK.json: { key, name, url, run_as: USER_ID, description?, enabled?, definition: { types, ops, fields?, filter?: { TYPE: FILTER }, projects?, include_record? } }
 Duplicate    duplicate TYPE --ids 1,2 [--expect N] [--suffix TEXT]   (copies the fields you may see and edit; names get " (copy)"; prints tx for undo)
              [--with TYPE[.LINK]]... [--no-links] [--reset status,dates,people]   (also copies the records linked under them, e.g. --with task; links among copies re-pointed unless --no-links)
              duplicate related TYPE --ids 1,2   (what may be copied with the records, with counts)
@@ -126,6 +130,8 @@ Notifications notifications [--unread] [--reason mention|direct|following] [--li
              notifications rules | notifications rule-set KEY --json JSON|@FILE | notifications rule-delete KEY
              notifications import-rules FILE|-         (templates/notification-rules.json: { "rules": { KEY: rule } })
              follow TYPE ID [--remove] | follows
+Favourites   favourites | favourite TYPE ID [--remove]   (your starred records, ADR-0090; at most 500)
+             recents [--limit N] | recent TYPE ID       (records you opened last, at most 50; \`recent\` records an open)
 Storage      storage status | storage check NAME | storage move --to NAME [--from NAME] [--limit N]   (admin; ADR-0024)
              storage gdrive-auth --client-id ID --client-secret SECRET
                                                        (signs in to Google, creates the files folder, prints GDRIVE_ values)
@@ -344,6 +350,22 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
     }
     case "follows":
       return (await client(io)).call("GET", "/api/follows");
+    case "favourite": {
+      const { values, positionals } = parse(args.slice(1), { remove: { type: "boolean" } });
+      const [type, id] = need(positionals, 2, "favourite TYPE ID [--remove]");
+      await (await client(io)).call(values.remove ? "DELETE" : "PUT", `/api/me/favourites/${type}/${int(id, "ID")}`);
+      return { [values.remove ? "unstarred" : "starred"]: { type, id: Number(id) } };
+    }
+    case "favourites":
+      return (await client(io)).call("GET", "/api/me/favourites");
+    case "recent": {
+      const [type, id] = need(args.slice(1), 2, "recent TYPE ID");
+      return (await client(io)).call("PUT", `/api/me/recents/${type}/${int(id, "ID")}`);
+    }
+    case "recents": {
+      const { values } = parse(args.slice(1), { limit: { type: "string" } });
+      return (await client(io)).call("GET", `/api/me/recents${values.limit ? `?limit=${int(values.limit, "--limit")}` : ""}`);
+    }
     case "projects":
       return projects(args.slice(1), io);
     case "decks":
@@ -425,6 +447,8 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
       return duplicate(rest, io);
     case "automation":
       return automation(rest, io);
+    case "webhooks":
+      return webhooks(rest, io);
     case "undo": {
       const { values, positionals } = parse(rest, { partial: { type: "boolean" }, tz: { type: "string" } });
       const [tx] = need(positionals, 1, "undo TX [--partial] [--tz ZONE]");
@@ -2454,6 +2478,41 @@ async function automation(rest: string[], io: Io): Promise<unknown> {
       const [type, field] = need(positionals, 2, "automation from-rollup TYPE FIELD [--dry-run]");
       return api.call("POST", "/api/automation/from-rollup", { type, field, ...(values["dry-run"] ? { dryRun: true } : {}) });
     }
+    default:
+      throw new CliError(EXIT.usage, usage);
+  }
+}
+
+/** Outgoing webhooks (ADR-0091): administrators only. `create` and `rotate-secret` print the secret, the only time it is shown. */
+async function webhooks(rest: string[], io: Io): Promise<unknown> {
+  const usage = "webhooks list | show KEY | create --file HOOK.json | update KEY --file HOOK.json | enable KEY | disable KEY | delete KEY | rotate-secret KEY";
+  const [sub, ...more] = rest;
+  const { values, positionals } = parse(more, { file: { type: "string" } });
+  const api = await client(io);
+  const file = async () => {
+    if (!values.file) throw new CliError(EXIT.usage, `webhooks ${sub} needs --file HOOK.json (or --file - for stdin)`);
+    return (await json(values.file === "-" ? "-" : `@${values.file}`, io)) as Record<string, unknown>;
+  };
+  const key = () => encodeURIComponent(need(positionals, 1, usage)[0]!);
+  switch (sub) {
+    case "list":
+      return api.call("GET", "/api/webhooks");
+    case "show":
+      return api.call("GET", `/api/webhooks/${key()}`);
+    case "create":
+      return api.call("POST", "/api/webhooks", await file());
+    case "update": {
+      const k = key();
+      const { key: _k, enabled: _e, ...body } = await file();
+      const current = ((await api.call("GET", `/api/webhooks/${k}`)) as { webhook: { version: number } }).webhook;
+      return api.call("PATCH", `/api/webhooks/${k}`, { ...body, version: current.version });
+    }
+    case "enable":
+    case "disable":
+    case "rotate-secret":
+      return api.call("POST", `/api/webhooks/${key()}/${sub}`);
+    case "delete":
+      return api.call("DELETE", `/api/webhooks/${key()}`);
     default:
       throw new CliError(EXIT.usage, usage);
   }

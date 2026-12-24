@@ -16,6 +16,8 @@
   --ct-hl-red: #f87171;
   --ct-hl-orange: #fb923c;
   --ct-hl-yellow: #facc15;
+  /* A starred record's star (ADR-0090); 3:1 at least against the bar and the page in both themes. */
+  --ct-star: #facc15;
   --ct-hl-green: #4ade80;
   --ct-hl-teal: #2dd4bf;
   --ct-hl-blue: #60a5fa;
@@ -109,6 +111,7 @@ html[data-scheme="light"] {
   --ct-hl-red: #dc2626;
   --ct-hl-orange: #ea580c;
   --ct-hl-yellow: #ca8a04;
+  --ct-star: #a16207;
   --ct-hl-green: #16a34a;
   --ct-hl-teal: #0d9488;
   --ct-hl-blue: #2563eb;
@@ -7866,6 +7869,35 @@ a.ct-overview__part:focus-visible {
   display: none;
 }
 
+/* Cells pasted from a spreadsheet: a small box under the file button; the page also takes Ctrl+V outside fields. */
+.ct-import__or {
+  margin: var(--ct-space-3) 0 var(--ct-space-1);
+}
+
+.ct-import__paste {
+  display: block;
+  width: 100%;
+  min-height: 4.5rem;
+  font-family: var(--ct-font-mono);
+  white-space: pre;
+  resize: vertical;
+}
+
+.ct-import__pasted {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ct-space-1) var(--ct-space-4);
+  align-items: center;
+  margin-top: var(--ct-space-2);
+}
+
+.ct-import__header-switch {
+  display: inline-flex;
+  gap: var(--ct-space-2);
+  align-items: center;
+  min-height: 2.75rem;
+}
+
 /* The workload page (ADR-0064): people × weeks, the load as a bar, overbooked weeks in red. */
 /* The page fills the main area; the grid scrolls inside it, and only its rows in view are drawn. */
 ct-workload {
@@ -10089,6 +10121,67 @@ details.ct-create__group:not([open]) {
   .ct-refusals__name {
     min-height: 0;
   }
+}
+
+/* Favourites (ADR-0090): the star on the record page, the inspector and the project switcher. */
+ct-star {
+  display: contents;
+}
+
+.ct-star.ct-star--on {
+  color: var(--ct-star);
+}
+
+.ct-star.ct-star--on .ct-icon {
+  fill: currentColor;
+}
+
+.ct-star.ct-star--busy {
+  opacity: 0.6;
+  pointer-events: none;
+}
+
+.ct-record__compact-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--ct-space-1);
+}
+
+.ct-menu__row {
+  display: flex;
+  align-items: center;
+}
+
+.ct-menu__row > .ct-menu__item {
+  flex: 1;
+  min-width: 0;
+}
+
+.ct-menu__row .ct-star {
+  background: transparent;
+  border-color: transparent;
+}
+
+.ct-menu__row:not(:hover, :focus-within) .ct-star:not(.ct-star--on) {
+  opacity: 0;
+}
+
+@media (hover: none) {
+  .ct-menu__row:not(:hover, :focus-within) .ct-star:not(.ct-star--on) {
+    opacity: 1;
+  }
+}
+
+.ct-search-suggest__type {
+  margin-inline-start: auto;
+  padding-inline-start: var(--ct-space-2);
+  font-size: var(--ct-text-xs);
+  color: var(--ct-text-secondary);
+}
+
+.ct-search-suggest__state {
+  padding: var(--ct-space-2) var(--ct-space-3);
 }
 
 /* Automation rules (ADR-0087): the list, the editor beside "Test on a record", and the last runs. */

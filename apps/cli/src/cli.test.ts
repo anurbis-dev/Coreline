@@ -84,7 +84,7 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     await auth.createUser({ login: "admin", name: "Admin", password: "admin-password", isAdmin: true });
     const files = new FileService(db.pool, new StorageRegistry([new DiskStorage(await mkdtemp(join(tmpdir(), "cli-files-")))]), "cli-test-secret-long", null);
     const decks = new DeckRouter();
-    app = buildApp({ checkDatabase: async () => {}, version: "test", api: { pool: db.pool, meta, auth, perms, secureCookies: false, files, localSignIn: "admin", decks } });
+    app = buildApp({ checkDatabase: async () => {}, version: "test", api: { pool: db.pool, meta, auth, perms, secureCookies: false, files, localSignIn: "admin", decks, sessionSecret: "cli-test-secret" } });
     await app.listen({ host: "127.0.0.1", port: 0 });
     server = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`;
     hub = new RealtimeHub({ pool: db.pool, databaseUrl: db.url, schemas: new SchemaCache(db.pool, meta), auth, perms, decks });
@@ -475,6 +475,33 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal((await cli("admin", ["automation", "show", "nope"])).code, EXIT.notFound);
     assert.equal((await cli("admin", ["automation", "frobnicate"])).code, EXIT.usage);
     await ok("admin", ["automation", "delete", "final_costs_zero"]);
+  });
+
+  test("webhooks: create with the secret printed once, list, update, disable, rotate, delete (ADR-0091)", async () => {
+    const hookFile = join(dir, "hook.json");
+    const definition = { types: ["task"], ops: ["create", "update"], fields: ["status"] };
+    await writeFile(hookFile, JSON.stringify({ key: "tasks_out", name: "Tasks out", url: "https://hooks.example.com/in", run_as: 1, definition }));
+    const created = await ok("admin", ["webhooks", "create", "--file", hookFile]);
+    assert.match(created.secret, /^whsec_/);
+    assert.equal(created.webhook.state, "active");
+    const listed = await ok("admin", ["webhooks", "list"]);
+    assert.deepEqual(listed.webhooks.map((h: { key: string }) => h.key), ["tasks_out"]);
+    assert.equal(JSON.stringify(listed).includes(created.secret), false);
+    await writeFile(hookFile, JSON.stringify({ key: "tasks_out", name: "Tasks to the farm", url: "https://farm.example.com/in", run_as: 1, definition }));
+    const updated = await ok("admin", ["webhooks", "update", "tasks_out", "--file", hookFile]);
+    assert.deepEqual([updated.webhook.name, updated.webhook.url], ["Tasks to the farm", "https://farm.example.com/in"]);
+    assert.equal((await ok("admin", ["webhooks", "disable", "tasks_out"])).webhook.state, "disabled");
+    assert.equal((await ok("admin", ["webhooks", "enable", "tasks_out"])).webhook.state, "active");
+    const rotated = await ok("admin", ["webhooks", "rotate-secret", "tasks_out"]);
+    assert.notEqual(rotated.secret, created.secret);
+    assert.ok(rotated.webhook.rotation.until);
+    await writeFile(hookFile, JSON.stringify({ key: "bad_url", name: "Bad", url: "http://hooks.example.com/", run_as: 1, definition }));
+    assert.equal((await cli("admin", ["webhooks", "create", "--file", hookFile])).code, EXIT.invalid);
+    assert.equal((await cli("admin", ["webhooks", "create"])).code, EXIT.usage);
+    assert.equal((await cli("admin", ["webhooks", "show", "nope"])).code, EXIT.notFound);
+    assert.equal((await cli("admin", ["webhooks", "frobnicate"])).code, EXIT.usage);
+    await ok("admin", ["webhooks", "delete", "tasks_out"]);
+    assert.equal((await cli("admin", ["webhooks", "show", "tasks_out"])).code, EXIT.notFound);
   });
 
   test("automation from-rollup: a status rollup as rules, its auto switched off (ADR-0087)", async () => {
@@ -875,6 +902,17 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal((await ok("ann", ["notifications", "unread"])).unread, 0);
     assert.deepEqual((await ok("ann", ["follow", "task", "1", "--remove"])).unfollowed, { type: "task", id: 1 });
     assert.equal((await ok("admin", ["notifications", "rule-delete", "task_status"])).deleted, "task_status");
+  });
+
+  test("favourites and recents (ADR-0090)", async () => {
+    assert.deepEqual((await ok("ann", ["favourite", "task", "1"])).starred, { type: "task", id: 1 });
+    assert.deepEqual((await ok("ann", ["favourites"])).favourites.map((f: { type: string; id: number }) => `${f.type}:${f.id}`), ["task:1"]);
+    assert.deepEqual((await ok("ann", ["favourite", "task", "1", "--remove"])).unstarred, { type: "task", id: 1 });
+    assert.deepEqual((await ok("ann", ["favourites"])).favourites, []);
+    assert.ok(Date.parse((await ok("ann", ["recent", "task", "1"])).at));
+    assert.deepEqual((await ok("ann", ["recents", "--limit", "5"])).recents.map((f: { type: string; id: number }) => `${f.type}:${f.id}`), ["task:1"]);
+    assert.equal((await cli("ann", ["favourite", "task", "999999"])).code, EXIT.notFound);
+    assert.equal((await cli("ann", ["recent", "task"])).code, EXIT.usage);
   });
 
   test("storage: status, check, move, and the Google Drive sign-in helper", async () => {

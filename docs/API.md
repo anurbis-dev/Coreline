@@ -147,6 +147,7 @@ Connect to `/api/ws` with the session cookie (same host only) or `Authorization:
 |---|---|---|
 | server | `{ t: "hello", seq, head, schemaVersion, unread }` | connected; `seq` is the server's journal position, `head` the journal's last event (a client holding a later `seq` is looking at a database that went back, ADR-0057), `unread` the user's unread notifications |
 | server | `{ t: "notifications", unread }` | the user's unread notification count changed (ADR-0023) |
+| server | `{ t: "personal", kind, op, item? \| type, id }` | one of the user's favourites or recent records changed (ADR-0090, below) |
 | client | `{ t: "sub", sub, type, filter?, sort?, since?, timeZone?, columns?, aggregates? }` | subscribe a view; `since` is the last `seq` the client applied (after a reconnect); `aggregates: { paths?: [...] }` asks for `aggregates_stale` (ADR-0048) |
 | server | `{ t: "view", sub, seq, ids, types }` | the view's ordered ids at `seq` (at most 100,000); `types`: every entity type the view reads (its own, filter and row-condition paths, linked columns, path sorts, aggregates), so a client knows which schema changes concern it (ADR-0060) |
 | server | `{ t: "delta", seq, changes: [{ sub, op: "upsert", id, record } \| { sub, op: "remove", id }] }` | apply by id; records carry only fields the user may see |
@@ -385,6 +386,20 @@ Filters and role rules accept `{ "myProjects": true }` as the value of `in` / `n
 | `PUT /api/follows/:type/:id` | | 204; 404 when the record is not visible |
 | `DELETE /api/follows/:type/:id` | | 204 |
 
+## Favourites and recent records (ADR-0090)
+
+The signed-in person's own lists. Read through the query layer: a record they can no longer see, a record in the trash, or a retired type is left out (rows are kept, so it comes back when visible again), and nothing says that anything was left out. `display` is the record's current display value as the reader sees it; `project` its project (null for studio-wide records and projects themselves); `at` when it was starred or last opened.
+
+| Method and path | Body | Returns |
+|---|---|---|
+| `GET /api/me/favourites` | | `{ favourites: [{ type, id, display, project, at }] }`, the newest star first |
+| `PUT /api/me/favourites/:type/:id` | | 204; again changes nothing; 404 when the record is not visible; at 500, the oldest star of a record the person can no longer see makes room (`dropped` in the event), else 400. Journaled as `_favourite` |
+| `DELETE /api/me/favourites/:type/:id` | | 204, whether or not it was starred |
+| `GET /api/me/recents?limit=N` | | `{ recents: [{ type, id, display, project, at }] }`, the last opened first; at most 50 |
+| `PUT /api/me/recents/:type/:id` | | `{ at }`: records an open (moves it to the top; the 51st and older are deleted); 404 when not visible. Not journaled |
+
+Each change is pushed to the person's own sockets: `{ t: "personal", kind: "favourites" \| "recents", op: "upsert", item }` (read with that socket's access; not sent when the record is hidden from it) or `{ t: "personal", kind, op: "remove", type, id }`. CLI: `coreline favourites`, `coreline favourite TYPE ID [--remove]`, `coreline recents [--limit N]`, `coreline recent TYPE ID`.
+
 ## Storage (ADR-0024), administrators
 
 | Method and path | Body | Returns |
@@ -403,3 +418,17 @@ Finance fields (`settings.finance`) reach only administrators and people holding
 - `GET /api/money/rates[?subjectType&subjectId][&current=true][&on=DATE]`, `PUT /api/money/rates { subject, effectiveFrom, cost, unit?, bill?, note? }`, `DELETE /api/money/rates/:id`: rates with history by effective date, each change a `_rate` journal event. CLI: `coreline rates`.
 - `GET /api/money/status`: the cost follower (`pending` logs, `behind` events, `runAt`, `problem`, `on`, `off`). `POST /api/money/recompute { project? }` queues every live log (or one project's) and returns `{ queued }`.
 - `GET /api/money/budget?project=ID[&type=TYPE]` answers `{ project: { id, name }, configured }`; with `configured: false`, `reason` says why (no model, or the model names something the reader may not see). Otherwise also `currency`, `decimals`, `total { budget, spent, remaining, variance, burn, seconds, logs }` (budget null without a project budget entry; variance positive when over; burn spent ÷ budget), `unrated { logs, seconds }` (logged time without a cost: no rate on its date, or not costed yet), `pending` (logs waiting for the follower, studio-wide), `weeks [{ week, cost, cumulative }]` (weeks starting Monday, no gaps), and `types [{ type, field, path, rows, truncated }]`: per budgeted type other than the project (only `TYPE` with `type`), its records the reader may see with a budget in the project or a spend, each `{ record, name, budget, spent, remaining, variance, burn, seconds }`, most over budget first, at most 500. Amounts are added in integer minor units. 404 for a project the reader may not see, 403 without the ability. CLI: `coreline budget PROJECT [--type TYPE]`.
+
+## Outgoing webhooks (ADR-0091), administrators
+
+A webhook sends journal events of chosen entity types to a URL, shaped by the read access of its **service user** (`run_as`): types, records and fields that user may not see are never sent. Every route answers 403 to anyone but an administrator.
+
+- `GET /api/webhooks` and `GET /api/webhooks/:key` answer `{ webhooks: [...] }` / `{ webhook }`: `{ id, key, name, description, url, runAs: { id, login, name, admin, active } | null, definition, enabled, disabledReason, state, broken, secretUnreadable, rotation: { until } | null, failingSince, consecutiveFailures, version, createdAt, updatedAt }`. `state` is the most pressing of `disabled`, `secret_unreadable` (SESSION_SECRET changed: rotate), `broken` (the service user was deactivated or deleted, or the schema no longer has what the definition names; `broken` says why), `failing`, `active`. `disabledReason` is `manual`, `failing`, `gone`, `backlog` or `run_as`. The secret is never in an answer except the two below.
+- `POST /api/webhooks { key, name, url, run_as, definition, description?, enabled? }` answers 201 `{ webhook, secret }`: the secret (`whsec_…`) is shown this once. `definition` is `{ types: [TYPE], ops: [create|update|delete|restore|purge], fields?: [FIELD] (an update counts only when one changed), filter?: { TYPE: FILTER }, projects?: [ID], include_record?: true }`, checked against the schema as the service user sees it; errors say where (`details.errors[].at`: `/types/1`, `/filter/shot/field` inside the definition, or `/url`, `/run_as`). A URL is `https://` to a public host; `http://` and private or local addresses only for targets the server's operator allowlisted (`WEBHOOK_ALLOW_PRIVATE`). 503 when the server runs without SESSION_SECRET.
+- `PATCH /api/webhooks/:key { version, name?, description?, url?, run_as?, definition? }`: 409 with `details.current` when the version moved. A new service user re-checks the definition.
+- `POST /api/webhooks/:key/enable` clears the failure state; refused (400) for a broken hook or an unreadable secret. `POST /api/webhooks/:key/disable`.
+- `POST /api/webhooks/:key/rotate-secret` answers `{ webhook, secret }`; the old secret keeps signing (a second `v1` in the signature) until `rotation.until`, 24 hours.
+- `DELETE /api/webhooks/:key` cancels pending deliveries; the key stays taken.
+- Every change writes a `_webhook` journal event, without the secret.
+
+CLI: `coreline webhooks list | show KEY | create --file HOOK.json | update KEY --file HOOK.json | enable KEY | disable KEY | delete KEY | rotate-secret KEY`.

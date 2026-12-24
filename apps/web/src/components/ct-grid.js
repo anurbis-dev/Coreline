@@ -1459,7 +1459,7 @@ export class CtGrid extends HTMLElement {
     const type = this.type;
     if (!type) return;
     const content = createRecordView();
-    content.setRecord({ schema: this.schema, type, id, projectId: this.projectId });
+    content.setRecord({ schema: this.schema, type, id, projectId: this.projectId, chosen: true });
     this.sheet?.close();
     this.sheet = openSheet({ content, label: type.label, onClose: () => (this.sheet = null) });
   }
@@ -1663,7 +1663,8 @@ export class CtGrid extends HTMLElement {
       this.detail.clear();
       return;
     }
-    this.detail.setRecord({ schema: this.schema, type, id, projectId: this.projectId, compact: this.config?.viewMode !== "list" });
+    // Only a row the person picked is a recent record (ADR-0090), not the first row shown by itself.
+    this.detail.setRecord({ schema: this.schema, type, id, projectId: this.projectId, compact: this.config?.viewMode !== "list", chosen: this.inspected !== null && this.inspected !== undefined });
   }
 
   /** @param {number} id */
