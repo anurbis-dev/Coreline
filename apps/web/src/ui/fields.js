@@ -22,7 +22,9 @@ import { showError } from "./toast.js";
  * @typedef {import("../lib/live-view.js").RecordData} RecordData
  * @typedef {{ schema: Schema, projectId: number | null,
  *   save?: ((record: RecordData, field: Field, value: unknown) => Promise<boolean>) | undefined,
- *   editStart?: (() => void) | undefined, editEnd?: (() => void) | undefined }} FieldContext
+ *   editStart?: (() => void) | undefined, editEnd?: (() => void) | undefined,
+ *   linkPicture?: ((record: RecordData, field: Field) => { url?: string } | null | undefined) | undefined }} FieldContext
+ *   `linkPicture`: the thumbnail of the record a query field's latest-record link points at (ADR-0097), when fetched
  */
 
 /** Files are uploaded, and day ranges (ADR-0071) are edited on the Gantt. */
@@ -113,8 +115,21 @@ export function fieldView(field, record, ctx) {
         box,
       );
     }
-    case "entity":
-      return value ? linkView(value, ctx, record) : "";
+    case "entity": {
+      if (!value) return "";
+      // A query field's latest record (ADR-0097) shows its thumbnail beside its name when the view fetched it.
+      const pic = field.computed ? ctx.linkPicture?.(record, field) : undefined;
+      if (pic === undefined) return linkView(value, ctx, record);
+      const ref = /** @type {{ type: string, id: number }} */ (value);
+      const href = recordHref(ctx.schema, ref, ctx.projectId ?? record.projectId);
+      return h(
+        "span",
+        { class: "ct-field__latest" },
+        // The name is the link people and screen readers use; the picture is a second, mouse-only way in.
+        h("a", { class: "ct-link-thumb", href, tabindex: "-1", "aria-hidden": "true" }, pic?.url ? h("img", { src: pic.url, alt: "", loading: "lazy", decoding: "async" }) : null),
+        linkView(value, ctx, record),
+      );
+    }
     case "multi_entity": {
       const list = Array.isArray(value) ? value : [];
       return h(

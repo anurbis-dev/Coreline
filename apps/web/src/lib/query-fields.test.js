@@ -112,3 +112,9 @@ test("default panel sections leave query fields out; people add them by hand", a
   shot.fields.push(field({ key: "status", type: "status" }), field({ key: "anim_status", type: "status", computed: true }));
   assert.deepEqual(defaultSections(shot, null).map((s) => s.field), ["status"]);
 });
+
+test("latest may read the record itself, as a link (ADR-0097)", () => {
+  assert.equal(derivedType(schema, { type: "task", op: "latest" }), "entity");
+  assert.deepEqual(specFrom({ link: "task.entity", op: "latest", field: "" }), { type: "task", via: "entity", op: "latest" });
+  assert.deepEqual(specFrom({ link: "task.entity", op: "latest", sortField: "due" }), { type: "task", via: "entity", op: "latest", sort: [{ field: "due", dir: "desc" }] });
+});

@@ -139,6 +139,8 @@ export function validateFilter(filter: unknown, schema: Schema, entityType: stri
     const via = findField(schema, relType, viaKey);
     if (!via) return fail(`${at}/related`, `unknown field "${viaKey}" on "${relType}"`);
     if ((via.type !== "entity" && via.type !== "multi_entity") || !via.targets?.includes(type)) return fail(`${at}/related`, `"${relType}.${viaKey}" is not a link that can point at "${type}"`);
+    // A computed link (a query field's latest record, ADR-0097) has no stored value to look records up by.
+    if (via.computed) return fail(`${at}/related`, `"${relType}.${viaKey}" is a computed link`);
     if ((f.match === undefined) === (f.count === undefined)) return fail(at, 'give either "match" or "count"');
     let match: RelatedMatch | "count";
     let count: { op: CountOp; value: number } | undefined;
@@ -194,6 +196,8 @@ export function validateFilter(filter: unknown, schema: Schema, entityType: stri
         return operand(c, at, steps, owner, def);
       }
       if (def.type !== "entity") return fail(`${at}/field`, `"${key}" is not a single-entity link, so the path cannot continue past it`);
+      // A query field's latest record (ADR-0097) is computed per reader: paths do not go through it.
+      if (def.computed) return fail(`${at}/field`, `"${key}" is a computed link, so the path cannot continue past it`);
       const targets = def.targets ?? [];
       const to = typeHint ?? (targets.length === 1 ? targets[0] : undefined);
       if (to === undefined) return fail(`${at}/field`, `"${key}" links to several types; write "${key}:<type>"`);

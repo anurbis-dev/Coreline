@@ -85,7 +85,7 @@ export const listableFields = (type) => type.fields.filter((f) => !f.builtin && 
  */
 export function relatedTypes(types, typeKey, noteType, depth = 2) {
   /** @param {EntityType} x @param {string} target */
-  const links = (x, target) => x.key !== target && x.fields.some((f) => !f.builtin && (f.type === "entity" || f.type === "multi_entity") && (f.targets ?? f.settings?.targets ?? []).includes(target));
+  const links = (x, target) => x.key !== target && x.fields.some((f) => !f.builtin && !f.computed && (f.type === "entity" || f.type === "multi_entity") && (f.targets ?? f.settings?.targets ?? []).includes(target));
   /** @type {EntityType[]} */
   const found = [];
   const seen = new Set([typeKey]);

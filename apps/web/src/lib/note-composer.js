@@ -5,7 +5,7 @@ import { NOTE } from "./notes.js";
 
 /**
  * @typedef {{ type: string, id: number }} Ref
- * @typedef {{ key: string, type: string, label: string, targets?: string[], enabled?: boolean, settings?: { targets?: string[] } }} CField
+ * @typedef {{ key: string, type: string, label: string, targets?: string[], enabled?: boolean, computed?: boolean, settings?: { targets?: string[] } }} CField
  */
 
 /** Fields the composer fills itself or that have their own place. */
@@ -23,7 +23,7 @@ export function composerFields(fields) {
   const usable = fields.filter((f) => f.enabled !== false && !OWN.has(f.key));
   const people = (/** @type {CField} */ f) => targetsOf(f).length > 0 && targetsOf(f).every((t) => t === "person");
   return {
-    links: usable.filter((f) => (f.type === "entity" || f.type === "multi_entity") && !people(f) && targetsOf(f).length > 0),
+    links: usable.filter((f) => (f.type === "entity" || f.type === "multi_entity") && !f.computed && !people(f) && targetsOf(f).length > 0),
     people: usable.filter((f) => f.type === "multi_entity" && people(f)),
     // File fields; image fields only when there is none: an image field is often the record's own picture
     // (`thumbnail`), not an attachment, and it takes pictures only.

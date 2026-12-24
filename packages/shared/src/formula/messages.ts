@@ -20,6 +20,7 @@ export const FORMULA_MESSAGES = {
   "formula.error.argCountMin": "{name}() takes at least {min} arguments.",
   "formula.error.unknownField": "“{type}” has no field “{field}”.",
   "formula.error.notALink": "“{field}” is not a single link, so the path cannot continue past it.",
+  "formula.error.computedLink": "“{field}” is a computed link, so the path cannot continue past it.",
   "formula.error.linkNeedsType": "“{field}” links to several types: write “{field}:<type>”.",
   "formula.error.linkTarget": "“{field}” cannot link to “{type}”.",
   "formula.error.typeHintLast": "“:{type}” can only follow a link in the middle of a path.",

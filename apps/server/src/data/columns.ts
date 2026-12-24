@@ -87,8 +87,11 @@ export type ColumnSpec =
   | { key?: string; stepTasks: StepTasksSpec }
   /** The suggestion of a field's status rollup (ADR-0058). */
   | { key?: string; rollup: string }
-  /** The record's thumbnail from its type's sources (ADR-0028). */
-  | { key?: string; thumbnail: true }
+  /**
+   * The record's thumbnail from its type's sources (ADR-0028); with `link`, the thumbnail of the record a single link
+   * of the row points at, a query field's latest record included (ADR-0097).
+   */
+  | { key?: string; thumbnail: true; link?: string }
   /** The picture of one of the record's own image or file fields, with a big one on request (ADR-0078). */
   | { key?: string; picture: { field: string; large?: boolean } }
   /** A field reached through single links, written like a filter path: "entity:shot.sequence.code". */
@@ -117,7 +120,7 @@ const LIST_TYPES_OK: ReadonlySet<FieldType> = new Set([...TEXT_TYPES, ...NUMBER_
 /** The key a column's values are returned under. */
 export function columnKey(spec: ColumnSpec): string {
   if (spec.key) return spec.key;
-  if ("thumbnail" in spec) return THUMBNAIL_KEY;
+  if ("thumbnail" in spec) return typeof spec.link === "string" ? `${THUMBNAIL_KEY}:${spec.link}` : THUMBNAIL_KEY;
   if ("picture" in spec) return `@picture:${spec.picture && typeof spec.picture === "object" ? String(spec.picture.field) : ""}`;
   if ("field" in spec) return String(spec.field);
   if ("path" in spec) return spec.path;
@@ -152,7 +155,8 @@ export function prepareColumns(
     if (keys.has(key)) throw new QueryError(`column ${i}: key "${key}" is used twice`);
     keys.add(key);
     if (spec && typeof spec === "object" && "field" in spec && typeof spec.field === "string") return queryFieldColumn(schema, access, type, key, spec.field, i);
-    if (spec && typeof spec === "object" && "thumbnail" in spec && spec.thumbnail === true) return thumbnailColumn(pool, schema, access, type, key, timeZone, pictures);
+    if (spec && typeof spec === "object" && "thumbnail" in spec && spec.thumbnail === true)
+      return spec.link === undefined ? thumbnailColumn(pool, schema, access, type, key, timeZone, pictures) : linkThumbnailColumn(pool, schema, access, type, key, spec.link, i, timeZone, pictures);
     if (spec && typeof spec === "object" && "picture" in spec) return pictureColumn(access, type, key, spec.picture, i, pictures);
     if (spec && typeof spec === "object" && "path" in spec && typeof spec.path === "string") return pathColumn(pool, schema, access, type, key, spec.path, i, timeZone);
     if (spec && typeof spec === "object" && "summary" in spec && spec.summary) return summaryColumn(pool, schema, access, type, key, spec.summary, i, timeZone);
@@ -233,8 +237,9 @@ function summaryColumn(
   const child = access.schema.types.get(s.type);
   if (!child) throw new QueryError(`${at}: unknown entity type "${s.type}"`);
   const via = child.fields.get(s.via);
-  if (!via || (via.def.type !== "entity" && via.def.type !== "multi_entity") || !via.def.targets?.includes(parentType))
-    throw new QueryError(`${at}: "${s.type}.${s.via}" is not a link to "${parentType}"`);
+  // A computed link (a query field's latest record, ADR-0097) has no stored value to group by.
+  if (!via || via.def.computed || (via.def.type !== "entity" && via.def.type !== "multi_entity") || !via.def.targets?.includes(parentType))
+    throw new QueryError(`${at}: "${s.type}.${s.via}" is not a stored link to "${parentType}"`);
   let field: FieldDef | null = null;
   if (s.op !== "count") {
     const f = s.field ? child.fields.get(s.field) : undefined;
@@ -371,10 +376,10 @@ function stepTasksColumn(pool: pg.Pool, schema: LoadedSchema, access: Access, pa
   const child = typeof s.type === "string" ? access.schema.types.get(s.type) : undefined;
   if (!child) throw new QueryError(`${at}: unknown entity type "${String(s.type)}"`);
   const via = typeof s.via === "string" ? child.fields.get(s.via) : undefined;
-  if (!via || via.def.type !== "entity" || !via.def.targets?.includes(parentType)) throw new QueryError(`${at}: "${s.type}.${String(s.via)}" is not a single link to "${parentType}"`);
+  if (!via || via.def.computed || via.def.type !== "entity" || !via.def.targets?.includes(parentType)) throw new QueryError(`${at}: "${s.type}.${String(s.via)}" is not a single link to "${parentType}"`);
   const step = typeof s.step === "string" ? child.fields.get(s.step) : undefined;
   // One target type, so a step id names one record (a link to steps or departments could repeat an id).
-  if (!step || step.def.type !== "entity" || step.def.targets?.length !== 1) throw new QueryError(`${at}: "${s.type}.${String(s.step)}" is not a single link to one type`);
+  if (!step || step.def.computed || step.def.type !== "entity" || step.def.targets?.length !== 1) throw new QueryError(`${at}: "${s.type}.${String(s.step)}" is not a single link to one type`);
   if (!Array.isArray(s.fields) || s.fields.length > 50 || s.fields.some((f) => typeof f !== "string")) throw new QueryError(`${at}: fields must be a list of at most 50 field keys`);
   // Fields the reader may not see, and unknown ones, are left out alike: the answer does not tell them apart.
   const fields = s.fields.filter((f) => child.fields.has(f));
@@ -515,7 +520,10 @@ function thumbnailColumn(
         const col = summaryColumn(pool, schema, access, type, key, { type: l.type, via: l.via, op: "latest", field: l.field, filter, ...(l.sort ? { sort: l.sort } : {}) }, i, timeZone);
         parts.push(fromFiles(col.dependsOn, async (ids, records) => new Map([...(await col.compute(ids, records))].map(([id, v]) => [id, (v as { value?: unknown } | null)?.value]))));
       } else {
-        parts.push(linkedThumbnail(pool, schema, access, view, source.link, key, timeZone, pictures, depth));
+        const part = linkedThumbnail(pool, schema, access, view, source.link, key, timeZone, pictures, depth);
+        // A query field's latest record (ADR-0097) also changes with what the field reads.
+        if (view.fields.get(source.link)?.def.computed) part.dependsOn = [...part.dependsOn, ...computedFieldTypes(schema, access, type, source.link)];
+        parts.push(part);
       }
     } catch (err) {
       // The schema changed since the sources were set, or the reader may not see this source.
@@ -536,6 +544,39 @@ function thumbnailColumn(
         for (const [id, thumb] of found) out.set(id, thumb);
         left = left.filter((id) => !found.has(id));
       }
+      return out;
+    },
+  };
+}
+
+/**
+ * The thumbnail of the record a single link of the row points at (ADR-0097): a query field's latest record, or a
+ * stored link. The linked records of the page are read in one query per target type, through the reader's access.
+ */
+function linkThumbnailColumn(
+  pool: pg.Pool,
+  schema: LoadedSchema,
+  access: Access,
+  type: string,
+  key: string,
+  link: unknown,
+  i: number,
+  timeZone: string | undefined,
+  pictures: PictureSource | undefined,
+): PreparedColumn {
+  const view = access.schema.types.get(type);
+  if (!view) throw new QueryError(`unknown entity type "${type}"`);
+  if (typeof link !== "string" || view.fields.get(link)?.def.type !== "entity") throw new QueryError(`column ${i}: "${String(link)}" is not a single link of "${type}"`);
+  const part = linkedThumbnail(pool, schema, access, view, link, key, timeZone, pictures, 0);
+  const own = view.fields.get(link)!.def.computed ? computedFieldTypes(schema, access, type, link) : [];
+  return {
+    key,
+    // A query field's link changes with its child type (ADR-0070); a stored link with the row, which names it.
+    dependsOn: [...new Set([...part.dependsOn, ...own])],
+    async compute(ids, records) {
+      const out = new Map<number, unknown>(ids.map((id) => [id, null]));
+      if (!pictures) return out;
+      for (const [id, thumb] of await part.resolve(ids, records)) out.set(id, thumb);
       return out;
     },
   };

@@ -213,6 +213,38 @@ input[type="number"]::-webkit-outer-spin-button {
   text-decoration: underline;
 }
 
+/* A query field's latest record (ADR-0097): its thumbnail beside its name, as tall as a line of text. */
+.ct-field__latest {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ct-space-1);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.ct-field__latest > .ct-link {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ct-link-thumb {
+  flex: none;
+  display: inline-block;
+  width: 2.25em;
+  height: 1.3em;
+  overflow: hidden;
+  background: var(--ct-surface);
+  border-radius: 3px;
+}
+
+.ct-link-thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
 .ct-link-button {
   display: inline-flex;
   align-items: center;

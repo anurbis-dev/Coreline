@@ -56,7 +56,8 @@ export async function relatedRecords(
     walk: for (const t of schema.types.values()) {
       for (const f of t.fields.values()) {
         const def = f.def;
-        if ((def.type !== "entity" && def.type !== "multi_entity") || f.builtin) continue;
+        // A computed link (a query field's latest record, ADR-0097) only repeats a stored one the other way.
+        if ((def.type !== "entity" && def.type !== "multi_entity") || f.builtin || def.computed) continue;
         for (const target of def.targets ?? []) {
           const list = byType.get(target);
           if (!list || target === t.key) continue;
