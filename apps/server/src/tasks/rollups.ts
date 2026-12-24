@@ -25,7 +25,7 @@ export function rollupProblem(schema: LoadedSchema, parentType: string, parent: 
   if (!via || (via.def.type !== "entity" && via.def.type !== "multi_entity") || !via.def.targets?.includes(parentType)) return `"${r.type}.${r.via}" is not a link to "${parentType}"`;
   const field = child.fields.get(r.field);
   if (!field || (field.def.type !== "status" && field.def.type !== "enum")) return `"${r.type}.${r.field}" is not a status or choice field`;
-  if (field.storage.kind === "query") return `"${r.type}.${r.field}" is a query field; rollups read stored fields`;
+  if (field.def.computed) return `"${r.type}.${r.field}" is a computed field; rollups read stored fields`;
   for (const rule of r.rules) for (const v of [...(rule.all ?? []), ...(rule.any ?? [])]) if (!field.def.values?.includes(v)) return `"${v}" is not a value of "${r.type}.${r.field}"`;
   for (const v of [...r.rules.map((x) => x.then), ...(r.else ? [r.else] : [])]) if (!parent.values?.includes(v)) return `"${v}" is not a value of "${parentType}.${parent.key}"`;
   return null;

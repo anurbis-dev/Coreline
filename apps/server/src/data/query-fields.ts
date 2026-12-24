@@ -64,7 +64,7 @@ export function checkQuerySpec(schema: SchemaView, parentType: string, raw: unkn
   } else {
     const f = typeof q.field === "string" ? child.fields.get(q.field) : undefined;
     if (!f) throw new QuerySpecError(`query.field: "${String(q.field)}" is not a field of "${child.key}"`);
-    if (f.storage.kind === "query") throw new QuerySpecError(`query.field: "${f.def.key}" is a query field; query fields do not nest`);
+    if (f.def.computed) throw new QuerySpecError(`query.field: "${f.def.key}" is a computed field; query fields read stored fields`);
     const allowed = op === "sum" || op === "avg" ? NUMBER_TYPES : op === "latest" ? SCALAR : ORDERED;
     if (!allowed.has(f.def.type)) throw new QuerySpecError(`query.field: ${op} does not apply to ${f.def.type} field "${f.def.key}"`);
     spec.field = f.def.key;
@@ -75,7 +75,7 @@ export function checkQuerySpec(schema: SchemaView, parentType: string, raw: unkn
   if (q.filter !== undefined) {
     const v = validateFilter(q.filter, schema.schema, child.key, { me: null, myProjects: [] });
     if (!v.ok) throw new QuerySpecError(`query.filter: ${v.errors.map((e) => `${e.at || "/"} ${e.message}`).join("; ")}`);
-    if (conditions(v.filter).some(usesQueryField)) throw new QuerySpecError("query.filter: query fields cannot be used in another query field's filter");
+    if (conditions(v.filter).some(usesQueryField)) throw new QuerySpecError("query.filter: computed fields cannot be used in a query field's filter");
     spec.filter = q.filter;
   }
   if (q.sort !== undefined) {
@@ -84,7 +84,7 @@ export function checkQuerySpec(schema: SchemaView, parentType: string, raw: unkn
     spec.sort = q.sort.map((s: unknown, i) => {
       const k = s as { field?: unknown; dir?: unknown };
       const f = typeof k?.field === "string" ? child.fields.get(k.field) : undefined;
-      if (!f || f.storage.kind === "query" || !ORDERED.has(f.def.type) && !["checkbox", "enum", "status"].includes(f.def.type)) throw new QuerySpecError(`query.sort ${i}: "${String(k?.field)}" cannot sort`);
+      if (!f || f.def.computed || !ORDERED.has(f.def.type) && !["checkbox", "enum", "status"].includes(f.def.type)) throw new QuerySpecError(`query.sort ${i}: "${String(k?.field)}" cannot sort`);
       if (k.dir !== undefined && k.dir !== "asc" && k.dir !== "desc") throw new QuerySpecError(`query.sort ${i}: dir is asc or desc`);
       return { field: f.def.key, ...(k.dir ? { dir: k.dir as "asc" | "desc" } : {}) };
     });
@@ -336,11 +336,4 @@ export function queryFieldTypes(schema: LoadedSchema, access: Access | undefined
   const rows = access?.rows(spec.type, "view");
   if (rows && rows !== "deny") for (const c of conditions(rows)) for (const s of c.steps) out.add(s.to);
   return [...out];
-}
-
-/** Types behind the query fields a filter names, on the record or at the end of a path (ADR-0070). */
-export function filterQueryTypes(schema: LoadedSchema, access: Access | undefined, filter: ResolvedFilter): Set<string> {
-  const out = new Set<string>();
-  for (const c of conditions(filter)) if (c.field.computed) for (const t of queryFieldTypes(schema, access, c.owner, c.field.key)) out.add(t);
-  return out;
 }

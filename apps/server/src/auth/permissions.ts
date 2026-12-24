@@ -49,8 +49,16 @@ export function isFinanceField(f: FieldMeta): boolean {
   return f.settings.finance === true && !f.builtin;
 }
 
-/** A query field (ADR-0070) that summarizes, filters or sorts by a finance field. */
-function readsFinance(schema: LoadedSchema, f: FieldMeta): boolean {
+/**
+ * A query field (ADR-0070) that summarizes, filters or sorts by a finance field, or a formula field (ADR-0093) that
+ * reads one, directly, through a nested formula or through a query field that reads one: a finance field itself.
+ */
+export function readsFinance(schema: LoadedSchema, f: FieldMeta): boolean {
+  if (f.storage.kind === "formula")
+    return f.storage.reads.some((r) => {
+      const m = schema.types.get(r.type)?.fields.get(r.field);
+      return m !== undefined && m !== f && (isFinanceField(m) || (m.storage.kind === "query" && readsFinance(schema, m)));
+    });
   if (f.storage.kind !== "query") return false;
   return queryReferences(schema, f.storage.spec).some((r) => {
     const ref = r.field === null ? undefined : schema.types.get(r.type)?.fields.get(r.field);

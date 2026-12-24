@@ -3,12 +3,13 @@
 
 import { EMPTY_AUTOMATION, buildAutomation, type AutomationIndex, type RuleRow } from "../automation/rules.ts";
 import type pg from "pg";
-import { FIELD_TYPES, LIST_TYPES, NUMBER_TYPES, PUBLISH_FIELDS, TEXT_TYPES, checkFieldDefault, isEntityRef, minorUnits, type EntityTypeDef, type FieldDef, type FieldType, type Schema } from "@coreline/shared";
+import { FIELD_TYPES, LIST_TYPES, formulaTypeOf, type FormulaError, NUMBER_TYPES, PUBLISH_FIELDS, TEXT_TYPES, checkFieldDefault, isEntityRef, minorUnits, type EntityTypeDef, type FieldDef, type FieldType, type Schema } from "@coreline/shared";
 import type { FieldStorage, StorageResolver } from "../filter/compile.ts";
 import { appendEvents, inTransaction, notifyEvents, type NewEvent } from "../journal.ts";
 import { checkThumbnailSources, thumbnailSources, type ThumbnailSource } from "./thumbnail.ts";
 import { isRollupShape } from "../tasks/rollup-rule.ts";
 import { checkQuerySpec, queryReferences, QuerySpecError, type QuerySpec } from "../data/query-fields.ts";
+import { checkFormulaDefinition, formulasBrokenBy, formulasReading, loadFormulas, type FormulaDefinition } from "./formulas.ts";
 
 export const KEY_RE = /^[a-z][a-z0-9_]{0,39}$/;
 /** Field keys taken by built-in fields and system columns. */
@@ -21,6 +22,15 @@ export const RESERVED_FIELD_KEYS = new Set(["id", "project", "created_at", "upda
 const NOT_FILTERABLE: ReadonlySet<FieldType> = new Set(["longtext", "file", "image", "date_ranges", "link_terms"]);
 
 export class MetaError extends Error {}
+
+/** A refused formula (ADR-0093): the errors with their positions, for the admin panel; the message joins their texts. */
+export class FormulaCheckError extends MetaError {
+  readonly errors: FormulaError[];
+  constructor(field: string, errors: FormulaError[]) {
+    super(`formula of "${field}": ${errors.map((e) => e.message).join(" ")}`);
+    this.errors = errors;
+  }
+}
 
 export interface EntityTypeInput {
   key: string;
@@ -153,6 +163,8 @@ export interface FieldPatch {
   projectDefault?: boolean;
   /** Only settings that may change: choices (full list), added link targets, decimals, currency, fps, default (null removes it). */
   settings?: Record<string, unknown>;
+  /** Formula fields only (ADR-0093): another of the field types the formula's result allows. */
+  type?: FieldType;
 }
 
 export interface ChoiceInput {
@@ -267,6 +279,7 @@ export class MetaService {
     checkKey(input.key, "field");
     if (RESERVED_FIELD_KEYS.has(input.key)) throw new MetaError(`"${input.key}" is a built-in field`);
     if (input.settings?.query !== undefined) return this.createQueryField(actorId, entityType, input);
+    if (input.settings?.formula !== undefined) return this.createFormulaField(actorId, entityType, input);
     if (input.type === undefined) throw new MetaError("a field needs a type (only a query field derives it)");
     if (!(FIELD_TYPES as readonly string[]).includes(input.type)) throw new MetaError(`unknown field type "${input.type}"`);
     const filterable = input.filterable ?? false;
@@ -343,11 +356,87 @@ export class MetaService {
   }
 
   /**
-   * Refuses to retire a type or field, or change a field, that a live query field reads (ADR-0070). `field` null:
-   * the type itself.
+   * Adds a formula field (ADR-0093): no column and no data, the source in settings.formula. The field's type is one
+   * the formula's result allows, the first by default; number types keep their display settings.
+   */
+  private async createFormulaField(actorId: number | null, entityType: string, input: FieldInput): Promise<void> {
+    const { formula, ...rest } = input.settings ?? {};
+    if (input.filterable || input.required) throw new MetaError("a formula field is computed: it cannot be filterable (a stored column) or required");
+    const loaded = await this.load();
+    if (!loaded.types.has(entityType)) throw new MetaError(`unknown entity type "${entityType}"`);
+    const def = formulaDefinition(loaded, entityType, null, input.key, formula);
+    const type = input.type ?? def.allowedTypes[0]!;
+    const settings = formulaSettings(type, def, rest, formula as string);
+    await inTransaction(this.pool, async (c) => {
+      const t = await c.query("SELECT project_scoped FROM entity_types WHERE key = $1 AND deleted_at IS NULL", [entityType]);
+      if (!t.rowCount) throw new MetaError(`unknown entity type "${entityType}"`);
+      if (input.projectDefault !== undefined && !t.rows[0].project_scoped) throw new MetaError(`"${entityType}" is not project-scoped; its fields are used in every project`);
+      const dup = await c.query("SELECT 1 FROM fields WHERE entity_type = $1 AND key = $2", [entityType, input.key]);
+      if (dup.rowCount) throw new MetaError(`field "${input.key}" already exists on "${entityType}"`);
+      await checkSettings(c, type, settings);
+      const position = Number((await c.query("SELECT count(*) FROM fields WHERE entity_type = $1", [entityType])).rows[0].count);
+      await c.query(
+        `INSERT INTO fields (entity_type, key, label, type, settings, required, filterable, storage, column_name, position, description, project_default)
+         VALUES ($1, $2, $3, $4, $5, false, false, 'formula', NULL, $6, $7, $8)`,
+        [entityType, input.key, input.label, type, settings, position, input.description ?? "", input.projectDefault ?? true],
+      );
+      await schemaEvent(c, actorId, { field: [null, { entityType, ...input, type, settings }] }, formulaTypes(entityType, def));
+    });
+  }
+
+  /** A formula field's label, description, project default, source, type and display settings (ADR-0093). */
+  private async updateFormulaField(actorId: number | null, entityType: string, key: string, patch: FieldPatch, loaded: LoadedSchema): Promise<void> {
+    if (patch.required || patch.unique) throw new MetaError("a formula field is computed: it cannot be required or unique");
+    const current = loaded.types.get(entityType)!.fields.get(key)!;
+    if (current.storage.kind !== "formula") throw new Error("not a formula field");
+    const { formula, ...rest } = patch.settings ?? {};
+    const source = formula === undefined ? current.storage.source : formula;
+    const def = formulaDefinition(loaded, entityType, key, key, source);
+    const keepType = def.allowedTypes.includes(current.def.type) ? current.def.type : def.allowedTypes[0]!;
+    const type = patch.type ?? keepType;
+    // Other formulas were checked against this field's value type: it may change only while none reads the field.
+    const readers = formulasReading(loaded, entityType, key, { type: entityType, key });
+    if (formulaTypeOf({ key, type }) !== formulaTypeOf(current.def) && readers.length)
+      throw new MetaError(`"${entityType}.${key}" would change its value type: formula ${readers.join(", ")} reads it; change that formula first`);
+    const broken = formulasBrokenBy(loaded, entityType, key, def.formula);
+    if (broken.length) throw new MetaError(`formula ${broken.join(", ")} reads "${entityType}.${key}" and would stop checking (a cycle, or too deep or too large)`);
+    // Display settings carry over while the type keeps them; a new type starts from what the patch gives.
+    const kept = type === current.def.type ? Object.fromEntries(Object.entries(current.settings).filter(([k]) => k !== "formula")) : {};
+    const merged = { ...kept, ...rest };
+    for (const [k, v] of Object.entries(merged)) if (v === null) delete merged[k];
+    const settings = formulaSettings(type, def, merged, source as string);
+    await inTransaction(this.pool, async (c) => {
+      const t = await this.liveType(c, entityType);
+      const f = (await c.query("SELECT * FROM fields WHERE entity_type = $1 AND key = $2 AND deleted_at IS NULL FOR UPDATE", [entityType, key])).rows[0];
+      if (!f) throw new MetaError(`unknown field "${key}" on "${entityType}"`);
+      if (patch.projectDefault !== undefined && !t.project_scoped) throw new MetaError(`"${entityType}" is not project-scoped; its fields are used in every project`);
+      await checkSettings(c, type, settings);
+      const sets: Array<[string, unknown]> = [];
+      if (patch.label !== undefined) sets.push(["label", patch.label]);
+      if (patch.description !== undefined) sets.push(["description", patch.description]);
+      if (patch.projectDefault !== undefined) sets.push(["project_default", patch.projectDefault]);
+      if (patch.settings !== undefined || patch.type !== undefined) sets.push(["settings", settings], ["type", type]);
+      if (!sets.length) throw new MetaError("nothing to change");
+      await c.query(`UPDATE fields SET ${sets.map(([k], i) => `${k} = $${i + 3}`).join(", ")}, updated_at = now() WHERE entity_type = $1 AND key = $2`, [entityType, key, ...sets.map(([, v]) => v)]);
+      const before = current.storage.kind === "formula" && current.storage.checked ? { reads: current.storage.reads, hops: current.storage.hops } : { reads: [], hops: [] };
+      const types = [...formulaTypes(entityType, def), ...before.reads.map((r) => r.type), ...before.hops];
+      await schemaEvent(
+        c,
+        actorId,
+        { field: [{ entityType, key, label: f.label, type: f.type, settings: f.settings }, { entityType, key, ...patch, type, settings }] },
+        [...new Set(types)],
+      );
+    });
+  }
+
+  /**
+   * Refuses to retire a type or field, or change a field, that a live query field (ADR-0070) or formula field
+   * (ADR-0093) reads. `field` null: the type itself.
    */
   private async checkQueryUse(type: string, field: string | null, what: string): Promise<void> {
     const schema = await this.load();
+    const formulas = formulasReading(schema, type, field, field === null ? undefined : { type, key: field });
+    if (formulas.length) throw new MetaError(`${what}: formula ${formulas.join(", ")} reads it; change or retire that field first`);
     for (const t of schema.types.values())
       for (const f of t.fields.values()) {
         if (f.storage.kind !== "query" || (t.key === type && f.def.key === field)) continue;
@@ -366,7 +455,7 @@ export class MetaService {
     await inTransaction(this.pool, async (c) => {
       const t = await this.liveType(c, key);
       if (patch.displayField !== undefined && patch.displayField !== null) {
-        const f = await c.query("SELECT type, settings FROM fields WHERE entity_type = $1 AND key = $2 AND deleted_at IS NULL AND storage <> 'query'", [key, patch.displayField]);
+        const f = await c.query("SELECT type, settings FROM fields WHERE entity_type = $1 AND key = $2 AND deleted_at IS NULL AND storage NOT IN ('query', 'formula')", [key, patch.displayField]);
         if (!f.rowCount || !TEXT_TYPES.has(f.rows[0].type)) throw new MetaError(`display field "${patch.displayField}" must be a text field of "${key}"`);
         if (f.rows[0].settings?.finance === true || f.rows[0].settings?.readOnly === true) throw new MetaError("a finance or read-only field cannot be the display field");
       }
@@ -413,7 +502,10 @@ export class MetaService {
     const loaded = await this.load();
     const current = loaded.types.get(entityType)?.fields.get(key);
     if (current?.storage.kind === "query") return this.updateQueryField(actorId, entityType, key, patch, loaded);
+    if (current?.storage.kind === "formula") return this.updateFormulaField(actorId, entityType, key, patch, loaded);
     if (patch.settings?.query !== undefined) throw new MetaError(`"${key}" is a stored field; only a query field takes settings.query`);
+    if (patch.settings?.formula !== undefined) throw new MetaError(`"${key}" is a stored field; only a formula field takes settings.formula`);
+    if (patch.type !== undefined) throw new MetaError("only a formula field can change its type");
     const locked = patch.projectDefault === false ? (current?.alwaysOn ?? null) : null;
     let uniqueDdl: string | null = null;
     await inTransaction(this.pool, async (c) => {
@@ -511,6 +603,8 @@ export class MetaService {
     // unindexed while it was retired.
     const retired = (await this.pool.query("SELECT storage, settings FROM fields WHERE entity_type = $1 AND key = $2 AND deleted_at IS NOT NULL", [entityType, key])).rows[0];
     const query = retired?.storage === "query" ? checkQuery(await this.load(), entityType, (retired.settings as { query: unknown }).query).spec : null;
+    // So does a formula field (ADR-0093), and what it reads moves too.
+    const formula = retired?.storage === "formula" ? formulaDefinition(await this.load(), entityType, key, key, (retired.settings as { formula: unknown }).formula) : null;
     await inTransaction(this.pool, async (c) => {
       await this.liveType(c, entityType);
       const r = await c.query("UPDATE fields SET deleted_at = NULL, updated_at = now() WHERE entity_type = $1 AND key = $2 AND deleted_at IS NOT NULL RETURNING type, settings", [entityType, key]);
@@ -525,7 +619,7 @@ export class MetaService {
           throw new MetaError(`"${key}" cannot be restored: its ${e.message}; make that value available again first (unhide it or restore its type)`);
         }
       }
-      await schemaEvent(c, actorId, { field: [null, { entityType, key }], restored: true }, query ? [entityType, query.type] : [entityType]);
+      await schemaEvent(c, actorId, { field: [null, { entityType, key }], restored: true }, query ? [entityType, query.type] : formula ? formulaTypes(entityType, formula) : [entityType]);
     });
   }
 
@@ -714,6 +808,8 @@ export class MetaService {
       const storage: FieldStorage =
         f.storage === "query"
           ? { kind: "query", spec: (settings as { query: QuerySpec }).query }
+          : f.storage === "formula"
+          ? { kind: "formula", source: String(settings.formula ?? ""), checked: null, local: false, volatile: false, reads: [], hops: [] }
           : f.storage === "column"
           ? f.type === "entity"
             ? { kind: "column", column: `${f.column_name}_id`, ...(multiTarget ? { typeColumn: `${f.column_name}_type` } : {}) }
@@ -732,7 +828,7 @@ export class MetaService {
         projectDefault: f.project_default,
         alwaysOn: f.required ? "required" : null,
       });
-      if (f.storage === "query") def.computed = true;
+      if (f.storage === "query" || f.storage === "formula") def.computed = true;
     }
     // Default display field: name, code, or the first text field.
     for (const t of types.values()) {
@@ -779,6 +875,8 @@ export class MetaService {
           if (!(e instanceof QuerySpecError)) throw e;
         }
       }
+    // Formula fields (ADR-0093): parsed and checked against this schema, classified for realtime.
+    loadFormulas(types, schema);
     const storage: StorageResolver = {
       table: (key) => {
         const t = types.get(key);
@@ -1050,6 +1148,28 @@ async function statusListUsers(c: pg.ClientBase, list: string): Promise<string[]
 export async function schemaTypeVersions(c: pg.Pool | pg.ClientBase): Promise<Record<string, number>> {
   const r = await c.query("SELECT entity_type, version FROM schema_type_versions ORDER BY entity_type");
   return Object.fromEntries(r.rows.map((row) => [row.entity_type as string, Number(row.version)]));
+}
+
+/** Checks a formula (ADR-0093) for a field, throwing its positioned errors as a FormulaCheckError. */
+function formulaDefinition(schema: LoadedSchema, owner: string, self: string | null, key: string, source: unknown): FormulaDefinition {
+  if (typeof source !== "string") throw new MetaError("settings.formula must be the formula's text");
+  const r = checkFormulaDefinition(schema, owner, self, source);
+  if (!r.ok) throw new FormulaCheckError(key, r.errors);
+  return r;
+}
+
+/** The types a formula field's schema event moves (ADR-0060): its own and every type it reads. */
+function formulaTypes(owner: string, def: FormulaDefinition): string[] {
+  return [...new Set([owner, ...def.info.reads.map((r) => r.type), ...def.info.hops])];
+}
+
+/** Settings of a formula field of a type: the source, and the display settings that type takes. */
+function formulaSettings(type: FieldType, def: FormulaDefinition, rest: Record<string, unknown>, source: string): Record<string, unknown> {
+  if (!def.allowedTypes.includes(type)) throw new MetaError(`a formula giving ${def.resultType === "boolean" ? "true or false" : `a ${def.resultType}`} can be a field of type ${def.allowedTypes.join(", ")}, not ${type}`);
+  const allowed: Partial<Record<FieldType, readonly string[]>> = { number: ["decimals"], currency: ["decimals", "currency"], timecode: ["fps"] };
+  const extra = Object.keys(rest).filter((k) => !(allowed[type] ?? []).includes(k));
+  if (extra.length) throw new MetaError(`a ${type} formula field takes settings.formula${allowed[type] ? ` and ${allowed[type]!.join(", ")}` : ""}, not ${extra.map((k) => `"${k}"`).join(", ")}`);
+  return { formula: source, ...rest };
 }
 
 /** Checks a query field definition (ADR-0070) as a MetaError for the admin. */

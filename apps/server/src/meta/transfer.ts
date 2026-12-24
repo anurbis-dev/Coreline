@@ -186,14 +186,34 @@ export async function importSchema(pool: pg.Pool, meta: MetaService, actorId: nu
       });
     }
   }
-  // Stored fields first, then query fields (ADR-0070), which read stored fields of other types.
-  const isQuery = (f: ExportedField) => !!f.settings && typeof f.settings === "object" && "query" in f.settings;
-  for (const pass of [false, true])
+  // Stored fields first, then query fields (ADR-0070), which read stored fields of other types, then formula fields
+  // (ADR-0093), which may read both and each other.
+  const kindOf = (f: ExportedField) => (!!f.settings && typeof f.settings === "object" ? ("query" in f.settings ? 1 : "formula" in f.settings ? 2 : 0) : 0);
+  const formulas: Array<{ type: string; field: ExportedField }> = [];
+  for (const pass of [0, 1])
     for (const type of d.entityTypes) {
       for (const field of type.fields) {
-        if (isQuery(field) === pass && plan.fields.includes(`${type.key}.${field.key}`)) await meta.createField(actorId, type.key, field);
+        if (!plan.fields.includes(`${type.key}.${field.key}`)) continue;
+        if (kindOf(field) === 2 && pass === 0) formulas.push({ type: type.key, field });
+        if (kindOf(field) === pass) await meta.createField(actorId, type.key, field);
       }
     }
+  // A formula reading another formula of the document waits for it: rounds until none is left or none can be made.
+  while (formulas.length) {
+    const before = formulas.length;
+    let refusal: MetaError | null = null;
+    for (const item of [...formulas]) {
+      try {
+        await meta.createField(actorId, item.type, item.field);
+        formulas.splice(formulas.indexOf(item), 1);
+      } catch (e) {
+        if (!(e instanceof MetaError)) throw e;
+        refusal ??= e;
+      }
+    }
+    // No progress in a full round: the first refusal says why.
+    if (formulas.length === before && refusal) throw refusal;
+  }
   // Thumbnail sources name fields and links, so they are set once every field exists.
   for (const type of d.entityTypes) {
     if (plan.entityTypes.includes(type.key) && type.thumbnail) await meta.updateEntityType(actorId, type.key, { thumbnail: type.thumbnail });

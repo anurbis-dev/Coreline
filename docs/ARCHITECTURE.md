@@ -96,6 +96,8 @@ A local daemon with a localhost API. It keeps a local cache synchronized by `seq
 | Task status write with a converted status rollup (4 rules, ADR-0087) | within the 10-rule budget (measured +3.1–3.3 ms p50) |
 | Undo of a task status write with a converted status rollup (settle pass, ADR-0087) | within the 10-rule budget (measured +1.1–3.0 ms p50 over the same undo without rules) |
 | Webhook: first attempt after a matching event's commit (ADR-0091) | under 2 s p50 on an idle system (measured 13–15 ms of dispatch and send, plus up to 1 s of job polling in the worker) |
+| Page of 100 rows with five row-local formula fields (ADR-0093) | under +5 ms over the page without them (measured +0.6 ms) |
+| Filter or sort a whole type by a formula field, 100k tasks (ADR-0093) | under 150 ms server-side (measured 2–108 ms p50, 137 ms p95 at worst) |
 | Webhook dispatcher with 20 hooks (ADR-0091) | 2,000 events per second (measured 2,370–2,570 with 125,000 deliveries written; no cost on the write path) |
 
 CI fails a build when a measured value worsens by more than 20%.

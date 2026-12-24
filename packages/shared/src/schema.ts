@@ -52,8 +52,13 @@ export interface FieldDef {
   values?: readonly string[];
   /** number and currency: digits after the point (0 means whole numbers); absent means any. */
   decimals?: number;
-  /** A query field (ADR-0070): computed from linked records on read, never written. */
+  /** A query field (ADR-0070) or a formula field (ADR-0093): computed on read, never written. */
   computed?: boolean;
+  /**
+   * A formula field (ADR-0093): "local" reads only the record's own stored fields and is not volatile, so deltas carry
+   * its value; "read" (paths, query fields, today()) is re-read after a notice, as a query field.
+   */
+  formula?: "local" | "read";
 }
 
 export interface EntityTypeDef {

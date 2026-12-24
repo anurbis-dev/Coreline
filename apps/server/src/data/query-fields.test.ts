@@ -334,7 +334,7 @@ describe("query fields", { skip: skipWithoutDb }, () => {
       [{ type: "task", via: "entity", op: "sum", field: "status" }, /sum does not apply/],
       [{ type: "task", via: "entity", op: "max", field: "nope" }, /not a field/],
       [{ type: "task", via: "entity", op: "count", filter: { field: "nope", op: "is_null" } }, /query.filter/],
-      [{ type: "task", via: "entity", op: "count", filter: { field: "entity:shot.n_tasks", op: "gt", value: 1 } }, /cannot be used in another query field/],
+      [{ type: "task", via: "entity", op: "count", filter: { field: "entity:shot.n_tasks", op: "gt", value: 1 } }, /cannot be used in a query field's filter/],
       [{ type: "task", via: "entity", op: "count", sort: [{ field: "due" }] }, /goes with latest/],
       [{ type: "task", via: "entity", op: "count", extra: 1 }, /unknown key/],
     ];
@@ -399,8 +399,8 @@ describe("query fields", { skip: skipWithoutDb }, () => {
 
   test("summary columns, sorts in them and default search leave query fields out", async () => {
     const a = await access("ann");
-    await assert.rejects(computeColumns(db.pool, schema, a, "project", [1], [{ summary: { type: "shot", via: "project", op: "sum", field: "n_tasks" } }]), /query field/);
-    await assert.rejects(computeColumns(db.pool, schema, a, "project", [1], [{ summary: { type: "shot", via: "project", op: "latest", field: "code", sort: [{ field: "n_tasks" }] } }]), /query field/);
+    await assert.rejects(computeColumns(db.pool, schema, a, "project", [1], [{ summary: { type: "shot", via: "project", op: "sum", field: "n_tasks" } }]), /computed field/);
+    await assert.rejects(computeColumns(db.pool, schema, a, "project", [1], [{ summary: { type: "shot", via: "project", op: "latest", field: "code", sort: [{ field: "n_tasks" }] } }]), /computed field/);
     // A text query field is not searched unless named.
     await meta.createField(null, "shot", { key: "last_name", label: "Last task", settings: { query: { type: "task", via: "entity", op: "latest", field: "name" } } } as never);
     await reload();
