@@ -145,6 +145,16 @@ describe("automation rules (ADR-0087)", { skip: skipWithoutDb }, () => {
         ["shot", "automation", "rule", 2],
       ],
     );
+    // The activity feed and the journal say the rule wrote it on Ann's behalf, naming the rule to administrators only.
+    const feed = async (who: string) => (await call(who, "GET", `/api/activity?type=shot&id=${shot.id}`)).body.events.find((e: { seq: number }) => e.seq === done.seq!.last);
+    assert.deepEqual((await feed("admin")).automation, { rule: { key: "shot_final", name: "Shot Final when all tasks are" } });
+    assert.deepEqual((await feed("ann")).automation, { rule: null });
+    assert.equal((await feed("ann")).actor.login, "ann");
+    const journal = await call("admin", "GET", `/api/journal?type=shot&id=${shot.id}`);
+    assert.deepEqual(
+      journal.body.events.filter((e: { tx: number }) => e.tx === done.seq!.first).map((e: { source: string; rule: unknown }) => [e.source, e.rule]),
+      [["automation", { key: "shot_final", name: "Shot Final when all tasks are" }]],
+    );
     const runs = await call("admin", "GET", "/api/automation/runs?rule=shot_final");
     assert.equal(runs.status, 200);
     assert.equal(runs.body.runs[0].outcome, "changed");
@@ -366,5 +376,40 @@ describe("automation rules (ADR-0087)", { skip: skipWithoutDb }, () => {
     const after = await one("shot", shot.id);
     assert.deepEqual([after.fields.owner?.id, after.fields.n8], [person.id, 1]);
     await disable("owner_me");
+  });
+
+  test("a finance value is copied only into a finance field (ADR-0088)", async () => {
+    await meta.createField(null, "shot", { key: "cost", label: "Cost", type: "currency", settings: { currency: "USD", finance: true } });
+    await meta.createField(null, "shot", { key: "cost_copy", label: "Cost copy", type: "currency", settings: { currency: "USD", finance: true } });
+    await meta.createField(null, "shot", { key: "price", label: "Price", type: "currency", settings: { currency: "USD" } });
+    await meta.createField(null, "task", { key: "price", label: "Price", type: "currency", settings: { currency: "USD" } });
+    const def = (set: Record<string, unknown>, target: unknown = "self") => ({ triggers: [{ on: "create" }], actions: [{ target, set }] });
+    const leak = await call("admin", "POST", "/api/automation/rules", { key: "leak", name: "Leak", type: "shot", definition: def({ price: { copy: "cost" } }) });
+    assert.equal(leak.status, 400, JSON.stringify(leak.body));
+    assert.match(JSON.stringify(leak.body), /finance field/);
+    const down = await call("admin", "POST", "/api/automation/rules", { key: "leak_down", name: "Leak down", type: "task", definition: def({ price: { copy: "entity.cost" } }) });
+    assert.equal(down.status, 400, "a copy through a link reads the finance field too");
+    // A condition (or a target's filter) on a finance field picks records by their amount: only finance fields may be written.
+    const big = { field: "cost", op: "gt", value: 100000 };
+    const flag = await call("admin", "POST", "/api/automation/rules", { key: "big_flag", name: "Big", type: "shot", definition: { ...def({ notes: "expensive" }), condition: big } });
+    assert.equal(flag.status, 400, JSON.stringify(flag.body));
+    assert.match(JSON.stringify(flag.body), /\/condition.*finance/);
+    const tasks = await call("admin", "POST", "/api/automation/rules", { key: "big_tasks", name: "Big tasks", type: "task", definition: def({ price: null }, { link: "entity" }) });
+    assert.equal(tasks.status, 201, "a plain target and value are fine");
+    await disable("big_tasks");
+    const where = await call("admin", "POST", "/api/automation/rules", { key: "big_where", name: "Big where", type: "task", definition: { triggers: [{ on: "create" }], actions: [{ target: "self", set: { name: "x" } }], condition: { field: "entity.cost", op: "gt", value: 1 } } });
+    assert.equal(where.status, 400, "a path to a finance field counts too");
+    assert.match(JSON.stringify(where.body), /finance/);
+    const finOnly = await call("admin", "POST", "/api/automation/rules", { key: "big_fin", name: "Big fin", type: "shot", definition: { ...def({ cost_copy: null }), condition: big } });
+    assert.equal(finOnly.status, 201, JSON.stringify(finOnly.body));
+    await disable("big_fin");
+    // A read-only field is the server's own (a time log's cost): no rule writes it.
+    await meta.createField(null, "shot", { key: "computed_cost", label: "Computed cost", type: "currency", settings: { currency: "USD", readOnly: true } });
+    const ro = await call("admin", "POST", "/api/automation/rules", { key: "ro", name: "Read-only", type: "shot", definition: def({ computed_cost: 1 }) });
+    assert.equal(ro.status, 400, JSON.stringify(ro.body));
+    assert.match(JSON.stringify(ro.body), /read-only/);
+    const ok = await call("admin", "POST", "/api/automation/rules", { key: "fin_copy", name: "Finance copy", type: "shot", definition: def({ cost_copy: { copy: "cost" } }) });
+    assert.equal(ok.status, 201, JSON.stringify(ok.body));
+    await disable("fin_copy");
   });
 });

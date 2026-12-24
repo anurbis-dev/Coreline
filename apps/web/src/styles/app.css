@@ -10125,4 +10125,177 @@ details.ct-create__group:not([open]) {
 
 .ct-search-suggest__state {
   padding: var(--ct-space-2) var(--ct-space-3);
+
+/* Automation rules (ADR-0087): the list, the editor beside "Test on a record", and the last runs. */
+.ct-badge--danger {
+  color: var(--ct-danger);
+  border-color: var(--ct-danger);
+}
+
+button.ct-badge {
+  background: none;
+  font: inherit;
+  font-size: var(--ct-text-sm);
+  cursor: pointer;
+}
+
+.ct-automation__broken {
+  color: var(--ct-danger);
+}
+
+/* The rule editor needs more room than the usual form beside a preview. */
+.ct-dialog__split:has(.ct-automation__editor) {
+  grid-template-columns: minmax(0, 1.7fr) minmax(16rem, 1fr);
+}
+
+.ct-automation__editor {
+  display: grid;
+  gap: var(--ct-space-3);
+}
+
+.ct-automation__part {
+  display: grid;
+  gap: var(--ct-space-2);
+  min-width: 0;
+}
+
+.ct-automation__row,
+.ct-automation__inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ct-space-2);
+  min-width: 0;
+}
+
+.ct-automation__row > .ct-input,
+.ct-automation__inline > .ct-input {
+  flex: 1 1 10rem;
+  min-width: 0;
+  width: auto;
+}
+
+.ct-automation__action {
+  display: grid;
+  gap: var(--ct-space-2);
+  padding: var(--ct-space-2);
+  border: 1px solid var(--ct-border);
+  border-radius: var(--ct-radius);
+}
+
+.ct-automation__field {
+  flex: 0 0 8rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-weight: 600;
+}
+
+.ct-automation__add {
+  justify-self: start;
+  max-width: 100%;
+}
+
+.ct-automation__picker {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+
+.ct-automation__picker > summary {
+  min-height: var(--ct-touch);
+  display: flex;
+  align-items: center;
+  padding: 0 var(--ct-space-2);
+  border: 1px solid var(--ct-border);
+  border-radius: var(--ct-radius);
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ct-automation__checks {
+  display: grid;
+  gap: var(--ct-space-1);
+  max-height: 14rem;
+  overflow: auto;
+  padding: var(--ct-space-2);
+}
+
+.ct-automation__filter {
+  display: block;
+  font-size: var(--ct-text-sm);
+  overflow-wrap: anywhere;
+}
+
+.ct-automation__json {
+  min-height: 18rem;
+}
+
+.ct-automation__test {
+  display: grid;
+  gap: var(--ct-space-2);
+}
+
+.ct-automation__test-title {
+  margin: 0;
+  font-size: var(--ct-text-md);
+}
+
+.ct-automation__test .ct-input {
+  width: 8rem;
+}
+
+.ct-automation__result {
+  display: grid;
+  gap: var(--ct-space-2);
+  font-size: var(--ct-text-sm);
+}
+
+.ct-automation__matched {
+  font-weight: 600;
+}
+
+.ct-automation__changes,
+.ct-automation__failures {
+  display: grid;
+  gap: var(--ct-space-1);
+  margin: 0;
+  padding-left: var(--ct-space-4);
+  overflow-wrap: anywhere;
+}
+
+.ct-automation__runs .ct-list {
+  margin: var(--ct-space-2) 0;
+}
+
+.ct-automation__message {
+  color: var(--ct-danger);
+  overflow-wrap: anywhere;
+}
+
+.ct-filter__row--related {
+  flex-wrap: wrap;
+}
+
+@media (max-width: 40rem) {
+  .ct-dialog__split:has(.ct-automation__editor) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ct-automation__field {
+    flex-basis: 100%;
+  }
+}
+
+.ct-automation__part > .ct-button,
+.ct-automation__action > .ct-automation__inline {
+  justify-self: start;
+}
+
+.ct-automation__row > select.ct-input:first-child {
+  flex: 0 1 14rem;
+}
+
+.ct-automation__row > .ct-automation__inline {
+  flex: 2 1 16rem;
 }

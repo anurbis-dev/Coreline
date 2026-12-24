@@ -2,6 +2,7 @@
 // see, with only the fields they may see, filtered by project, type, field, kind, days and "only my changes", in
 // pages. Administrators keep their full audit view in Admin, Journal.
 
+import { byLabel } from "../lib/automation.js";
 import { t } from "../i18n/index.js";
 import { api, errorMessageKey } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
@@ -164,7 +165,7 @@ export class CtHistory extends HTMLElement {
             "div",
             { class: "ct-journal__head" },
             h("time", { class: "ct-journal__time", datetime: e.at }, when.format(new Date(e.at))),
-            h("span", { class: "ct-journal__actor" }, e.actor?.name ?? t("history.server")),
+            h("span", { class: "ct-journal__actor" }, byLabel(e.actor?.name ?? t("history.server"), e.automation)),
             h("span", { class: "ct-badge" }, t(`journal.op.${e.op}`)),
             e.op === "delete" || e.op === "purge" ? h("span", { class: "ct-journal__subject" }, `${type?.label ?? e.type} · ${name}`) : h("a", { class: "ct-journal__subject", href: recordHref(schema, { type: e.type, id: e.id }, e.project) }, `${type?.label ?? e.type} · ${name}`),
           ),
