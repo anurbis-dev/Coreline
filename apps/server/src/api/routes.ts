@@ -611,10 +611,11 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
       // Undo a whole journal transaction (a bulk edit, a batch, or an earlier undo).
       api.post(
         "/undo",
-        { schema: { body: { type: "object", required: ["tx"], additionalProperties: false, properties: { tx: { type: "integer", minimum: 1 }, partial: { type: "boolean" } } } } },
+        { schema: { body: { type: "object", required: ["tx"], additionalProperties: false, properties: { tx: { type: "integer", minimum: 1 }, partial: { type: "boolean" }, timeZone: TIME_ZONE } } } },
         async (req) => {
-          const b = req.body as { tx: number; partial?: boolean };
-          return withSchemaRetry(req, (schema, access) => undoTransaction(deps.pool, schema, access, b.tx, { partial: b.partial ?? false }));
+          // timeZone: where the rules the undo settles count dates (ADR-0087), as for a batch.
+          const b = req.body as { tx: number; partial?: boolean; timeZone?: string };
+          return withSchemaRetry(req, (schema, access) => undoTransaction(deps.pool, schema, access, b.tx, { partial: b.partial ?? false, ...(b.timeZone ? { timeZone: b.timeZone } : {}) }));
         },
       );
 

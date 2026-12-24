@@ -60,11 +60,6 @@ export interface EngineOptions {
   trace?: boolean;
   /** Adjusts rule operations before they are written (the write path's invariants: link terms, milestones). */
   prepare?: (ops: readonly WriteOp[]) => Promise<readonly WriteOp[]>;
-  /**
-   * `ruleId:type:id` of records a rule does not write in this run (ADR-0087, Undo: the records whose change by that rule
-   * the undo takes back, so the settle pass does not write them again because of the rule's own earlier write).
-   */
-  skip?: ReadonlySet<string>;
 }
 
 /** A change of one record, as triggers see it. */
@@ -75,6 +70,8 @@ interface Change {
   after: StoredRecord;
   /** Fields changed, with their earlier values. */
   changes: Record<string, unknown>;
+  /** The rule a change of the batch itself is journaled as (an undo reverting that rule's write). */
+  ruleId?: number;
 }
 
 /** An action refused by a limit of ADR-0087; rolled back like a refused write. */
@@ -106,12 +103,14 @@ export async function runAutomation(client: pg.ClientBase, schema: LoadedSchema,
   /** Rule and subject pairs that wrote a change: a rule acts at most once per subject per transaction. */
   const acted = new Set<string>();
   let written = 0;
+  // The batch's own changes journaled as a rule's are an undo reverting (or a redo putting back) that rule's writes
+  // (ADR-0087, settle pass): they do not trigger that same rule, so it does not redo its own write because of them.
   let changes = changesOf(seed);
 
   for (let round = 1; ; round++) {
     const plan: Array<{ rule: CompiledRule; ids: number[] }> = [];
     for (const rule of rules) {
-      const ids = subjectsFor(rule, changes);
+      const ids = subjectsFor(rule, changes, round === 1);
       if (round === 1 && options.force && options.force.rule.id === rule.id) ids.add(options.force.id);
       const open = [...ids].filter((id) => !acted.has(`${rule.id}:${id}`)).sort((a, b) => a - b);
       if (open.length) plan.push({ rule, ids: open });
@@ -225,7 +224,6 @@ export async function runAutomation(client: pg.ClientBase, schema: LoadedSchema,
       try {
         let ops: readonly WriteOp[] = [];
         for (const action of rule.actions) ops = [...ops, ...(await actionOps(action, subject))];
-        if (options.skip?.size) ops = ops.filter((o) => o.op !== "update" || !options.skip!.has(`${rule.id}:${o.type}:${o.id}`));
         if (written + ops.length > RULE_LIMITS.opsPerTransaction) throw new LimitError(`rules may write at most ${RULE_LIMITS.opsPerTransaction} records in one change`);
         await refuseMirroredNotes(ops);
         if (options.prepare) ops = await options.prepare(ops);
@@ -354,16 +352,19 @@ export async function runAutomation(client: pg.ClientBase, schema: LoadedSchema,
 
 /** The changes of a batch's results (only those that wrote an event). */
 function changesOf(results: readonly OpResult[]): Change[] {
-  return results.flatMap((r) => (r.event ? [{ type: r.record.type, id: r.record.id, op: r.event.op, after: r.record, changes: r.event.changes }] : []));
+  return results.flatMap((r) =>
+    r.event ? [{ type: r.record.type, id: r.record.id, op: r.event.op, after: r.record, changes: r.event.changes, ...(r.event.ruleId !== undefined && r.event.ruleId !== null ? { ruleId: r.event.ruleId } : {}) }] : [],
+  );
 }
 
-/** The subjects a rule's triggers name for these changes. */
-function subjectsFor(rule: CompiledRule, changes: readonly Change[]): Set<number> {
+/** The subjects a rule's triggers name for these changes; with `seed`, the batch's changes journaled as this rule's are left out. */
+function subjectsFor(rule: CompiledRule, changes: readonly Change[], seed: boolean): Set<number> {
   const ids = new Set<number>();
   const pointedAt = (v: unknown): void => {
     for (const x of Array.isArray(v) ? v : [v]) if (isEntityRef(x) && x.type === rule.type) ids.add(x.id);
   };
   for (const c of changes) {
+    if (seed && c.ruleId === rule.id) continue;
     for (const t of rule.triggers) {
       if (t.on === "create") {
         if (c.type === rule.type && c.op === "create") ids.add(c.id);

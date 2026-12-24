@@ -92,7 +92,7 @@ Bulk         bulk TYPE (--ids 1,2,3 | --filter JSON) [--set k=v...] [--add field
                   [--remove field=JSON...] [--expect COUNT]      (one transaction; prints its tx for undo)
                   [--dry-run]   (ADR-0085: writes nothing, lists every refused record: id, code, field, message)
                   [--move field=JSON...] [--before field=JSON...]   (ADR-0043: place appended / moved list items)
-             undo TX [--partial]
+             undo TX [--partial] [--tz ZONE]
 Trash        trash list [--type T] [--project ID] [--limit N] [--all]   (ADR-0076; newest first, records trashed directly)
              trash put TYPE --ids 1,2 [--expect N] | trash restore TYPE --ids 1,2 [--expect N]   (a parent's tasks go and come back with it; prints tx for undo)
              trash purge TYPE --ids 1,2 --yes   (ADR-0081; administrators; deletes records in the Trash for good, with what went along; cannot be undone)
@@ -426,9 +426,10 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
     case "automation":
       return automation(rest, io);
     case "undo": {
-      const { values, positionals } = parse(rest, { partial: { type: "boolean" } });
-      const [tx] = need(positionals, 1, "undo TX [--partial]");
-      return (await client(io)).call("POST", "/api/undo", { tx: int(tx, "TX"), partial: values.partial ?? false });
+      const { values, positionals } = parse(rest, { partial: { type: "boolean" }, tz: { type: "string" } });
+      const [tx] = need(positionals, 1, "undo TX [--partial] [--tz ZONE]");
+      // The rules the undo settles count dates in this zone (ADR-0087), the computer's by default.
+      return (await client(io)).call("POST", "/api/undo", { tx: int(tx, "TX"), partial: values.partial ?? false, timeZone: values.tz ?? Intl.DateTimeFormat().resolvedOptions().timeZone });
     }
     case "import":
       return importFile(rest, io);

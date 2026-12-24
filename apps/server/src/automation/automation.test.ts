@@ -341,7 +341,8 @@ describe("automation rules (ADR-0087)", { skip: skipWithoutDb }, () => {
     assert.equal(again.status, 409, "a deleted rule's key stays taken");
   });
   test("Undo leaves a rule's change made again since, and names it only to an administrator", async () => {
-    await rule({ key: "mark_secret", name: "Mark secret", type: "task", definition: { triggers: [{ on: "update", fields: ["due"] }], actions: [{ target: { link: "entity" }, set: { secret: "marked" } }] } });
+    // The condition keeps the undo's settle pass (the due date reverted to empty) from marking the shot again.
+    await rule({ key: "mark_secret", name: "Mark secret", type: "task", definition: { triggers: [{ on: "update", fields: ["due"] }], condition: { field: "due", op: "is_not_null" }, actions: [{ target: { link: "entity" }, set: { secret: "marked" } }] } });
     const { shot, tasks } = await shotWith(["ip"]);
     const done = await batch("ann", [{ op: "update", type: "task", id: tasks[0]!.id, version: tasks[0]!.version, fields: { due: "2027-01-05" } }]);
     let s = await one("shot", shot.id);
@@ -359,44 +360,38 @@ describe("automation rules (ADR-0087)", { skip: skipWithoutDb }, () => {
     await disable("mark_secret");
   });
 
-  test("Undo's settle pass does not redo a rule's own write it takes back, and a redo puts it back once", async () => {
-    await meta.createField(null, "task", { key: "label", label: "Label", type: "text" });
-    await meta.createField(null, "shot", { key: "counter", label: "Counter", type: "number" });
-    // Counts label changes on the task's shot (a field Ann may not see), and stamps n8 on the shot when n9 changes.
-    await rule({ key: "count_labels", name: "Count labels", type: "task", definition: { triggers: [{ on: "update", fields: ["label"] }], actions: [{ target: { link: "entity" }, compute: { counter: { add: 1 } } }] } });
-    await rule({ key: "stamp_n8", name: "Stamp n8", type: "shot", definition: { triggers: [{ on: "update", fields: ["n9"] }], actions: [{ target: "self", set: { n8: 1 } }] } });
-    const { shot, tasks } = await shotWith(["ip"], { counter: 0 });
-    const done = await batch("ann", [{ op: "update", type: "task", id: tasks[0]!.id, version: tasks[0]!.version, fields: { label: "a" } }]);
-    assert.equal((await one("shot", shot.id)).fields.counter, 1);
-    // The undo reverts the label, which triggers the rule again: it must not count the revert as a new change.
-    const undo = await call("ann", "POST", "/api/undo", { tx: done.seq!.first });
-    assert.equal(undo.status, 200, JSON.stringify(undo.body));
-    assert.equal(undo.body.automation, undefined, "the settle pass changed nothing");
-    assert.ok(!JSON.stringify(undo.body).includes("counter"));
-    assert.equal((await one("shot", shot.id)).fields.counter, 0);
-    assert.equal((await one("task", tasks[0]!.id)).fields.label ?? null, null);
-    // Redo puts the count back to 1, not 2; undoing the redo takes it back again.
-    const redo = await call("ann", "POST", "/api/undo", { tx: undo.body.tx });
-    assert.equal(redo.status, 200, JSON.stringify(redo.body));
-    assert.equal((await one("shot", shot.id)).fields.counter, 1);
-    assert.equal((await one("task", tasks[0]!.id)).fields.label, "a");
-    const events = await db.pool.query("SELECT entity_type, source, rule_id IS NOT NULL AS by_rule, actor_id::int AS actor FROM events WHERE tx_seq = $1 ORDER BY seq", [redo.body.tx]);
-    assert.deepEqual(events.rows, [
-      { entity_type: "task", source: null, by_rule: false, actor: 2 },
-      { entity_type: "shot", source: "automation", by_rule: true, actor: 2 },
-    ]);
-    assert.equal((await call("ann", "POST", "/api/undo", { tx: redo.body.tx })).status, 200);
-    assert.equal((await one("shot", shot.id)).fields.counter, 0);
+  test("Undo's settle pass: a rule is not triggered by the revert of its own write, and counts dates in the undoer's zone", async () => {
+    // A rule that pins n6 to 1 whenever it changes.
+    const pin = await rule({ key: "pin_n6", name: "Pin n6", type: "shot", definition: { triggers: [{ on: "update", fields: ["n6"] }], actions: [{ target: "self", set: { n6: 1 } }] } });
+    const { shot } = await shotWith([]);
+    const { applyBatch } = await import("../data/write.ts");
+    // An undo reverting the rule's write journals the revert as the rule's (systemOps): it does not trigger the rule again.
+    const reverted = await applyBatch(db.pool, await meta.load(), 1, [], undefined, { systemOps: [{ op: { op: "update", type: "shot", id: shot.id, fields: { n6: 7 } }, ruleId: pin.id }] });
+    assert.equal(reverted.automation, undefined);
+    assert.equal((await one("shot", shot.id)).fields.n6, 7);
+    // A revert journaled as another rule's, or anyone's change, does.
+    const other = await applyBatch(db.pool, await meta.load(), 1, [], undefined, { systemOps: [{ op: { op: "update", type: "shot", id: shot.id, fields: { n6: 8 } }, ruleId: pin.id + 1000 }] });
+    assert.equal(other.automation?.changed, 1);
+    assert.equal((await one("shot", shot.id)).fields.n6, 1);
+    await disable("pin_n6");
 
-    // A rule on its own subject: the undo of n9 does not make it stamp n8 again.
-    const s0 = await one("shot", shot.id);
-    const stamped = await batch("admin", [{ op: "update", type: "shot", id: shot.id, version: s0.version, fields: { n9: 5 } }]);
-    assert.equal((await one("shot", shot.id)).fields.n8, 1);
-    assert.equal((await call("admin", "POST", "/api/undo", { tx: stamped.seq!.first })).status, 200);
-    const s1 = await one("shot", shot.id);
-    assert.deepEqual([s1.fields.n9 ?? null, s1.fields.n8 ?? null], [null, null]);
-    await disable("count_labels");
-    await disable("stamp_n8");
+    // Dates the settle pass writes are counted in the zone the undo names, as for a batch.
+    await meta.createField(null, "task", { key: "label", label: "Label", type: "text" });
+    await rule({ key: "due_today", name: "Due today", type: "shot", definition: { triggers: [{ on: "related", via: "task.entity", fields: ["label"] }], actions: [{ target: "self", set: { due: { today: true } } }] } });
+    const { shot: s2, tasks } = await shotWith(["ip"]);
+    const done = await batch("ann", [{ op: "update", type: "task", id: tasks[0]!.id, version: tasks[0]!.version, fields: { label: "a" } }]);
+    // Kiritimati is UTC+14 and Pago Pago UTC-11: their dates always differ.
+    const today = (timeZone: string) => new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+    // (The rule already set today's UTC date when the tasks were created, so a settle pass may find the date right and
+    // write nothing: only the resulting date is checked.)
+    const undo = await call("ann", "POST", "/api/undo", { tx: done.seq!.first, timeZone: "Pacific/Kiritimati" });
+    assert.equal(undo.status, 200, JSON.stringify(undo.body));
+    assert.equal((await one("shot", s2.id)).fields.due, today("Pacific/Kiritimati"));
+    const redo = await call("ann", "POST", "/api/undo", { tx: undo.body.tx, timeZone: "Pacific/Pago_Pago" });
+    assert.equal(redo.status, 200, JSON.stringify(redo.body));
+    assert.equal((await one("shot", s2.id)).fields.due, today("Pacific/Pago_Pago"));
+    assert.equal((await call("ann", "POST", "/api/undo", { tx: redo.body.tx, timeZone: "Not a zone!" })).status, 400);
+    await disable("due_today");
   });
 
   test("copying a query field is refused, and { me } on a write with no person leaves the field", async () => {

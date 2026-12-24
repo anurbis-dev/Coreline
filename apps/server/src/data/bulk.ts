@@ -124,7 +124,7 @@ export async function undoTransaction(
   schema: LoadedSchema,
   access: Access,
   tx: number,
-  options: { partial?: boolean } = {},
+  options: { partial?: boolean; timeZone?: string } = {},
 ): Promise<{ tx: number | null; undone: number; conflicts: UndoConflict[]; automation?: WriteResult["automation"] }> {
   const r = await pool.query("SELECT seq, actor_id, entity_type, entity_id, op, changes, source, rule_id FROM events WHERE tx_seq = $1 ORDER BY seq", [tx]);
   const events = r.rows.map((e) => ({ ...e, seq: Number(e.seq), actor_id: e.actor_id === null ? null : Number(e.actor_id), entity_id: Number(e.entity_id) })) as Array<
@@ -233,10 +233,9 @@ export async function undoTransaction(
   if (!ops.length && !systemOps.length) return { tx: null, undone: 0, conflicts };
   // A Move to Trash takes records along (ADR-0076): its undo restores as many. The undo restores the journaled state,
   // then, in the same transaction, the rules that watch what it changed settle its subjects (ADR-0087): a record
-  // changed by someone else since keeps its rollups right. A rule does not write again a record whose change by that
-  // rule this undo takes back (for a redo: puts back), so its own earlier write is not redone by the settle pass.
-  const skip = new Set(events.filter((e) => e.source === "automation" && e.rule_id !== null).map((e) => `${Number(e.rule_id)}:${e.entity_type}:${e.entity_id}`));
-  const res = await applyBatch(pool, schema, access.user.id, ops, access, { maxOps: MAX_CASCADED_BATCH, automationSkip: skip, systemOps });
+  // changed by someone else since keeps its rollups right. A revert journaled as a rule's (`systemOps`) does not
+  // trigger that rule, so the rule does not redo its own write because the undo took it back.
+  const res = await applyBatch(pool, schema, access.user.id, ops, access, { maxOps: MAX_CASCADED_BATCH, systemOps, ...(options.timeZone ? { timeZone: options.timeZone } : {}) });
   return {
     tx: res.seq?.first ?? null,
     undone: new Set([...ops, ...systemOps.map((s) => s.op)].map((o) => `${o.type}:${(o as { id: number }).id}`)).size,

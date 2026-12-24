@@ -297,6 +297,28 @@ describe("status rollups to automation rules (ADR-0087)", { skip: skipWithoutDb 
     assert.equal(await shotStatus(), "ip");
   });
 
+  test("a rule that wrote in the undone transaction still settles the shot when its condition holds", async () => {
+    const created = await batch("admin", [
+      { op: "create", type: "shot", ref: "s", fields: { project: { type: "project", id: project }, code: "sh3", status: "fin" } },
+      ...["fin", "fin"].map((status, i) => ({ op: "create", type: "task", fields: { project: { type: "project", id: project }, name: `t${i}`, status, entity: { type: "shot", ref: "s" } } })),
+    ]);
+    const [shot, t0, t1] = created.records as [Rec, Rec, Rec];
+    const shotStatus = async () => (await read("shot", [shot.id]))[0]!.fields.status;
+    const set = async (who: string, t: Rec, status: string) => {
+      const cur = (await read("task", [t.id]))[0]!;
+      return batch(who, [{ op: "update", type: "task", id: t.id, version: cur.version, fields: { status } }]);
+    };
+    const ann = await set("ann", t0, "ip");
+    assert.equal(await shotStatus(), "ip", "the in-progress rule wrote the shot in Ann's transaction");
+    await set("bob", t1, "rev");
+    assert.equal(await shotStatus(), "ip", "unchanged: the rule finds nothing to write");
+    // Ann's undo reverts her task and the rule's write (back to Final), then the same rule settles the shot from Bob's task.
+    const undo = await call("ann", "POST", "/api/undo", { tx: ann.seq!.first });
+    assert.equal(undo.status, 200, JSON.stringify(undo.body));
+    assert.equal((await read("task", [t0.id]))[0]!.fields.status, "fin");
+    assert.equal(await shotStatus(), "ip");
+  });
+
   test("converting again after the rules were deleted takes the next free keys", async () => {
     await deleteRules();
     await setRollup({ ...ROLLUP, auto: false });
