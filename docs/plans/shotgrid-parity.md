@@ -65,7 +65,7 @@ Best practice taken from ShotGrid (menu on the selection), Airtable (right-click
 | 2 | `stage/p28-grid-keyboard` (done, ADR-0083) | active cell, arrows, Enter / F2 edit, Tab, Escape; copy as TSV, paste into a range through the import converter (`match` by id, one request, Undo); fill down, clear, fill handle (duplicate was done in p27) |
 | 3 | `stage/p29-export` | (1) CSV export route of a view as the reader sees it + `coreline export`; (2) paste a spreadsheet range into the import page; "Add another" in the create dialog |
 | 4 | `stage/p32-automation-*` (ADR-0087) | built-in automation rules first (owner, 2026-12-23): (1) ADR; (2) related-record aggregates in the filter language; (3) rules, engine in the write transaction, undo, API, CLI, measurements; (4) admin panel; (5) rollups to rules |
-| 5 | `stage/p31-webhooks` | ADR; webhooks on journal events with a filter, signed, retried by pg-boss, CLI |
+| 5 | `stage/p31-webhooks-*` (ADR-0091) | (1) ADR; (2) hook model, API, CLI; (3) dispatcher and sender: journal follower, signed, retried by pg-boss, SSRF guard; (4) admin screen |
 | – | `stage/p30-email` | not now (owner, 2026-12-23): (1) SMTP adapter and per-person email setting; (2) digests and email for notification rules |
 | 6 | `stage/p32-grid-polish` | (1) conditional formatting rules; (2) file drop on cells and thumbnails; (3) favourite projects and recents |
 | 7 | `stage/p33-formulas` | ADR; (1) shared expression language with shared test cases; (2) calculated fields in the schema editor |
