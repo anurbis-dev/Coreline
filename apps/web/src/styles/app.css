@@ -4134,8 +4134,9 @@ ct-record-view {
   white-space: nowrap;
 }
 
-/* A long value wraps on the record page, at most six lines (a long unbroken code breaks anywhere), so nothing runs
-   past the edge of a phone screen; the header strip keeps one line with an ellipsis. */
+/* A long value wraps in full on the record page (a long unbroken code breaks anywhere), so nothing runs past the edge
+   of a phone screen and nothing is hidden behind a hover a touch screen does not have. The header strip is a summary:
+   one line with an ellipsis; the whole value is in the field list. */
 .ct-record__field .ct-record__value {
   flex-wrap: wrap;
   overflow-wrap: anywhere;
@@ -4143,20 +4144,13 @@ ct-record-view {
 }
 
 .ct-record__text {
-  display: -webkit-box;
   min-width: 0;
-  overflow: hidden;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 6;
-  line-clamp: 6;
 }
 
 .ct-record__strip-item .ct-record__text {
-  display: block;
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  -webkit-line-clamp: none;
-  line-clamp: none;
 }
 
 .ct-record__value--editable {
