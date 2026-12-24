@@ -49,3 +49,8 @@ test("ticks compile to one condition, values of a level in one in", () => {
   assert.equal(isTreeTick(seq, { level: 2, value: 1 }), false);
   assert.equal(isTreeTick(seq, { level: 1 }), false);
 });
+
+test("a checkbox level takes is, not in, for Yes and No", () => {
+  const t = parseTree("entity:shot>done")!;
+  assert.deepEqual(treeCondition(t, [{ level: 0, value: true }, { level: 0, value: false }]), { or: [{ field: "entity:shot.done", op: "is", value: true }, { field: "entity:shot.done", op: "is", value: false }] });
+});

@@ -4,7 +4,7 @@
 // join under the reader's row condition, and multi-value fields are counted per element.
 
 import type pg from "pg";
-import { CHOICE_TYPES, LIST_TYPES, NUMBER_TYPES, parseTree, validateFilter, type FieldDef, type FieldType, type PathStep, type ResolvedCondition } from "@coreline/shared";
+import { CHOICE_TYPES, LIST_TYPES, NUMBER_TYPES, parseTree, TREE_TOP_TYPES, validateFilter, type FieldDef, type FieldType, type PathStep, type ResolvedCondition } from "@coreline/shared";
 import { compileFilter, fieldValueExpr, linkExpressions } from "../filter/compile.ts";
 import type { LoadedSchema } from "../meta/meta.ts";
 import type { Access } from "../auth/permissions.ts";
@@ -944,6 +944,7 @@ export function panelSectionProblem(view: LoadedSchema, type: string, s: { field
     const t = v.ok ? (v.filter as ResolvedCondition).field.type : null;
     if (t !== null && LIST_TYPES.has(t)) return `level ${i + 1}: a tree level holds one value, not a list`;
     if (i > 0 && t !== "entity") return `level ${i + 1}: every level below the top is a link`;
+    if (i === 0 && t !== null && !TREE_TOP_TYPES.includes(t)) return `level 1: the top level is a link, a status, a choice or a checkbox, not ${t}`;
   }
   if (tree.scope && !validateFilter(tree.scope, view.schema, type).ok) return `the leaf link cannot be of type "${tree.leafType}"`;
   return null;

@@ -13,7 +13,7 @@ import { t } from "../../i18n/index.js";
 import { api, errorMessageKey } from "../../lib/api.js";
 import { h, render } from "../../lib/dom.js";
 import { PATH_SEPARATOR, pathChoices, resolvePath } from "../../lib/field-paths.js";
-import { treeNodeCondition } from "/shared/filter/tree.ts";
+import { isTreeTick, treeNodeCondition } from "/shared/filter/tree.ts";
 import { DATE_PRESETS, LIST_TYPES, TREE_SEPARATOR_LABEL, bucketRange, changeSections, panelSections, sectionKind, sectionPaths, treeKey, treeLeaves, treeParents, watchSpec } from "../../lib/filter-panel.js";
 import { formatValue } from "../../lib/format.js";
 import { clearedFilters, countConditions, facetCondition, viewFilter } from "../../lib/grid-state.js";
@@ -139,7 +139,7 @@ export function createFacets(o) {
   const limits = {};
   /** @type {Record<string, string>} */
   const searches = {};
-  /** Open tree nodes per tree section (ADR-0094), by node id. @type {Record<string, Map<string, { level: number, value: unknown }>>} */
+  /** Open tree nodes per tree section (ADR-0094), by node id, with their parent's id. @type {Record<string, Map<string, { level: number, value: unknown, parent: string }>>} */
   const expanded = {};
   /** Counts of the children of open tree nodes, per tree section and node id. @type {Record<string, Record<string, { groups: { value: unknown, count: number }[], truncated: boolean }>>} */
   const kids = {};
@@ -586,16 +586,32 @@ export function createFacets(o) {
   /**
    * Opens or closes a tree node; an opened node's children are counted (the top level and the other open nodes come
    * from the server's counts cache, ADR-0048).
+   * Closing a node closes the nodes under it too, so none is left open without its children counted. Past TREE_OPEN
+   * open nodes, the one opened first that is not above the new one is closed, so every open node is counted.
    * @param {Section} s
    * @param {number} level
    * @param {unknown} value
+   * @param {string} parent the parent's node id ("" at the top)
    */
-  const toggleNode = (s, level, value) => {
+  const toggleNode = (s, level, value, parent) => {
     const open = (expanded[s.key] ??= new Map());
     const id = nodeId(level, value);
-    if (open.has(id)) open.delete(id);
+    /** Whether `above` is `node` or one of its ancestors. */
+    const under = (/** @type {string} */ node, /** @type {string} */ above) => {
+      for (let at = node; at; at = open.get(at)?.parent ?? "") if (at === above) return true;
+      return false;
+    };
+    const close = (/** @type {string} */ top) => {
+      for (const k of [...open.keys()]) if (under(k, top)) open.delete(k);
+    };
+    if (open.has(id)) close(id);
     else {
-      open.set(id, { level, value });
+      open.set(id, { level, value, parent });
+      while (open.size > TREE_OPEN) {
+        const oldest = [...open.keys()].find((k) => !under(id, k));
+        if (oldest === undefined) break;
+        close(oldest);
+      }
       const wait = `${s.key}#${id}`;
       setTimeout(() => {
         if (destroyed || !expanded[s.key]?.has(id) || kids[s.key]?.[id]) return;
@@ -622,7 +638,8 @@ export function createFacets(o) {
     if (failed[s.key]) return [h("p", { class: "ct-form__error ct-facets__loading" }, failed[s.key])];
     const got = options[s.key];
     if (!got) return [h("p", { class: "ct-muted ct-facets__loading" }, t("app.loading"))];
-    const chosen = /** @type {{ level: number, value: unknown }[]} */ ((current()[s.key] ?? []).filter((v) => v && typeof v === "object" && Number.isInteger(/** @type {any} */ (v).level)));
+    // Only ticks the tree can read (a damaged link may hold others): the same check its filter uses.
+    const chosen = /** @type {{ level: number, value: unknown }[]} */ ((current()[s.key] ?? []).filter((v) => isTreeTick(tree, v)));
     const isOn = (/** @type {number} */ level, /** @type {unknown} */ value) => chosen.some((v) => v.level === level && same(v.value ?? null, value ?? null));
     const last = tree.fields.length - 1;
     const label = (/** @type {number} */ level, /** @type {unknown} */ value) => facetLabel(o.schema, /** @type {Field} */ (levels[level]?.field), value);
@@ -661,6 +678,7 @@ export function createFacets(o) {
             "aria-expanded": leaf ? null : String(isOpen),
             "data-tree": s.key,
             "data-node": id,
+            "data-parent": parent,
             tabindex: "-1",
             style: `--ct-tree-level:${level}`,
             onclick: (/** @type {Event} */ e) => {
@@ -678,7 +696,7 @@ export function createFacets(o) {
                   title: t(isOpen ? "filter.treeCollapse" : "filter.treeExpand", { name }),
                   onclick: (/** @type {Event} */ e) => {
                     e.stopPropagation();
-                    toggleNode(s, level, g.value ?? null);
+                    toggleNode(s, level, g.value ?? null, parent);
                   },
                 },
                 icon("chevron-right", { class: isOpen ? "ct-tree__arrow ct-tree__arrow--open" : "ct-tree__arrow" }),
@@ -770,7 +788,7 @@ export function createFacets(o) {
         if (state === "false") {
           e.preventDefault();
           const n = node();
-          return toggleNode(s, n.level, n.value);
+          return toggleNode(s, n.level, n.value, el.dataset.parent ?? "");
         }
         if (state === "true" && Number(items[at + 1]?.getAttribute("aria-level")) === level + 1) return move(items[at + 1]);
         return;
@@ -779,7 +797,7 @@ export function createFacets(o) {
         if (el.getAttribute("aria-expanded") === "true") {
           e.preventDefault();
           const n = node();
-          return toggleNode(s, n.level, n.value);
+          return toggleNode(s, n.level, n.value, el.dataset.parent ?? "");
         }
         for (let i = at - 1; i >= 0; i--) if (Number(items[i]?.getAttribute("aria-level")) === level - 1) return move(items[i]);
         return;

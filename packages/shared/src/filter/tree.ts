@@ -16,6 +16,8 @@ export const TREE_SEPARATOR = ">";
 /** Levels of a tree, the leaf included. */
 export const MIN_TREE_LEVELS = 2;
 export const MAX_TREE_LEVELS = 4;
+/** Field types the top level may group by; every level below it is a link. */
+export const TREE_TOP_TYPES: readonly string[] = ["entity", "status", "enum", "checkbox"];
 
 const SEGMENT = /^[a-z][a-z0-9_]{0,39}(:[a-z][a-z0-9_]{0,39})?$/;
 const KEY = /^[a-z][a-z0-9_]{0,39}$/;
@@ -100,7 +102,9 @@ export function treeCondition(tree: Tree, ticks: readonly unknown[]): Filter | n
   tree.fields.forEach((field, level) => {
     const mine = ticks.filter((t): t is TreeTick => isTreeTick(tree, t) && t.level === level);
     const values = mine.map((t) => t.value).filter((v) => v !== null && v !== undefined);
-    if (values.length === 1) parts.push({ field, op: "is", value: values[0] } as Filter);
+    // A checkbox takes "is" only (not "in"): Yes and No are two conditions.
+    if (values.length > 1 && values.every((v) => typeof v === "boolean")) for (const v of new Set(values)) parts.push({ field, op: "is", value: v });
+    else if (values.length === 1) parts.push({ field, op: "is", value: values[0] } as Filter);
     else if (values.length > 1) parts.push({ field, op: "in", value: values } as Filter);
     if (mine.some((t) => t.value === null || t.value === undefined)) parts.push(treeNodeCondition(tree, level, null));
   });

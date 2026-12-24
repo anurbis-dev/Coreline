@@ -2,7 +2,7 @@
 // sections of a type (the studio setting `ui.filterSections`, else a ranking of the type's fields), the person's own
 // list, the values a date or number section offers.
 
-import { isTreeKey, parseTree, treeKey } from "/shared/filter/tree.ts";
+import { TREE_TOP_TYPES as TOP_TYPES, isTreeKey, parseTree, treeKey } from "/shared/filter/tree.ts";
 import { resolvePath } from "./field-paths.js";
 import { usedFields } from "./project-settings.js";
 
@@ -87,8 +87,8 @@ export function resolveSection(schema, type, spec) {
 
 // --- Trees (ADR-0094) ------------------------------------------------------------------------------
 
-/** Single-value field types a tree level can group by; every level below the top is a link. */
-const TREE_TOP_TYPES = new Set(["entity", "status", "enum", "checkbox"]);
+/** Single-value field types the top level can group by; every level below the top is a link (shared with the server). */
+const TREE_TOP_TYPES = new Set(TOP_TYPES);
 /** The separator in a tree's label, top level first: "Episode › Sequence › Shot". */
 export const TREE_SEPARATOR_LABEL = " › ";
 

@@ -10,6 +10,8 @@ import { PermissionService } from "../auth/permissions.ts";
 import { createTestDb, skipWithoutDb, type TestDb } from "../db/testing.ts";
 import { ensureStarterSetup, STARTER_DEPARTMENTS, STARTER_PROJECT_NAV, STARTER_FILTER_SECTIONS, STARTER_OVERVIEW, STARTER_MONEY_MODEL, STARTER_TASKS_MODEL, STARTER_WORKLOAD_MODEL } from "./starter.ts";
 import { checkTasksModel } from "../tasks/model.ts";
+import { panelSectionProblem } from "../data/aggregate.ts";
+import { parseTree, treeNodeCondition } from "@coreline/shared";
 
 describe("starter setup", { skip: skipWithoutDb }, () => {
   test("a server that already has a schema is left alone", async () => {
@@ -90,7 +92,18 @@ describe("starter setup", { skip: skipWithoutDb }, () => {
       assert.deepEqual(res.body.settings["money.model"], STARTER_MONEY_MODEL);
       const finance = (await db.pool.query("SELECT abilities FROM roles WHERE key = 'finance'")).rows[0].abilities;
       assert.deepEqual(finance, ["finance"]);
-      for (const [type, sections] of Object.entries(STARTER_FILTER_SECTIONS)) {
+      const loaded = await new MetaService(db.pool).load();
+      for (const [type, list] of Object.entries(STARTER_FILTER_SECTIONS)) {
+        // A tree (ADR-0094) is counted as the panel counts it: its top level, and a level under a node.
+        const sections = list.flatMap((sec) => {
+          const tree = parseTree(sec.field);
+          if (!tree) return [sec];
+          return [
+            { key: sec.field, field: tree.fields[0]!, group: sec.field, ...(tree.scope ? { within: tree.scope } : {}) },
+            { key: `${sec.field}#none`, field: tree.fields[1]!, group: sec.field, within: treeNodeCondition(tree, 0, null) },
+          ];
+        });
+        assert.ok(list.every((sec) => panelSectionProblem(loaded, type, sec) === null), type);
         const counts = await call("admin", "POST", "/api/group-counts", { type, sections });
         assert.equal(counts.status, 200, `${type}: ${JSON.stringify(counts.body)}`);
       }
