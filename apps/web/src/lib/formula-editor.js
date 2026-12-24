@@ -616,3 +616,34 @@ export function previewRows(schema, result, format) {
     return { id: v.id, record: v.display || `#${v.id}`, text, blank: text === "" };
   });
 }
+
+/**
+ * The preview request for a checked formula shown in a format: the server rounds with the decimals only when they are
+ * a whole number from 0 to 10 (settings still being typed are left out), in the browser's time zone for today().
+ * @param {{ type: string, source: string, self?: string | null, format: FormulaFormat, timeZone?: string }} o
+ * @returns {PreviewInput}
+ */
+export function previewInput(o) {
+  const d = o.format.decimals;
+  return {
+    type: o.type,
+    formula: o.source,
+    ...(o.self ? { field: o.self } : {}),
+    fieldType: o.format.type,
+    ...(typeof d === "number" && Number.isInteger(d) && d >= 0 && d <= 10 ? { decimals: d } : {}),
+    timeZone: o.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
+  };
+}
+
+/**
+ * How an automation formula's values are previewed (ADR-0093, step 5): as the target field shows them when the result
+ * can be a field of its type (a number into a currency field, with its currency and decimals), else as the result's
+ * first field type (text into a choice field shows the key written).
+ * @param {Field} target the field the rule writes
+ * @param {readonly string[]} allowedTypes the field types the formula's result allows
+ * @returns {FormulaFormat}
+ */
+export function targetFormat(target, allowedTypes) {
+  if (!allowedTypes.includes(target.type)) return { type: allowedTypes[0] ?? "text" };
+  return formatFrom(target);
+}

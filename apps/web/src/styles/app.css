@@ -9518,7 +9518,8 @@ ct-screen-summary {
 }
 /* Formula field editor (ADR-0093): a text area over a mirror of its text that underlines the error's characters, the
    suggestions under it, then what it gives, its format and the preview. The reference sits in the dialog's side panel. */
-.ct-formula {
+.ct-formula,
+.ct-formula__field {
   display: flex;
   flex-direction: column;
   gap: var(--ct-space-2);
@@ -10747,29 +10748,18 @@ button.ct-badge {
   flex: 2 1 16rem;
 }
 
-/* A formula value (ADR-0093, step 5): the code box, the server's errors with a caret, the hint. */
+/* A formula value (ADR-0093, step 5): the shared formula input on a line of its own under the field and its mode,
+   then the hint, the preview and the reference, closed. */
 .ct-automation__formula {
-  flex: 2 1 16rem;
+  flex: 1 1 100%;
+  order: 1;
   display: grid;
-  gap: var(--ct-space-1);
+  gap: var(--ct-space-2);
   min-width: 0;
 }
 
-.ct-automation__formula-input {
-  min-height: 0;
-  resize: vertical;
-}
-
-.ct-automation__formula-errors:empty {
-  display: none;
-}
-
-.ct-automation__caret {
-  margin: 0;
-  overflow-x: auto;
-  font-family: var(--ct-font-mono, ui-monospace, monospace);
-  font-size: 0.85em;
-  white-space: pre;
+.ct-automation__formula .ct-formula__input {
+  min-height: 3.5rem;
 }
 
 /* Money (ADR-0088): server-written amounts, the pending cost, "no rate", the rate editor. */

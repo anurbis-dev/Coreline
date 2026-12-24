@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { atPointer, caretLines, compatible, copySources, formulaErrors, formulaTargetError, editableAsForm, keyFromName, linkPaths, moved, relatedLinks, ruleSummary, targetType, valueFor, valueMode, valueModes, writableFields } from "./automation.js";
+import { atPointer, compatible, copySources, formulaErrors, formulaTargetError, editableAsForm, keyFromName, linkPaths, moved, relatedLinks, ruleFormulaProblems, ruleSummary, targetType, valueFor, valueMode, valueModes, writableFields } from "./automation.js";
 
 /**
  * @param {string} key
@@ -125,18 +125,34 @@ test("a condition reads as a sentence", async () => {
   );
 });
 
-test("formula errors of a refused rule and the caret under their place (ADR-0093, step 5)", () => {
+test("formula errors of a refused rule and the target type (ADR-0093, step 5)", () => {
   const problem = { at: "/actions/0/set/n/formula", message: "x", formula: { at: 4, length: 3, code: "formula.error.unknownField", params: { field: "abc" } } };
   assert.deepEqual(formulaErrors([{ at: "/condition", message: "y" }, problem, null]), [problem]);
   assert.deepEqual(formulaErrors(undefined), []);
-  assert.equal(caretLines("1 + abc", problem.formula), "1 + abc\n    ^^^");
-  assert.equal(caretLines("1 +", { at: 3, length: 0 }), "1 +\n   ^", "the end of the formula");
-  assert.equal(caretLines("1", { at: 9, length: 1 }), "1\n ^", "a place past the end is clamped");
-  assert.equal(caretLines("a +\nnope and\nc", { at: 4, length: 20 }), "nope and\n^^^^^^^^", "the error's own line; the caret stops at its end");
   assert.equal(formulaTargetError("x", "number", f("n", "currency")), null);
   assert.deepEqual(formulaTargetError("code", "text", f("n", "number")), { at: 0, length: 4, code: "formula.error.targetType", params: { result: "text", type: "number" } });
   assert.equal(formulaTargetError("1", "text", f("s", "status")), null, "a key, checked by the server");
   const def = { actions: [{ target: "self", set: { "a/b": { formula: "1" } } }] };
   assert.deepEqual(atPointer(def, "/actions/0/set/a~1b"), { formula: "1" });
   assert.equal(atPointer(def, "/actions/3/set/x"), undefined);
+});
+
+test("the errors a rule's formula shows: the save's while unchanged, else the browser check's, else the target's (ADR-0093)", async () => {
+  const { checkInBrowser } = await import("./formula-editor.js");
+  const due = f("due", "date");
+  const code = f("code", "text");
+  const saved = { source: "\"x\"", list: [{ at: "/actions/0/set/status/formula", message: "m", formula: { at: 0, length: 3, code: "formula.error.unknownChoice", params: { value: "x" } } }] };
+  const status = f("status", "status", { values: ["wtg", "fin"] });
+  assert.deepEqual(ruleFormulaProblems('"x"', checkInBrowser(schema, "shot", null, '"x"'), status, saved), [saved.list[0]?.formula], "the server's error while the formula is the one saved");
+  assert.deepEqual(ruleFormulaProblems('"y"', checkInBrowser(schema, "shot", null, '"y"'), status, saved), [], "edited: the server's error is dropped, the browser finds none");
+  const broken = checkInBrowser(schema, "shot", null, "nope + 1");
+  assert.equal(broken.ok, false);
+  assert.deepEqual(ruleFormulaProblems("nope + 1", broken, due, undefined), broken.ok ? [] : broken.errors, "the browser check's errors, with their places");
+  assert.deepEqual(
+    ruleFormulaProblems("code", checkInBrowser(schema, "shot", null, "code"), due, undefined).map((e) => e.code),
+    ["formula.error.targetType"],
+    "text cannot be written into a date",
+  );
+  assert.deepEqual(ruleFormulaProblems("add_days(due, 2)", checkInBrowser(schema, "shot", null, "add_days(due, 2)"), due, undefined), []);
+  assert.deepEqual(ruleFormulaProblems("code", checkInBrowser(schema, "shot", null, "code"), code, undefined), []);
 });
