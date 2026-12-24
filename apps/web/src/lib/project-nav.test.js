@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { addRecent, cleanRecent, landingType, moveRow, navOfRows, navRows, projectTabs, RECENT_LIMIT, switcherProjects } from "./project-nav.js";
+import { addRecent, cleanRecent, landingType, moveRow, navOfRows, navRows, projectTabs, RECENT_LIMIT } from "./project-nav.js";
 
 const type = (/** @type {string} */ key, /** @type {string} */ labelPlural, extra = {}) => ({ key, labelPlural, projectScoped: true, ...extra });
 const types = [
@@ -44,17 +44,6 @@ test("recent projects: most recent first, no repeats, a limit, damaged values dr
   assert.deepEqual(cleanRecent([5, 4, 3, 2, 1]), [5, 4, 3, 2, 1]);
   assert.deepEqual(cleanRecent([2, 2, "x", 0]), [2]);
   assert.deepEqual(cleanRecent({}), []);
-});
-
-test("the switcher lists recent projects first, then the rest by name", () => {
-  const projects = [
-    { id: 1, display: "Northern Lights" },
-    { id: 2, display: "Arctic" },
-    { id: 3, display: "Polar Express Ad" },
-  ];
-  const { recent, others } = switcherProjects(projects, [3, 99]);
-  assert.deepEqual(recent.map((p) => p.id), [3]);
-  assert.deepEqual(others.map((p) => p.id), [2, 1]);
 });
 
 test("the editor lists tabs in order, then the other project types by name; moving and saving rows", () => {

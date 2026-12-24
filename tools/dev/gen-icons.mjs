@@ -59,6 +59,8 @@ const ICONS = {
   activity: "activity",
   message: "message-square",
   download: "download",
+  star: "star",
+  history: "history",
 };
 
 const dir = process.argv[2];

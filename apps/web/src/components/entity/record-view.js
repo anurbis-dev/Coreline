@@ -43,13 +43,17 @@ import { confirmRegenerate } from "../regenerate-dialog.js";
 import { mergeFirstPage, readShow, SHOW_KINDS, showParam, writeShow } from "../../lib/feed-rules.js";
 import { canTrash } from "../../lib/trash.js";
 import { moveToTrash, trashErrorText } from "./trash-actions.js";
+import { cancelOpen, recordOpen } from "../../lib/personal-marks.js";
+import { starButton } from "../star-button.js";
 
 /**
  * @typedef {import("../../lib/schema.js").Schema} Schema
  * @typedef {import("../../lib/schema.js").EntityType} EntityType
  * @typedef {import("../../lib/schema.js").Field} Field
  * @typedef {import("../../lib/live-view.js").RecordData} RecordData
- * @typedef {{ schema: Schema, type: EntityType, id: number, projectId: number | null, compact?: boolean }} RecordProps
+ * @typedef {{ schema: Schema, type: EntityType, id: number, projectId: number | null, compact?: boolean, chosen?: boolean }} RecordProps
+ *   `chosen`: the person opened this record (a page, a row they picked), so it goes to their recent records (ADR-0090);
+ *   not for a record a list shows by itself
  */
 
 const LINKED_SHOWN = 100;
@@ -193,6 +197,8 @@ export class CtRecordView extends HTMLElement {
   }
 
   disconnectedCallback() {
+    // Closed before it counted as opened: not a recent record.
+    if (this.props) cancelOpen(this.props.type.key, this.props.id);
     this.resize.disconnect();
     clearTimeout(this.rollupTimer);
     this.rollupTimer = undefined;
@@ -225,6 +231,7 @@ export class CtRecordView extends HTMLElement {
 
   /** Shows nothing, when there is no record to show. */
   clear() {
+    if (this.props) cancelOpen(this.props.type.key, this.props.id);
     this.closeSubs();
     this.props = null;
     render(this, h("p", { class: "ct-record__empty ct-muted" }, t("record.nothingSelected")));
@@ -232,6 +239,9 @@ export class CtRecordView extends HTMLElement {
 
   /** @param {RecordProps} props */
   setRecord(props) {
+    // Chosen by the person: it goes to their recent records once it stays open a moment (ADR-0090).
+    if (props.chosen) recordOpen(props.type.key, props.id);
+    else if (this.props && (this.props.id !== props.id || this.props.type.key !== props.type.key)) cancelOpen(this.props.type.key, this.props.id);
     // The record already open with its project's schema, asked for again with a studio-wide one (the inbox, My Tasks):
     // nothing to reload, so scroll and an unsent note stay. A newer project schema from the caller still reopens it.
     const open = this.props;
@@ -859,6 +869,23 @@ export class CtRecordView extends HTMLElement {
     return text || `#${record.id}`;
   }
 
+  /** The record's star, kept across redraws so it is one element. @type {{ key: string, el: HTMLElement } | null} */
+  star = null;
+
+  /**
+   * The star that adds the record to the person's favourites (ADR-0090).
+   * @param {RecordData} record
+   */
+  starOf(record) {
+    const { type, projectId } = /** @type {RecordProps} */ (this.props);
+    const key = `${type.key}:${record.id}`;
+    if (this.star?.key !== key) {
+      const view = this;
+      this.star = { key, el: starButton({ type: type.key, id: record.id, project: projectId ?? record.projectId, display: () => (view.record() ? view.titleOf(/** @type {RecordData} */ (view.record())) : null) }) };
+    }
+    return this.star.el;
+  }
+
   /** @param {RecordData} record */
   fullHref(record) {
     const { schema, type, projectId } = /** @type {RecordProps} */ (this.props);
@@ -878,7 +905,7 @@ export class CtRecordView extends HTMLElement {
         "div",
         { class: "ct-record__compact-head" },
         h("div", {}, h("a", { class: "ct-record__compact-title", href: this.fullHref(record) }, this.titleOf(record)), h("div", { class: "ct-record__type" }, type.label)),
-        this.drawStatuses(record),
+        h("div", { class: "ct-record__compact-actions" }, this.drawStatuses(record), this.starOf(record)),
       ),
       this.drawThumbnail(record, "ct-record__picture"),
       this.drawDescription(record),
@@ -920,6 +947,7 @@ export class CtRecordView extends HTMLElement {
           h("a", { class: "ct-record__type ct-record__type--badge", href: projectId !== null && type.projectScoped ? `/projects/${projectId}/${type.key}` : `/data/${type.key}` }, type.label),
           layout.name ? h("span", { class: "ct-record__view-name" }, `[${layout.name}]`) : null,
           h("span", { class: "ct-record__spacer" }),
+          this.starOf(record),
           // Every record of a project can be opened in its software (ADR-0052); only a task becomes the program's task.
           deckProject !== null ? deckButton({ record: { type: type.key, id: record.id }, isTask: tasksOf(schema)?.type.key === type.key, projectId: deckProject }) : null,
           iconButton({ icon: "more", label: t("record.pageSettings"), haspopup: true, onclick: (e) => this.openPageMenu(/** @type {Element} */ (e.currentTarget)) }),

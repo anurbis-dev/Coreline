@@ -147,6 +147,7 @@ Connect to `/api/ws` with the session cookie (same host only) or `Authorization:
 |---|---|---|
 | server | `{ t: "hello", seq, head, schemaVersion, unread }` | connected; `seq` is the server's journal position, `head` the journal's last event (a client holding a later `seq` is looking at a database that went back, ADR-0057), `unread` the user's unread notifications |
 | server | `{ t: "notifications", unread }` | the user's unread notification count changed (ADR-0023) |
+| server | `{ t: "personal", kind, op, item? \| type, id }` | one of the user's favourites or recent records changed (ADR-0090, below) |
 | client | `{ t: "sub", sub, type, filter?, sort?, since?, timeZone?, columns?, aggregates? }` | subscribe a view; `since` is the last `seq` the client applied (after a reconnect); `aggregates: { paths?: [...] }` asks for `aggregates_stale` (ADR-0048) |
 | server | `{ t: "view", sub, seq, ids, types }` | the view's ordered ids at `seq` (at most 100,000); `types`: every entity type the view reads (its own, filter and row-condition paths, linked columns, path sorts, aggregates), so a client knows which schema changes concern it (ADR-0060) |
 | server | `{ t: "delta", seq, changes: [{ sub, op: "upsert", id, record } \| { sub, op: "remove", id }] }` | apply by id; records carry only fields the user may see |
@@ -384,6 +385,20 @@ Filters and role rules accept `{ "myProjects": true }` as the value of `in` / `n
 | `GET /api/follows` | | `{ follows: [{ type, id, display }] }` |
 | `PUT /api/follows/:type/:id` | | 204; 404 when the record is not visible |
 | `DELETE /api/follows/:type/:id` | | 204 |
+
+## Favourites and recent records (ADR-0090)
+
+The signed-in person's own lists. Read through the query layer: a record they can no longer see, a record in the trash, or a retired type is left out (rows are kept, so it comes back when visible again), and nothing says that anything was left out. `display` is the record's current display value as the reader sees it; `project` its project (null for studio-wide records and projects themselves); `at` when it was starred or last opened.
+
+| Method and path | Body | Returns |
+|---|---|---|
+| `GET /api/me/favourites` | | `{ favourites: [{ type, id, display, project, at }] }`, the newest star first |
+| `PUT /api/me/favourites/:type/:id` | | 204; again changes nothing; 404 when the record is not visible; at 500, the oldest star of a record the person can no longer see makes room (`dropped` in the event), else 400. Journaled as `_favourite` |
+| `DELETE /api/me/favourites/:type/:id` | | 204, whether or not it was starred |
+| `GET /api/me/recents?limit=N` | | `{ recents: [{ type, id, display, project, at }] }`, the last opened first; at most 50 |
+| `PUT /api/me/recents/:type/:id` | | `{ at }`: records an open (moves it to the top; the 51st and older are deleted); 404 when not visible. Not journaled |
+
+Each change is pushed to the person's own sockets: `{ t: "personal", kind: "favourites" \| "recents", op: "upsert", item }` (read with that socket's access; not sent when the record is hidden from it) or `{ t: "personal", kind, op: "remove", type, id }`. CLI: `coreline favourites`, `coreline favourite TYPE ID [--remove]`, `coreline recents [--limit N]`, `coreline recent TYPE ID`.
 
 ## Storage (ADR-0024), administrators
 

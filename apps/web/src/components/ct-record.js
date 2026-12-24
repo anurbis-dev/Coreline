@@ -39,7 +39,7 @@ export class CtRecord extends HTMLElement {
         const view = createRecordView();
         // The record's own page keeps its scroll position for Back, Forward and reload (ADR-0057).
         view.keepsScroll = true;
-        view.setRecord({ schema, type, id, projectId });
+        view.setRecord({ schema, type, id, projectId, chosen: true });
         render(this, view);
       },
       (e) => render(this, h("p", { class: "ct-form__error", role: "alert" }, t(errorMessageKey(e)))),

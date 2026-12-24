@@ -16,6 +16,7 @@ import { filterQueryTypes, queryFieldTypes } from "../data/query-fields.ts";
 import { rowToRecord, selectColumns, type StoredRecord } from "../data/records.ts";
 import { PROJECT_TYPE, schemaTypeVersions, type EntityTypeMeta, type LoadedSchema } from "../meta/meta.ts";
 import { unreadCount } from "../notifications/notifications.ts";
+import { parseNotice, visibleMarks } from "../people/marks.ts";
 import type { FileService } from "../files/files.ts";
 import { DeckRouter } from "./decks.ts";
 import { loadRows, loadShots, resolveTarget, reviewIdOf, ReviewError, REVIEW_EVENT, shotViews, splitRows, type SeqRange, type Target } from "../review/review.ts";
@@ -173,6 +174,7 @@ export class RealtimeHub {
     await this.listener.connect();
     this.listener.on("notification", (n) => {
       if (n.channel === "notifications") void this.serialize(() => this.pushUnread(n.payload ?? "*")).catch(() => {});
+      else if (n.channel === "personal") void this.serialize(() => this.pushMark(n.payload)).catch(() => {});
       else if (n.channel === "files") this.fileReady(Number(n.payload));
       else this.schedulePump();
     });
@@ -182,6 +184,7 @@ export class RealtimeHub {
     await this.listener.query("LISTEN events");
     await this.listener.query("LISTEN notifications");
     await this.listener.query("LISTEN files");
+    await this.listener.query("LISTEN personal");
     this.recheckTimer = setInterval(() => void this.serialize(() => this.recheckSessions()).catch(() => {}), RECHECK_MS);
     this.recheckTimer.unref();
     server.on("upgrade", (req, socket, head) => {
@@ -971,6 +974,24 @@ export class RealtimeHub {
       if (users && !users.has(conn.user.id)) continue;
       if (!counts.has(conn.user.id)) counts.set(conn.user.id, await unreadCount(this.deps.pool, conn.user.id));
       send(conn, { t: "notifications", unread: counts.get(conn.user.id) });
+    }
+  }
+
+  /**
+   * A favourite or recent record changed (ADR-0090): the person's own sockets hear it, each after reading the record
+   * with its own access, so a record hidden from that socket since is not sent (rule 3).
+   */
+  private async pushMark(payload: string | undefined): Promise<void> {
+    const n = parseNotice(payload);
+    if (!n) return;
+    for (const conn of this.conns) {
+      if (conn.user.id !== n.user) continue;
+      if (n.op === "remove") {
+        send(conn, { t: "personal", kind: n.kind, op: "remove", type: n.type, id: n.id });
+        continue;
+      }
+      const [item] = await visibleMarks(this.deps.pool, conn.access, [{ type: n.type, id: n.id, at: n.at ?? new Date().toISOString() }]);
+      if (item && this.conns.has(conn)) send(conn, { t: "personal", kind: n.kind, op: "upsert", item });
     }
   }
 
