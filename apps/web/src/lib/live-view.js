@@ -65,8 +65,10 @@ export class LiveView extends EventTarget {
   /**
    * @param {(ids: number[]) => Promise<RecordData[]>} fetchRecords records, with `columns` when the view has any
    * @param {((ids: number[]) => Promise<Record<string, Record<string, any>>>) | null} [fetchColumns] column values by id
-   * @param {string[]} [computed] the type's query fields (ADR-0070): deltas carry no value for them, so a record keeps
-   *   the one it has, and `columns_stale` reads the shown rows again
+   * @param {string[]} [computed] the type's fields whose values deltas do not carry (query fields, ADR-0070, and
+   *   formulas of kind "read", ADR-0093; `rereadFields` in schema.js): a record keeps the one it has, and
+   *   `columns_stale` reads the shown rows again. Row-local formulas are not listed: they come in every delta, with an
+   *   explicit null when empty, and are taken like stored fields.
    */
   constructor(fetchRecords, fetchColumns = null, computed = []) {
     super();

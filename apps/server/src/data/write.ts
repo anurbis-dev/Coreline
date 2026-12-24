@@ -10,6 +10,7 @@ import { alignMilestones, readTasksModel } from "../tasks/milestones.ts";
 import { cascadeTrash, cascadeVia } from "./trash-cascade.ts";
 import { PROJECT_TYPE, type EntityTypeMeta, type FieldMeta, type LoadedSchema } from "../meta/meta.ts";
 import { canonical, rowToRecord, selectColumns, type StoredRecord } from "./records.ts";
+import { servedRecord } from "./formula-values.ts";
 import { PermissionError, type Access, type Op } from "../auth/permissions.ts";
 import { compileFilter, fieldValueExpr } from "../filter/compile.ts";
 import { runAutomation, type AutomationFailure, type AutomationOutcome } from "../automation/engine.ts";
@@ -280,8 +281,7 @@ async function applyBatchOnce(
       for (const r of results) {
         const final = finals.get(`${r.record.type}:${r.record.id}`);
         if (!final) continue;
-        const view = access?.schema.types.get(final.type);
-        r.visible = access ? (view ? strip(final, view) : r.visible) : final;
+        r.visible = access && !access.schema.types.has(final.type) ? r.visible : servedRecord(schema, access, final);
       }
     }
     const events = new EventBuffer();
@@ -495,7 +495,7 @@ export async function applyOpsIn(
     if (!type) throw new WriteError(index, `unknown entity type "${op.type}"`);
     if (!access) {
       const result = await applyOne(client, schema, type, actorId, op, index, refs, batch);
-      results.push({ ...result, visible: result.record });
+      results.push({ ...result, visible: servedRecord(schema, undefined, result.record) });
       continue;
     }
     const view = access.schema.types.get(op.type);
@@ -519,13 +519,13 @@ export async function applyOpsIn(
     try {
       result = await applyOne(client, schema, type, actorId, op, index, refs, batch, access.admin);
     } catch (e) {
-      if (e instanceof ConflictError && e.current) throw new ConflictError(index, strip(e.current, view));
+      if (e instanceof ConflictError && e.current) throw new ConflictError(index, servedRecord(schema, access, e.current));
       throw e;
     }
     if ((op.op === "create" || op.op === "update") && !(await rowMatches(client, schema, type, result.record.id, [allowed], "NO KEY UPDATE"))) {
       throw new PermissionError(`operation ${index}: the result is outside what you may ${permOp}`);
     }
-    results.push({ ...result, visible: strip(result.record, view) });
+    results.push({ ...result, visible: servedRecord(schema, access, result.record) });
   }
   return results;
 }
@@ -625,7 +625,7 @@ async function applyUpdateRun(
     current.index = index;
     const before = befores.get(op.id);
     if (!before) throw new ConflictError(index, null);
-    if (op.version !== undefined && before.version !== op.version) throw new ConflictError(index, view ? strip(before, view) : before);
+    if (op.version !== undefined && before.version !== op.version) throw new ConflictError(index, servedRecord(schema, access, before));
     if (before.deleted) throw new WriteError(index, "record is deleted; restore it first", undefined, "deleted");
     const projectId = before.projectId;
     for (const key of Object.keys(op.compute ?? {})) {
@@ -641,7 +641,7 @@ async function applyUpdateRun(
       changes[key] = [before.fields[key] ?? null, value];
     }
     if (Object.keys(changes).length === 0) {
-      out.push({ record: before, visible: view ? strip(before, view) : before, before, event: null });
+      out.push({ record: before, visible: servedRecord(schema, access, before), before, event: null });
       continue;
     }
     pending.push({ index, before, changed, changes });
@@ -687,7 +687,7 @@ async function applyUpdateRun(
   }
   for (const p of pending) {
     const record = written.get(p.before.id)!;
-    out[p.index - start] = { record, visible: view ? strip(record, view) : record, before: p.before, event: { entityType: type.key, entityId: record.id, op: "update", projectId: p.before.projectId, changes: p.changes } };
+    out[p.index - start] = { record, visible: servedRecord(schema, access, record), before: p.before, event: { entityType: type.key, entityId: record.id, op: "update", projectId: p.before.projectId, changes: p.changes } };
   }
   return out;
 }
@@ -711,13 +711,6 @@ async function rowMatches(
   }
   const r = await c.query(`SELECT 1 FROM "${type.table}" t WHERE t.id = $1 ${parts.map((p) => `AND ${p}`).join(" ")} FOR ${lock}`, params);
   return r.rowCount === 1;
-}
-
-/** Drops fields the user may not see. */
-function strip(record: StoredRecord, view: EntityTypeMeta): StoredRecord {
-  const fields: Record<string, unknown> = {};
-  for (const key of Object.keys(record.fields)) if (view.fields.has(key)) fields[key] = record.fields[key];
-  return { ...record, fields };
 }
 
 async function applyOne(
@@ -762,7 +755,7 @@ async function applyOne(
   // An edit does not wait for links being made to the record; a move to the Trash and a restore do (ADR-0076).
   const current = await c.query(`SELECT ${cols} FROM ${table} WHERE id = $1 FOR ${op.op === "update" ? "NO KEY UPDATE" : "UPDATE"}`, [op.id]);
   const before = current.rowCount ? rowToRecord(type, current.rows[0]) : null;
-  if (!before || (op.version !== undefined && before.version !== op.version)) throw new ConflictError(index, before);
+  if (!before || (op.version !== undefined && before.version !== op.version)) throw new ConflictError(index, before && servedRecord(schema, undefined, before));
 
   if (op.op === "delete" || op.op === "restore") {
     const deleting = op.op === "delete";

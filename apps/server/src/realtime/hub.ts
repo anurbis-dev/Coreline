@@ -12,7 +12,8 @@ import type { SchemaCache } from "../api/schema-cache.ts";
 import { sessionCookie } from "../api/auth-routes.ts";
 import { columnDependencies, type ColumnSpec } from "../data/columns.ts";
 import { queryIds, QueryError, type SortKey } from "../data/query.ts";
-import { computedFieldTypes, filterComputedTypes } from "../data/computed.ts";
+import { computedFieldTypes, filterComputedTypes, rowLocalCondition } from "../data/computed.ts";
+import { recordForReader, withFormulaValues } from "../data/formula-values.ts";
 import { rowToRecord, selectColumns, type StoredRecord } from "../data/records.ts";
 import { PROJECT_TYPE, schemaTypeVersions, type EntityTypeMeta, type LoadedSchema } from "../meta/meta.ts";
 import { unreadCount } from "../notifications/notifications.ts";
@@ -354,7 +355,8 @@ export class RealtimeHub {
     const dependsOn = new Set<string>();
     for (const f of [filter, rows === "deny" ? null : rows]) if (f) collectPathTypes(f, dependsOn);
     // A filter or sort on a query field (ADR-0070) depends on the records it counts: the view is sent again, throttled.
-    const queryViewTypes = new Set<string>(filter ? filterComputedTypes(schema, conn.access, filter) : []);
+    // Row-local formulas (ADR-0093) are in the records themselves, judged in memory and kept in place like stored fields.
+    const queryViewTypes = new Set<string>(filter ? filterComputedTypes(schema, conn.access, filter, { rowLocal: false }) : []);
     // Linked columns are not sent over the socket: the client reads them with /api/columns and gets a
     // "columns_stale" notice when records they depend on change.
     const columnTypes = columns === undefined ? new Set<string>() : columnDependencies(this.deps.pool, schema, conn.access, type, columns as ColumnSpec[]);
@@ -372,11 +374,12 @@ export class RealtimeHub {
         if (k.field.includes(".")) for (const t of hopTypes(k.field, `sort "${k.field}"`)) sortTypes.add(t);
         // A sort by a query field (ADR-0070), on the record or at the end of a path, reorders when its records change.
         const v = validateFilter({ field: k.field, op: "is_null" }, conn.access.schema.schema, type);
-        if (v.ok && (v.filter as ResolvedCondition).field.computed) for (const t of filterComputedTypes(schema, conn.access, v.filter)) queryViewTypes.add(t);
+        if (v.ok && (v.filter as ResolvedCondition).field.computed) for (const t of filterComputedTypes(schema, conn.access, v.filter, { rowLocal: false })) queryViewTypes.add(t);
       }
     const queryTypes = new Set<string>();
     for (const f of view.fields.values()) if (f.def.computed) for (const t of computedFieldTypes(schema, conn.access, type, f.def.key)) queryTypes.add(t);
-    const formulaOwn = [...view.fields.values()].some((f) => f.def.formula !== undefined);
+    // Row-local formula values come stamped in the delta; the others are read again after an edit of the row.
+    const formulaOwn = [...view.fields.values()].some((f) => f.def.formula === "read");
     // Counts and summaries over the type (filter panel, summary row) go stale when any record of the type changes, in the
     // view or not, or a record they reach through the filter or the given paths.
     let aggregateTypes: Set<string> | null = null;
@@ -407,8 +410,9 @@ export class RealtimeHub {
       for (const f of view.fields.values()) if (f.def.computed) for (const t of computedFieldTypes(schema, conn.access, type, f.def.key)) aggregateTypes.add(t);
     }
     const types = new Set([type, ...dependsOn, ...columnTypes, ...sortTypes, ...queryTypes, ...queryViewTypes, ...(aggregateTypes ?? [])]);
-    // A record's computed field values are not in it, so a filter naming one is judged in SQL, never in memory.
-    const usesQuery = filter !== null && filterComputedTypes(schema, conn.access, filter).size > 0;
+    // A record's computed field values are not in it, so a filter naming one is judged in SQL, never in memory; the
+    // record's own row-local formulas are stamped into it (ADR-0093), so a filter on them is judged in memory.
+    const usesQuery = filter !== null && filterComputedTypes(schema, conn.access, filter, { rowLocal: false }).size > 0;
     const sub: Subscription = { sub: subId, type, filterInput, sort, filter, viaSql: dependsOn.size > 0 || usesQuery, dependsOn, columns: columns !== undefined, columnTypes, types, sortTypes, queryTypes, formulaOwn, queryViewTypes, requery: { last: 0, timer: null }, timeZone, aggregateTypes, aggregateProject, throttle: new Map(), ids: new Set(), fromSeq: 0 };
 
     // The id list and the journal position come from one snapshot, so they agree exactly (ADR-0010).
@@ -441,7 +445,7 @@ export class RealtimeHub {
       const inView = changed.filter((id) => sub.ids.has(id));
       if (inView.length) {
         const records = await this.loadRecords(schema.types.get(type)!, inView);
-        send(conn, { t: "delta", seq, changes: inView.map((id) => ({ sub: subId, op: "upsert", id, record: strip(records.get(id)!, view) })) });
+        send(conn, { t: "delta", seq, changes: inView.map((id) => ({ sub: subId, op: "upsert", id, record: recordForReader(schema, conn.access, records.get(id)!) })) });
       }
     }
     // Events the pump already processed after the snapshot: re-check those records now.
@@ -671,7 +675,7 @@ export class RealtimeHub {
         } else if (own.length) {
           const ids = [...new Set(own)];
           if (sub.viaSql) changes.push(...(await this.refreshMembership(conn, sub, schema, ids)));
-          else changes.push(...this.evaluateInMemory(conn, sub, ids, records.get(sub.type) ?? new Map()));
+          else changes.push(...this.evaluateInMemory(conn, sub, schema, ids, records.get(sub.type) ?? new Map()));
         }
         // Changes of a type the reader may see now: only those can change what they read, and only those may be noticed.
         const seenChange = async (t: string): Promise<boolean> => {
@@ -832,19 +836,24 @@ export class RealtimeHub {
   }
 
   /** Membership decided with the shared evaluator: the same result the SQL compiler gives (shared cases). */
-  private evaluateInMemory(conn: Connection, sub: Subscription, ids: number[], records: Map<number, StoredRecord>): Change[] {
+  private evaluateInMemory(conn: Connection, sub: Subscription, schema: LoadedSchema, ids: number[], records: Map<number, StoredRecord>): Change[] {
     const view = conn.access.schema.types.get(sub.type);
     const rows = conn.access.rows(sub.type, "view");
     const changes: Change[] = [];
+    const noLookup = () => undefined;
     for (const id of ids) {
       const r = records.get(id);
-      const entity: EntityRecord | null = r && !r.deleted ? { type: r.type, id: r.id, fields: r.fields } : null;
-      const noLookup = () => undefined;
+      // The row condition reads stored fields; the user's filter reads what this reader sees, row-local formula values
+      // included (null when the reader may not see a field one reads, as in SQL).
+      const visible = r && !r.deleted && view ? recordForReader(schema, conn.access, r) : null;
       const matches =
-        !!entity && !!view && rows !== "deny" && (!rows || evaluateFilter(rows, entity, noLookup)) && (!sub.filter || evaluateFilter(sub.filter, entity, noLookup));
+        !!visible &&
+        rows !== "deny" &&
+        (!rows || evaluateFilter(rows, { type: r!.type, id: r!.id, fields: r!.fields }, noLookup)) &&
+        (!sub.filter || evaluateFilter(sub.filter, { type: visible.type, id: visible.id, fields: visible.fields }, noLookup));
       if (matches) {
         sub.ids.add(id);
-        changes.push({ sub: sub.sub, op: "upsert", id, record: strip(r!, view!) });
+        changes.push({ sub: sub.sub, op: "upsert", id, record: visible });
       } else if (sub.ids.delete(id)) {
         changes.push({ sub: sub.sub, op: "remove", id });
       }
@@ -864,7 +873,7 @@ export class RealtimeHub {
     for (const id of ids) {
       if (matched.has(id)) {
         sub.ids.add(id);
-        changes.push({ sub: sub.sub, op: "upsert", id, record: strip(records.get(id)!, view) });
+        changes.push({ sub: sub.sub, op: "upsert", id, record: recordForReader(schema, conn.access, records.get(id)!) });
       } else if (sub.ids.delete(id)) {
         changes.push({ sub: sub.sub, op: "remove", id });
       }
@@ -883,7 +892,7 @@ export class RealtimeHub {
     const records = added.length ? await this.loadRecords(schema.types.get(sub.type)!, added) : new Map<number, StoredRecord>();
     sub.ids = fresh;
     return [
-      ...added.map((id): Change => ({ sub: sub.sub, op: "upsert", id, record: strip(records.get(id)!, view) })),
+      ...added.map((id): Change => ({ sub: sub.sub, op: "upsert", id, record: recordForReader(schema, conn.access, records.get(id)!) })),
       ...removed.map((id): Change => ({ sub: sub.sub, op: "remove", id })),
     ];
   }
@@ -1024,7 +1033,8 @@ export class RealtimeHub {
 
   private async loadRecords(type: EntityTypeMeta, ids: number[]): Promise<Map<number, StoredRecord>> {
     const r = await this.deps.pool.query(`SELECT ${selectColumns(type)} FROM "${type.table}" WHERE id = ANY($1::bigint[])`, [ids]);
-    return new Map(r.rows.map((row) => [row.id as number, rowToRecord(type, row)]));
+    // Row-local formula values (ADR-0093) are stamped once per batch and shared by every subscriber.
+    return new Map(r.rows.map((row) => [row.id as number, withFormulaValues(type, rowToRecord(type, row))]));
   }
 
   private async changedIds(type: string, afterSeq: number, toSeq: number): Promise<number[]> {
@@ -1046,12 +1056,6 @@ export class RealtimeHub {
 
 function send(conn: Connection, msg: unknown): void {
   if (conn.ws.readyState === conn.ws.OPEN) conn.ws.send(JSON.stringify(msg));
-}
-
-function strip(record: StoredRecord, view: EntityTypeMeta): StoredRecord {
-  const fields: Record<string, unknown> = {};
-  for (const key of Object.keys(record.fields)) if (view.fields.has(key)) fields[key] = record.fields[key];
-  return { ...record, fields };
 }
 
 function collectPathTypes(f: ResolvedFilter, out: Set<string>): void {
