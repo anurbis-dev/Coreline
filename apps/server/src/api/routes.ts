@@ -48,6 +48,9 @@ import { registerBaselineRoutes } from "./baseline-routes.ts";
 import { registerAutomationRoutes } from "./automation-routes.ts";
 import { AutomationError } from "../automation/service.ts";
 import { registerMoneyRoutes } from "./money-routes.ts";
+import { registerWebhookRoutes } from "./webhook-routes.ts";
+import { WebhookError, WebhookService } from "../webhooks/service.ts";
+import { NO_ALLOW_LIST, type AllowList } from "../webhooks/net.ts";
 import { RateError } from "../money/rates.ts";
 import { registerSearchRoutes } from "./search-routes.ts";
 import { registerJournalRoutes } from "./journal-routes.ts";
@@ -88,6 +91,10 @@ export interface ApiDeps {
   decks?: DeckRouter;
   /** Sends the file cleanup job after a permanent delete (ADR-0081); without it the worker's sweep picks the files up. */
   cleanupQueue?: CleanupQueue;
+  /** The server's SESSION_SECRET: webhook secrets are encrypted under a key derived from it (ADR-0091). */
+  sessionSecret?: string;
+  /** Private webhook targets the operator allowlisted (WEBHOOK_ALLOW_PRIVATE, ADR-0091). */
+  webhookAllow?: AllowList;
 }
 
 declare module "fastify" {
@@ -892,6 +899,13 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
       // Money (ADR-0088): rates and costing, for finance holders.
       registerMoneyRoutes(api, { pool: deps.pool, withSchemaRetry });
 
+      // Outgoing webhooks (ADR-0091), administrators only.
+      registerWebhookRoutes(api, {
+        webhooks: new WebhookService({ pool: deps.pool, auth: deps.auth, perms: deps.perms, sessionSecret: deps.sessionSecret ?? "", allow: deps.webhookAllow ?? NO_ALLOW_LIST }),
+        requireAdmin,
+        schema: () => schemas.get(),
+      });
+
       const queryBody = {
         type: "object",
         required: ["type"],
@@ -1245,6 +1259,10 @@ function sendError(reply: FastifyReply, err: unknown): FastifyReply {
   if (err instanceof ViewError) {
     const code = { 400: "invalid", 403: "forbidden", 404: "not_found", 409: "conflict" }[err.status] ?? "invalid";
     return reply.code(err.status).send({ error: { code, message: err.message } });
+  }
+  if (err instanceof WebhookError) {
+    const code = { 400: "invalid", 404: "not_found", 409: "conflict", 503: "unavailable" }[err.status] ?? "invalid";
+    return reply.code(err.status).send({ error: { code, message: err.message, ...(err.details ? { details: err.details } : {}) } });
   }
   if (err instanceof AutomationError) {
     const code = { 400: "invalid", 404: "not_found", 409: "conflict" }[err.status] ?? "invalid";

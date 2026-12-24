@@ -102,6 +102,10 @@ Automation   automation list | show KEY | runs [KEY] [--errors] [--limit N]   (A
              automation test (KEY | --file RULE.json) --id N   (a dry run on one record: what would change, nothing written)
              automation from-rollup TYPE FIELD [--dry-run]   (a status rollup's rules as automation rules; switches its "auto" off)
              RULE.json: { key, name, type, description?, enabled?, definition: { projects?, triggers, condition?, actions } }
+Webhooks     webhooks list | show KEY   (ADR-0091; administrators)
+             webhooks create --file HOOK.json | update KEY --file HOOK.json | enable KEY | disable KEY | delete KEY
+             webhooks rotate-secret KEY   (a new secret, printed once; the old one keeps signing for 24 hours)
+             HOOK.json: { key, name, url, run_as: USER_ID, description?, enabled?, definition: { types, ops, fields?, filter?: { TYPE: FILTER }, projects?, include_record? } }
 Duplicate    duplicate TYPE --ids 1,2 [--expect N] [--suffix TEXT]   (copies the fields you may see and edit; names get " (copy)"; prints tx for undo)
              [--with TYPE[.LINK]]... [--no-links] [--reset status,dates,people]   (also copies the records linked under them, e.g. --with task; links among copies re-pointed unless --no-links)
              duplicate related TYPE --ids 1,2   (what may be copied with the records, with counts)
@@ -425,6 +429,8 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
       return duplicate(rest, io);
     case "automation":
       return automation(rest, io);
+    case "webhooks":
+      return webhooks(rest, io);
     case "undo": {
       const { values, positionals } = parse(rest, { partial: { type: "boolean" } });
       const [tx] = need(positionals, 1, "undo TX [--partial]");
@@ -2453,6 +2459,41 @@ async function automation(rest: string[], io: Io): Promise<unknown> {
       const [type, field] = need(positionals, 2, "automation from-rollup TYPE FIELD [--dry-run]");
       return api.call("POST", "/api/automation/from-rollup", { type, field, ...(values["dry-run"] ? { dryRun: true } : {}) });
     }
+    default:
+      throw new CliError(EXIT.usage, usage);
+  }
+}
+
+/** Outgoing webhooks (ADR-0091): administrators only. `create` and `rotate-secret` print the secret, the only time it is shown. */
+async function webhooks(rest: string[], io: Io): Promise<unknown> {
+  const usage = "webhooks list | show KEY | create --file HOOK.json | update KEY --file HOOK.json | enable KEY | disable KEY | delete KEY | rotate-secret KEY";
+  const [sub, ...more] = rest;
+  const { values, positionals } = parse(more, { file: { type: "string" } });
+  const api = await client(io);
+  const file = async () => {
+    if (!values.file) throw new CliError(EXIT.usage, `webhooks ${sub} needs --file HOOK.json (or --file - for stdin)`);
+    return (await json(values.file === "-" ? "-" : `@${values.file}`, io)) as Record<string, unknown>;
+  };
+  const key = () => encodeURIComponent(need(positionals, 1, usage)[0]!);
+  switch (sub) {
+    case "list":
+      return api.call("GET", "/api/webhooks");
+    case "show":
+      return api.call("GET", `/api/webhooks/${key()}`);
+    case "create":
+      return api.call("POST", "/api/webhooks", await file());
+    case "update": {
+      const k = key();
+      const { key: _k, enabled: _e, ...body } = await file();
+      const current = ((await api.call("GET", `/api/webhooks/${k}`)) as { webhook: { version: number } }).webhook;
+      return api.call("PATCH", `/api/webhooks/${k}`, { ...body, version: current.version });
+    }
+    case "enable":
+    case "disable":
+    case "rotate-secret":
+      return api.call("POST", `/api/webhooks/${key()}/${sub}`);
+    case "delete":
+      return api.call("DELETE", `/api/webhooks/${key()}`);
     default:
       throw new CliError(EXIT.usage, usage);
   }
