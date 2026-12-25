@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { clientHref, clientLanding, inviteFailure, inviteToken, isClientAccount, mediaFieldOf, neighbours, recordName, resolveClientRoute, safeClientNext, shownFields } from "./client-site.js";
+import { clientHref, clientLanding, inviteFailure, inviteToken, isClientAccount, mediaFieldOf, neighbours, recordName, resolveClientRoute, safeClientNext, shownFields, threads } from "./client-site.js";
 
 /** @type {import("./client-site.js").ClientTypes} */
 const types = {
@@ -106,4 +106,23 @@ test("only client accounts belong on the client site", () => {
   assert.equal(isClientAccount({ kind: "client" }), true);
   assert.equal(isClientAccount({ kind: "studio" }), false);
   assert.equal(isClientAccount(null), false);
+});
+
+test("client feedback threads: roots in order, replies under their root (ADR-0099)", () => {
+  const notes = [
+    { id: 1, replyTo: null },
+    { id: 2, replyTo: null },
+    { id: 3, replyTo: 1 },
+    { id: 4, replyTo: 3 },
+    // A reply whose note the client no longer sees starts its own topic.
+    { id: 5, replyTo: 99 },
+  ];
+  assert.deepEqual(
+    threads(notes).map((x) => [x.root.id, x.replies.map((r) => r.id)]),
+    [
+      [1, [3, 4]],
+      [2, []],
+      [5, []],
+    ],
+  );
 });

@@ -45,6 +45,7 @@ import { canTrash } from "../../lib/trash.js";
 import { moveToTrash, trashErrorText } from "./trash-actions.js";
 import { cancelOpen, recordOpen } from "../../lib/personal-marks.js";
 import { starButton } from "../star-button.js";
+import { CtClientFeedbackPanel } from "../client-feedback-panel.js";
 
 /**
  * @typedef {import("../../lib/schema.js").Schema} Schema
@@ -136,6 +137,8 @@ export class CtRecordView extends HTMLElement {
    * here too. @type {{ type: string, id: number }[]}
    */
   related = [];
+  /** @type {CtClientFeedbackPanel | null} the client feedback on this record (ADR-0099), kept across redraws */
+  clientPanel = null;
   /** @type {(() => void) | null} */
   notesStop = null;
   /** The page is wide enough for the fields beside the tabs (plan A3); follows the element's own width. */
@@ -707,6 +710,19 @@ export class CtRecordView extends HTMLElement {
     });
   }
 
+  /**
+   * Points the client feedback panel (ADR-0099) at the record, and tells it when the record or the notes about it
+   * changed, so a client's decision or note shows without a reload.
+   * @param {RecordData} record
+   */
+  syncClientPanel(record) {
+    const props = /** @type {RecordProps} */ (this.props);
+    if (!this.clientPanel) this.clientPanel = /** @type {CtClientFeedbackPanel} */ (document.createElement("ct-client-feedback-panel"));
+    this.clientPanel.setItem({ type: props.type.key, id: props.id });
+    const notes = this.notes ? this.notes.ids.map((id) => `${id}:${this.notes?.records.get(id)?.version ?? ""}`).join(",") : "";
+    this.clientPanel.changed(`${record.version}|${notes}`);
+  }
+
   schedule() {
     cancelAnimationFrame(this.frame);
     this.frame = requestAnimationFrame(() => this.draw());
@@ -761,7 +777,11 @@ export class CtRecordView extends HTMLElement {
     // Text being typed survives redraws: these inputs are kept and get their focus back.
     const typing = [this.composer, this.layoutName].find((x) => x === document.activeElement);
     const caret = typing?.selectionStart ?? 0;
+    // The client feedback panel is kept across redraws; a box being typed in there keeps its focus too.
+    const panelFocus = this.clientPanel?.contains(document.activeElement) ? /** @type {HTMLElement} */ (document.activeElement) : null;
+    if (!props.compact) this.syncClientPanel(record);
     render(this, props.compact ? this.drawCompact(record) : this.drawFull(record));
+    if (panelFocus?.isConnected) panelFocus.focus();
     const after = this.querySelector(".ct-record__scroll");
     if (after) after.scrollTop = top;
     if (after && this.keepsScroll) {
@@ -1005,9 +1025,9 @@ export class CtRecordView extends HTMLElement {
             "div",
             { class: "ct-record__main" },
             body,
-            h("aside", { class: "ct-record__aside", "aria-label": t("record.fields") }, h("h2", { class: "ct-record__panel-title" }, t("record.fields")), this.drawFields(record, false)),
+            h("aside", { class: "ct-record__aside", "aria-label": t("record.fields") }, this.clientPanel, h("h2", { class: "ct-record__panel-title" }, t("record.fields")), this.drawFields(record, false)),
           )
-        : body,
+        : [this.clientPanel, body],
     );
   }
 
