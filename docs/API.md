@@ -178,9 +178,12 @@ Client accounts connect to `/api/client/ws` (session cookie from the same host, 
 | server | `{ t: "delta", sub, seq, set: { key: part }, del: [key], order? }` | the parts that changed, by key: `meta`, `project:ID`, `shared:TYPE:ID` (home), `item:ID` (container), `note:ID` (feedback); `order` when the list order moved. Cut and joined with `packages/shared/src/client-live.ts`. A change of only `updated_at` or a URL signature is no change |
 | server | `{ t: "gone", sub }` | the client may not see the view (any more): unshared, removed from the group, item off the list, container or project in the Trash, or never shared. The view ends |
 | client | `{ t: "unsub", sub }`, `{ t: "ping" }` | `ping` is answered `{ t: "pong" }` |
-| server | `{ t: "error", sub?, message }` | a message that is not a client view (an entity type, a filter, a review) is refused |
+| server | `{ t: "error", sub?, message, retry? }` | a message that is not a client view (an entity type, a filter, a review) is refused; `retry: true` when building the view failed and the page may ask again |
+| server | `{ t: "notifications", unread }` | the client's unread notification count, after `hello` and whenever it changes (ADR-0100) |
 
 The socket closes with 4401 when the session ends (revocation, deactivation, sign-out, expiry). Every body is built by the GET's own code with the client's access read at that moment, so a socket never carries what a GET would not.
+
+Client notifications (ADR-0100): `GET /api/client/notifications` answers `{ unread, types, notifications: [{ id, kind: "items_added" | "studio_reply", count, at, read, container: { type, id, fields }, itemType, item }] }`, newest first, at most 50, only those whose container (and item) the client may see now. `POST /api/client/notifications/read` with `{ ids: [...] }` (at most 200; other accounts' ids are ignored) or `{ all: true }` marks them read.
 
 ## Realtime (WebSocket, ADR-0010)
 

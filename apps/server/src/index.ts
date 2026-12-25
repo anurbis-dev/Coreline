@@ -9,6 +9,7 @@ import { FieldJobs } from "./meta/field-jobs.ts";
 import { AuthService } from "./auth/auth.ts";
 import { PermissionService } from "./auth/permissions.ts";
 import { RealtimeHub } from "./realtime/hub.ts";
+import { ClientNotifier, pruneNotices } from "./clients/notifications.ts";
 import { RollupFollower } from "./tasks/rollups.ts";
 import { CostFollower } from "./money/costs.ts";
 import { DeckRouter } from "./realtime/decks.ts";
@@ -66,6 +67,9 @@ const notifier = new Notifier({ pool, databaseUrl, schemas, perms });
 const rollups = new RollupFollower({ pool, databaseUrl, schemas });
 // Stored time log costs (ADR-0088): follows the journal; safe to run in every server process.
 const costs = new CostFollower({ pool, databaseUrl, schemas });
+// Client notifications (ADR-0100): follows the journal from its own cursor; safe to run in every server process.
+const clientNotices = new ClientNotifier({ pool, databaseUrl, schemas });
+setInterval(() => void pruneNotices(pool).catch(() => {}), 3600_000).unref();
 
 // Local sign-in without a password (ADR-0029), for a developer's own machine only: never behind HTTPS or a proxy.
 let localSignIn = process.env.LOCAL_SIGN_IN?.trim() || undefined;
@@ -90,6 +94,7 @@ const shutdown = async () => {
   await notifier.stop();
   await rollups.stop();
   await costs.stop();
+  await clientNotices.stop();
   await hub.stop();
   await app.close();
   await mediaQueue.stop();
@@ -104,4 +109,5 @@ await hub.start(app.server);
 await notifier.start();
 await rollups.start();
 await costs.start();
+await clientNotices.start();
 console.log(`server listening on port ${port}`);

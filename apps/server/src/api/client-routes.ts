@@ -12,6 +12,7 @@ import { resolveSharing } from "../clients/config.ts";
 import { clientAccess } from "../clients/access.ts";
 import { ClientService, type Invite } from "../clients/service.ts";
 import { ClientViews, journalHead } from "../clients/views.ts";
+import { listNotices, markNoticesRead } from "../clients/notifications.ts";
 import { FeedbackError, FeedbackService, MAX_NOTE_TEXT, type Decision } from "../clients/feedback.ts";
 import { LoginLimiter, sessionCookieHeaders, signedInBody } from "./auth-routes.ts";
 import { SESSION_DAYS } from "../auth/auth.ts";
@@ -155,6 +156,24 @@ export function registerClientRoutes(api: FastifyInstance, deps: ClientRouteDeps
         await feedback.addClientNote(v.schema, v.sharing, v.scope, v.access, type, id, b.text, b.replyTo ?? null);
         return reply.code(201).send(await feedback.clientFeedback(v.schema, v.sharing, v.scope, v.access.user, type, id));
       });
+    },
+  );
+
+  // --- Client notifications (ADR-0100) -------------------------------------------------------
+
+  // The latest notices, each checked against what the client may see now; the header badge counts `unread`.
+  api.get("/client/notifications", async (req) => listNotices(deps.pool, feedback, views, await view(req)));
+
+  // Marks notices read: the given ids (only the client's own), or all.
+  api.post(
+    "/client/notifications/read",
+    { schema: { body: { type: "object", additionalProperties: false, properties: { ids: { type: "array", maxItems: 200, items: ID }, all: { type: "boolean" } } } } },
+    async (req, reply) => {
+      const user = clientOf(req);
+      const b = req.body as { ids?: number[]; all?: boolean };
+      if (!b.all && !b.ids?.length) return reply.code(400).send({ error: { code: "invalid", message: "give ids or all: true" } });
+      await markNoticesRead(deps.pool, user.id, b.all ? "all" : b.ids!);
+      return { ok: true };
     },
   );
 

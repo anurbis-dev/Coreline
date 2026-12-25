@@ -26,6 +26,7 @@ import { clientAccess, loadClientScope } from "../clients/access.ts";
 import { CLIENT_GROUP_EVENT } from "../clients/service.ts";
 import { CLIENT_NOTE_EVENT, FeedbackError, FeedbackService } from "../clients/feedback.ts";
 import { ClientViews, type ClientContext } from "../clients/views.ts";
+import { unreadNotices } from "../clients/notifications.ts";
 
 /** The path of the client channel. */
 export const CLIENT_CHANNEL_PATH = "/api/client/ws";
@@ -64,6 +65,8 @@ interface ClientConn {
   /** Projects of the client's groups as last read: a batch of events elsewhere does not concern it. */
   projects: Set<number>;
   subs: Map<string, ClientSub>;
+  /** The unread notice count last sent (ADR-0100); sent again only when it moves. */
+  unread: number | null;
 }
 
 /** The fields of a journal event the channel reads (the hub's batch rows). */
@@ -140,7 +143,7 @@ export class ClientChannel {
       return;
     }
     this.wss.handleUpgrade(req, socket, head, (ws) => {
-      const conn: ClientConn = { ws, token, user: authenticated.user, projects: new Set(), subs: new Map() };
+      const conn: ClientConn = { ws, token, user: authenticated.user, projects: new Set(), subs: new Map(), unread: null };
       this.conns.add(conn);
       ws.on("close", () => this.conns.delete(conn));
       ws.on("message", (data) => {
@@ -149,6 +152,8 @@ export class ClientChannel {
       });
       // No journal position here: a client hears positions only with its own views' changes.
       send(conn, { t: "hello" });
+      // The unread notices badge (ADR-0100), counted with what the client may see now.
+      this.deps.serialize(() => this.pushUnread([conn.user.id], conn)).catch(() => {});
     });
   }
 
@@ -306,6 +311,8 @@ export class ClientChannel {
         }
       }
     }
+    // What a notice may show moves with the scope (an unshare hides its notices): the badge follows.
+    if (global || shown.some((e) => containerTypes.has(e.entity_type))) await this.pushUnread([...contexts.keys()]);
   }
 
   /** A view that could not be built: it ends with an error the page answers by subscribing again. */
@@ -388,6 +395,26 @@ export class ClientChannel {
           this.fail(conn, sub.sub);
         }
       }
+    }
+  }
+
+  /**
+   * The unread notice count of these client accounts (ADR-0100) to their sockets (or to one new socket): after the
+   * notifier wrote notices, after a read elsewhere, and when a socket connects. Counted per account, once.
+   */
+  async pushUnread(users: number[], only?: ClientConn): Promise<void> {
+    const wanted = new Set(users);
+    const targets = only ? [only] : [...this.conns].filter((c) => wanted.has(c.user.id));
+    if (!targets.length) return;
+    const schema = await this.deps.schemas.get();
+    const counts = new Map<number, Promise<number>>();
+    for (const conn of targets) {
+      let n = counts.get(conn.user.id);
+      if (!n) counts.set(conn.user.id, (n = this.context(conn.user, schema).then((ctx) => unreadNotices(this.deps.pool, this.feedback, ctx))));
+      const unread = await n.catch(() => null);
+      if (unread === null || !this.conns.has(conn) || unread === conn.unread) continue;
+      conn.unread = unread;
+      send(conn, { t: "notifications", unread });
     }
   }
 

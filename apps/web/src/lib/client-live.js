@@ -10,6 +10,8 @@
 import { applyDelta, joinView, splitView } from "/shared/client-live.ts";
 import { PASSWORD_CHANGE_EVENT, UNAUTHORIZED_EVENT } from "./api.js";
 
+/** Fired on `clientLive` when the unread notice count moved (ADR-0100); the count is in `clientLive.unread`. */
+export const NOTICES_EVENT = "notices";
 /** Fired on `clientLive` when the state changes; the state is in `clientLive.state`. */
 export const LIVE_STATE_EVENT = "state";
 /** The server closes with this code when the session behind the socket ended. */
@@ -36,6 +38,8 @@ const VIEW_RETRY_MS = 5_000;
 export class ClientLive extends EventTarget {
   /** @type {LiveState} */
   state = "idle";
+  /** Unread notices as the server last counted them (ADR-0100); null before it said. @type {number | null} */
+  unread = null;
   /** @type {Map<string, Entry>} */
   subs = new Map();
   /** @type {WebSocket | null} */
@@ -105,6 +109,7 @@ export class ClientLive extends EventTarget {
   /** Ends every view and the socket (the signed-in account changed). */
   reset() {
     this.subs.clear();
+    this.setUnread(null);
     this.close();
   }
 
@@ -226,6 +231,9 @@ export class ClientLive extends EventTarget {
         entry.onChange(joinView(entry.spec.view, live), { changed, whole: false });
         return;
       }
+      case "notifications":
+        if (typeof msg.unread === "number") this.setUnread(msg.unread);
+        return;
       case "error": {
         // A view the server could not read (a passing failure): asked for again from where it was, after a pause.
         const entry = msg.sub ? this.subs.get(msg.sub) : null;
@@ -258,6 +266,13 @@ export class ClientLive extends EventTarget {
   /** @param {unknown} msg */
   send(msg) {
     if (this.ws && this.ws.readyState === 1) this.ws.send(JSON.stringify(msg));
+  }
+
+  /** @param {number | null} n */
+  setUnread(n) {
+    if (this.unread === n) return;
+    this.unread = n;
+    this.dispatchEvent(new Event(NOTICES_EVENT));
   }
 
   /** @param {LiveState} state */

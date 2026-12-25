@@ -18,6 +18,7 @@ import { importSchema } from "../meta/transfer.ts";
 import { createTestDb, skipWithoutDb, type TestDb } from "../db/testing.ts";
 import { RealtimeHub } from "./hub.ts";
 import { CLIENT_CHANNEL_PATH } from "./client-channel.ts";
+import { ClientNotifier } from "../clients/notifications.ts";
 
 const templates = new URL("../../../../templates/", import.meta.url);
 type Msg = { t: string; sub?: string; [k: string]: any };
@@ -62,9 +63,9 @@ class Socket {
       this.waiters.push({ pred, resolve: (m) => (clearTimeout(timer), resolve(m)) });
     });
   }
-  /** The very next message, whatever it is. */
+  /** The very next view message (badge counts, ADR-0100, are checked on their own). */
   first(timeoutMs?: number): Promise<Msg> {
-    return this.next(() => true, timeoutMs);
+    return this.next((m) => m.t !== "notifications", timeoutMs);
   }
   closedWith(timeoutMs = 4000): Promise<number> {
     if (this.closed !== null) return Promise.resolve(this.closed);
@@ -79,6 +80,7 @@ describe("client channel", { skip: skipWithoutDb }, () => {
   let db: TestDb;
   let app: FastifyInstance;
   let hub: RealtimeHub;
+  let notifier: ClientNotifier;
   let base = "";
   const tokens: Record<string, string> = {};
   // Filled in `before` from batch results; every key is set before a test reads it.
@@ -133,6 +135,8 @@ describe("client channel", { skip: skipWithoutDb }, () => {
     base = `ws://127.0.0.1:${(app.server.address() as AddressInfo).port}`;
     hub = new RealtimeHub({ pool: db.pool, databaseUrl: db.url, schemas: new SchemaCache(db.pool, meta), auth, perms });
     await hub.start(app.server);
+    // Driven by hand (runOnce), so each test decides when notices are written.
+    notifier = new ClientNotifier({ pool: db.pool, schemas: new SchemaCache(db.pool, meta) });
     ids.admin = (await auth.createUser({ login: "admin", name: "Admin", password: "admin-password", isAdmin: true })).id;
     tokens.admin = (await auth.login("admin", "admin-password"))!.token;
 
@@ -392,4 +396,79 @@ describe("client channel", { skip: skipWithoutDb }, () => {
     assert.ok(r.body);
     s.ws.close();
   });
+
+  {
+    const notices = async (who: string) => ok(await call(who, "GET", "/api/client/notifications"));
+    /** The unread notices of a listing (it lists read ones too). */
+    const unread = (r: Record<string, any>) => r.notifications.filter((x: any) => !x.read);
+    const setList = async (list: number | undefined, items: Array<number | undefined>) => update("playlist", list, { versions: items.map((id) => ({ type: "version", id })) });
+
+    test("notifications: "+"versions added to a list notify only its clients, grouped into one notice, and live", async () => {
+      // Beta back in its group (an earlier test removed it); everything so far is read.
+      ok(await call("admin", "PUT", `/api/admin/client-groups/${ids.betaGroup}/members/${ids.beta}`));
+      await notifier.runOnce();
+      for (const who of ["acme", "beta"]) ok(await call(who, "POST", "/api/client/notifications/read", { all: true }));
+      const acme = await open("acme");
+      await acme.next((m) => m.t === "notifications" && m.unread === 0);
+
+      await setList(ids.acmeList, [v.v1, v.v2, v.v3]);
+      await setList(ids.acmeList, [v.v1, v.v2, v.v3, v.v4, v.v5]);
+      // An addition to Beta's list notifies Acme of nothing.
+      await setList(ids.betaList, [v.v1, v.v4, v.v2]);
+      assert.ok((await notifier.runOnce()) >= 2);
+      assert.equal((await acme.next((m) => m.t === "notifications")).unread, 1, "two edits, one notice, pushed live");
+
+      const a = await notices("acme");
+      assert.equal(a.unread, 1);
+      assert.equal(unread(a).length, 1);
+      const n = unread(a)[0];
+      assert.equal(n.kind, "items_added");
+      assert.equal(n.count, 2, "v3 and v4; v5 is another project's and never shared");
+      assert.deepEqual([n.container.type, n.container.id], ["playlist", ids.acmeList]);
+      assert.equal(n.container.fields.code, "Acme dailies");
+      assert.doesNotMatch(words(a), /v005|Beta dailies/);
+
+      const b = await notices("beta");
+      assert.deepEqual(unread(b).map((x: any) => [x.kind, x.container.id, x.count]), [["items_added", ids.betaList, 1]]);
+      assert.doesNotMatch(words(b), /Acme dailies/);
+
+      // Read: the badge goes to 0; the next addition starts a new notice.
+      ok(await call("acme", "POST", "/api/client/notifications/read", { ids: [n.id] }));
+      assert.equal((await acme.next((m) => m.t === "notifications")).unread, 0);
+      await setList(ids.acmeList, [v.v1, v.v2]);
+      await notifier.runOnce();
+      assert.equal((await notices("acme")).unread, 0, "removing items notifies nobody");
+      acme.ws.close();
+    });
+
+    test("notifications: "+"a studio reply notifies the thread's clients; internal notes and other groups never", async () => {
+      await notifier.runOnce();
+      for (const who of ["acme", "beta"]) ok(await call(who, "POST", "/api/client/notifications/read", { all: true }));
+      await batch([{ op: "create", type: "note", fields: { project: { type: "project", id: ids.moon }, subject: "internal", body: "internal again", about: { type: "version", id: v.v2 }, note_type: "internal" } }]);
+      await reply(v.v2, "Reply for Acme", ids.acmeGroup);
+      await reply(v.v2, "Second reply for Acme", ids.acmeGroup);
+      await notifier.runOnce();
+      const a = await notices("acme");
+      assert.deepEqual(unread(a).map((x: any) => [x.kind, x.item.id, x.count, x.container.id]), [["studio_reply", v.v2, 2, ids.acmeList]]);
+      assert.equal(unread(a)[0].item.fields.code, "v002");
+      assert.doesNotMatch(words(a), /internal again|Reply for Acme/, "a notice carries no note text");
+      assert.equal((await notices("beta")).unread, 0, "Beta does not see v2 nor Acme's thread");
+      // A notice another client may not see is not readable by marking: ids of other users change nothing.
+      const before = (await db.pool.query("SELECT count(*)::int AS n FROM client_notifications WHERE read_at IS NULL")).rows[0].n;
+      ok(await call("beta", "POST", "/api/client/notifications/read", { ids: [unread(a)[0].id] }));
+      assert.equal((await db.pool.query("SELECT count(*)::int AS n FROM client_notifications WHERE read_at IS NULL")).rows[0].n, before);
+    });
+
+    test("notifications: "+"an unshared list hides its notices at once", async () => {
+      await setList(ids.acmeList, [v.v1, v.v2, v.v4]);
+      await notifier.runOnce();
+      assert.ok(unread(await notices("acme")).some((x: any) => x.kind === "items_added"));
+      ok(await call("admin", "DELETE", `/api/admin/client-groups/${ids.acmeGroup}/shares/playlist/${ids.acmeList}`));
+      const a = await notices("acme");
+      assert.equal(a.unread, 0);
+      assert.deepEqual(a.notifications, []);
+      assert.doesNotMatch(words(a), /Acme dailies|v002/);
+      ok(await call("admin", "PUT", `/api/admin/client-groups/${ids.acmeGroup}/shares/playlist/${ids.acmeList}`));
+    });
+  }
 });

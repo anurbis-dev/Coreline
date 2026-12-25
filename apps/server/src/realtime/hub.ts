@@ -21,6 +21,7 @@ import { parseNotice, visibleMarks } from "../people/marks.ts";
 import type { FileService } from "../files/files.ts";
 import { DeckRouter } from "./decks.ts";
 import { CLIENT_CHANNEL_PATH, ClientChannel } from "./client-channel.ts";
+import { CLIENT_NOTIFY_CHANNEL } from "../clients/notifications.ts";
 import { loadRows, loadShots, resolveTarget, reviewIdOf, ReviewError, REVIEW_EVENT, shotViews, splitRows, type SeqRange, type Target } from "../review/review.ts";
 
 export const MAX_CATCH_UP_EVENTS = 10_000;
@@ -194,6 +195,10 @@ export class RealtimeHub {
       if (n.channel === "notifications") void this.serialize(() => this.pushUnread(n.payload ?? "*")).catch(() => {});
       else if (n.channel === "personal") void this.serialize(() => this.pushMark(n.payload)).catch(() => {});
       else if (n.channel === "files") this.fileReady(Number(n.payload));
+      else if (n.channel === CLIENT_NOTIFY_CHANNEL) {
+        const users = (n.payload ?? "").split(",").map(Number).filter((x) => Number.isSafeInteger(x) && x > 0);
+        void this.serialize(() => this.clients.pushUnread(users)).catch(() => {});
+      }
       else this.schedulePump();
     });
     this.listener.on("error", () => {
@@ -203,6 +208,7 @@ export class RealtimeHub {
     await this.listener.query("LISTEN notifications");
     await this.listener.query("LISTEN files");
     await this.listener.query("LISTEN personal");
+    await this.listener.query(`LISTEN ${CLIENT_NOTIFY_CHANNEL}`);
     this.recheckTimer = setInterval(() => void this.serialize(async () => (await this.recheckSessions(), await this.clients.recheckSessions(), await this.clients.resign())).catch(() => {}), RECHECK_MS);
     this.recheckTimer.unref();
     server.on("upgrade", (req, socket, head) => {

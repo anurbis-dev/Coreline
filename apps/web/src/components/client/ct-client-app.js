@@ -141,6 +141,8 @@ export class CtClientApp extends HTMLElement {
       h("a", { class: "ct-client__brand", href: clientHref.home() }, h("span", { class: "ct-client__brand-name" }, t("app.name")), h("span", { class: "ct-client__brand-sub" }, t("client.siteName"))),
       h("span", { class: "ct-client__spacer" }),
       (this.liveBadge = h("span", { class: "ct-client__live", role: "status", hidden: true })),
+      // Notifications (ADR-0100): versions added to a list, studio replies.
+      document.createElement("ct-client-notices"),
       h("span", { class: "ct-client__who", title: user?.login ?? "" }, user?.name || user?.login || ""),
       signOut,
     );
