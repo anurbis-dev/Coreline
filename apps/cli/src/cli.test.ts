@@ -1243,7 +1243,7 @@ describe("coreline tasks on the starter setup (ADR-0059)", { skip: skipWithoutDb
     await db.drop();
   });
 
-  test("client accounts, client groups and shares (ADR-0098)", async () => {
+  test("client accounts, client groups and the client site flag (ADR-0098)", async () => {
     const schema = await new MetaService(db.pool).load();
     const p = { type: "project", id: ids.project! };
     const w = await applyBatch(db.pool, schema, null, [
@@ -1252,7 +1252,7 @@ describe("coreline tasks on the starter setup (ADR-0059)", { skip: skipWithoutDb
     ]);
     const playlist = w.records[1]!.id;
     const sharing = await cli(["clients", "sharing"]);
-    assert.deepEqual(sharing.containers.map((c: { type: string }) => c.type), ["playlist"]);
+    assert.deepEqual(sharing.containers.map((c: { type: string; flag: string }) => [c.type, c.flag]), [["playlist", "client_review"]]);
     const created = await cli(["clients", "create", "acme", "--name", "Acme", "--email", "a@acme.example"]);
     assert.equal(created.user.kind, "client");
     assert.match(created.invite.link, /^http:\/\/127\.0\.0\.1:\d+\/client\/invite#cli_/);
@@ -1260,9 +1260,15 @@ describe("coreline tasks on the starter setup (ADR-0059)", { skip: skipWithoutDb
     assert.notEqual(again.invite.token, created.invite.token);
     const group = (await cli(["client-groups", "create", String(ids.project), "--name", "Acme on Moon"])).group;
     await cli(["client-groups", "add", String(group.id), "acme"]);
-    const shared = (await cli(["client-groups", "share", String(group.id), "playlist", String(playlist)])).group;
-    assert.deepEqual(shared.shares.map((s: { id: number }) => s.id), [playlist]);
-    assert.deepEqual(shared.members.map((m: { login: string }) => m.login), ["acme"]);
+    // The per-group share commands are gone; they point to the flag.
+    const err: string[] = [];
+    const gone = await run(["client-groups", "share", String(group.id), "playlist", String(playlist)], { out: () => {}, err: (t) => err.push(t), readStdin: async () => "", env: {}, configPath: join(dir, "admin.json") });
+    assert.equal(gone, EXIT.usage);
+    assert.match(err.join(""), /clients site TYPE ID/);
+    const ticked = await cli(["clients", "site", "playlist", String(playlist)]);
+    assert.equal(ticked.records[0].fields.client_review, true);
+    assert.deepEqual((await cli(["clients", "site", "--project", String(ids.project)])).containers.map((c: { id: number }) => c.id), [playlist]);
+    assert.deepEqual((await cli(["client-groups", "show", String(group.id)])).group.members.map((m: { login: string }) => m.login), ["acme"]);
     assert.equal((await cli(["client-groups", "rename", String(group.id), "--name", "Acme"])).group.name, "Acme");
     // Client feedback (ADR-0099): a client-visible note for the group, then the container's summary.
     const version = w.records[0]!.id;
@@ -1277,7 +1283,8 @@ describe("coreline tasks on the starter setup (ADR-0059)", { skip: skipWithoutDb
     const listed = await cli(["client-feedback", "list", "playlist", String(playlist)]);
     assert.deepEqual(listed.items.map((i: { id: number; notes: unknown[]; decision: { current: unknown } }) => [i.id, i.notes.length, i.decision.current]), [[version, 2, null]]);
     assert.deepEqual((await cli(["client-groups", "list", "--project", String(ids.project)])).groups.map((g: { id: number }) => g.id), [group.id]);
-    assert.deepEqual((await cli(["client-groups", "unshare", String(group.id), "playlist", String(playlist)])).group.shares, []);
+    assert.equal((await cli(["clients", "site", "playlist", String(playlist), "--off"])).records[0].fields.client_review, false);
+    assert.deepEqual((await cli(["client-feedback", "show", "version", String(version)])).sharedWith, []);
     assert.deepEqual((await cli(["client-groups", "remove", String(group.id), "acme"])).group.members, []);
     assert.deepEqual((await cli(["clients", "list"])).clients.map((c: { user: { login: string } }) => c.user.login), ["acme"]);
     assert.equal((await cli(["clients", "revoke", "acme"])).sessionsRevoked, 0);

@@ -151,7 +151,7 @@ describe("client channel", { skip: skipWithoutDb }, () => {
     ]);
     [ids.moon, ids.sun, v.v1, v.v2, v.v3, v.v4, v.v5] = p.map((r) => r.id) as number[] as [number, number, number, number, number, number, number];
     const pl = await batch([
-      { op: "create", type: "playlist", fields: { project: { type: "project", id: ids.moon }, code: "Acme dailies", versions: [{ type: "version", id: v.v1 }, { type: "version", id: v.v2 }] } },
+      { op: "create", type: "playlist", fields: { project: { type: "project", id: ids.moon }, code: "Acme dailies", client_review: true, versions: [{ type: "version", id: v.v1 }, { type: "version", id: v.v2 }] } },
       { op: "create", type: "playlist", fields: { project: { type: "project", id: ids.moon }, code: "Beta dailies", versions: [{ type: "version", id: v.v1 }, { type: "version", id: v.v4 }] } },
       { op: "create", type: "playlist", fields: { project: { type: "project", id: ids.moon }, code: "Acme extra", versions: [{ type: "version", id: v.v3 }] } },
     ]);
@@ -166,8 +166,8 @@ describe("client channel", { skip: skipWithoutDb }, () => {
       [ids.acmeGroup, ids.acme2],
       [ids.betaGroup, ids.beta],
     ]) ok(await call("admin", "PUT", `/api/admin/client-groups/${g}/members/${u}`));
-    ok(await call("admin", "PUT", `/api/admin/client-groups/${ids.acmeGroup}/shares/playlist/${ids.acmeList}`));
-    ok(await call("admin", "PUT", `/api/admin/client-groups/${ids.betaGroup}/shares/playlist/${ids.betaList}`));
+    // On the client site (ADR-0098, 2026-12-25): "Acme dailies" only, ticked at creation, so both groups of Moon see it;
+    // "Beta dailies" and "Acme extra" are not on the site.
   });
   after(async () => {
     for (const s of sockets) s.ws.terminate();
@@ -192,7 +192,7 @@ describe("client channel", { skip: skipWithoutDb }, () => {
     assert.equal((await s.next((m) => m.sub === "c")).t, "error");
     s.send({ t: "sub", sub: "d", view: "container" });
     assert.match((await s.next((m) => m.sub === "d")).message, /needs type and id/);
-    // Unshared, another group's, another project's, and guessed: all answered `gone`, like a 404.
+    // Unshared, in a list not on the site, another project's, and guessed: all answered `gone`, like a 404.
     assert.equal((await sub(s, "e", "feedback", { type: "version", id: v.v3 })).t, "gone");
     assert.equal((await sub(s, "f", "feedback", { type: "version", id: v.v4 })).t, "gone");
     assert.equal((await sub(s, "g", "feedback", { type: "version", id: v.v5 })).t, "gone");
@@ -240,7 +240,7 @@ describe("client channel", { skip: skipWithoutDb }, () => {
     acmeParts = applyDelta(acmeParts, d as any).live;
     assert.deepEqual(joinView("feedback", acmeParts).notes, ok(await call("acme", "GET", `/api/client/items/version/${v.v1}/feedback`)).notes, "applied by key it equals a fresh GET");
 
-    // Beta shares v1 through its own list but not Acme's thread: its first message is its own marker.
+    // Beta sees v1 through the same list but not Acme's thread: its first message is its own marker.
     await reply(v.v1, "Beta: noted", ids.betaGroup);
     const b = await beta.first();
     assert.equal(b.sub, "fb");
@@ -313,7 +313,7 @@ describe("client channel", { skip: skipWithoutDb }, () => {
     await new Promise((r) => setTimeout(r, 200));
     const r = ok(await call("admin", "GET", "/api/admin/client-sharing"));
     const narrowed = {
-      containers: r.containers.map((c: any) => ({ type: c.type, items: c.items, fields: c.fields })),
+      containers: r.containers.map((c: any) => ({ type: c.type, items: c.items, flag: c.flag, fields: c.fields })),
       items: Object.fromEntries(Object.entries(r.items).map(([t, x]: [string, any]) => [t, { fields: x.fields.filter((f: string) => f !== "description"), decision: x.decision ? { field: x.decision.field, approve: x.decision.approve, changes: x.decision.changes } : null }])),
       project: r.project,
       notes: r.notes,
@@ -328,27 +328,31 @@ describe("client channel", { skip: skipWithoutDb }, () => {
     s2.ws.close();
   });
 
-  test("sharing and unsharing show on the home; unsharing ends the container and feedback views", async () => {
+  test("ticking \"Show on client site\" puts a list on every group's home live; unticking ends its views", async () => {
     const s = await open("acme");
+    const b = await open("beta");
     const home = await sub(s, "home", "home");
-    assert.deepEqual(
-      home.body.projects.flatMap((p: any) => p.shared.map((x: any) => x.id)),
-      [ids.acmeList],
-    );
-    ok(await call("admin", "PUT", `/api/admin/client-groups/${ids.acmeGroup}/shares/playlist/${ids.extraList}`));
-    const added = await s.first();
-    assert.deepEqual(Object.keys(added.set), [`shared:playlist:${ids.extraList}`]);
+    const bhome = await sub(b, "home", "home");
+    for (const h of [home, bhome]) assert.deepEqual(h.body.projects.flatMap((p: any) => p.shared.map((x: any) => x.id)), [ids.acmeList]);
+    await update("playlist", ids.extraList, { client_review: true });
+    for (const sock of [s, b]) {
+      const added = await sock.first();
+      assert.equal(added.sub, "home");
+      assert.deepEqual(Object.keys(added.set), [`shared:playlist:${ids.extraList}`], "every group of the project gets the list");
+      assert.doesNotMatch(words(added), /client_review/, "the flag itself is not shown to clients");
+    }
     const list = await sub(s, "list", "container", { type: "playlist", id: ids.extraList });
     const fb = await sub(s, "fb", "feedback", { type: "version", id: v.v3 });
     assert.equal(list.t, "view");
     assert.equal(fb.t, "view");
 
-    ok(await call("admin", "DELETE", `/api/admin/client-groups/${ids.acmeGroup}/shares/playlist/${ids.extraList}`));
+    await update("playlist", ids.extraList, { client_review: false });
     const msgs = [await s.first(), await s.first(), await s.first()];
     const by = Object.fromEntries(msgs.map((m) => [m.sub, m]));
     assert.deepEqual(by.home.del, [`shared:playlist:${ids.extraList}`]);
     assert.equal(by.list.t, "gone");
     assert.equal(by.fb.t, "gone");
+    assert.deepEqual((await b.first()).del, [`shared:playlist:${ids.extraList}`]);
     // Gone views stay gone: a later change to v3 sends nothing; the marker is a shared item's change.
     await update("version", v.v3, { description: "after unshare" });
     await update("playlist", ids.acmeList, { description: "marker" });
@@ -357,18 +361,19 @@ describe("client channel", { skip: skipWithoutDb }, () => {
     assert.equal(next.set[`shared:playlist:${ids.acmeList}`].fields.description, "marker");
     assert.doesNotMatch(words(next), /after unshare/);
     s.ws.close();
+    b.ws.close();
   });
 
   test("removal from the group prunes everything; revocation closes the socket at once", async () => {
     const beta = await open("beta");
     const home = await sub(beta, "home", "home");
     assert.equal(home.body.projects[0].shared.length, 1);
-    const list = await sub(beta, "list", "container", { type: "playlist", id: ids.betaList });
+    const list = await sub(beta, "list", "container", { type: "playlist", id: ids.acmeList });
     assert.equal(list.t, "view");
     ok(await call("admin", "DELETE", `/api/admin/client-groups/${ids.betaGroup}/members/${ids.beta}`));
     const msgs = [await beta.first(), await beta.first()];
     const by = Object.fromEntries(msgs.map((m) => [m.sub, m]));
-    assert.ok(by.home.del.includes(`shared:playlist:${ids.betaList}`));
+    assert.ok(by.home.del.includes(`shared:playlist:${ids.acmeList}`));
     assert.ok(by.home.del.includes(`project:${ids.moon}`), "the project goes with its last group");
     assert.equal(by.list.t, "gone");
 
@@ -403,7 +408,7 @@ describe("client channel", { skip: skipWithoutDb }, () => {
     const unread = (r: Record<string, any>) => r.notifications.filter((x: any) => !x.read);
     const setList = async (list: number | undefined, items: Array<number | undefined>) => update("playlist", list, { versions: items.map((id) => ({ type: "version", id })) });
 
-    test("notifications: "+"versions added to a list notify only its clients, grouped into one notice, and live", async () => {
+    test("notifications: "+"versions added to a list on the site notify its project's clients, grouped into one notice, and live", async () => {
       // Beta back in its group (an earlier test removed it); everything so far is read.
       ok(await call("admin", "PUT", `/api/admin/client-groups/${ids.betaGroup}/members/${ids.beta}`));
       await notifier.runOnce();
@@ -413,7 +418,7 @@ describe("client channel", { skip: skipWithoutDb }, () => {
 
       await setList(ids.acmeList, [v.v1, v.v2, v.v3]);
       await setList(ids.acmeList, [v.v1, v.v2, v.v3, v.v4, v.v5]);
-      // An addition to Beta's list notifies Acme of nothing.
+      // An addition to a list not on the site notifies nobody.
       await setList(ids.betaList, [v.v1, v.v4, v.v2]);
       assert.ok((await notifier.runOnce()) >= 2);
       assert.equal((await acme.next((m) => m.t === "notifications")).unread, 1, "two edits, one notice, pushed live");
@@ -428,9 +433,10 @@ describe("client channel", { skip: skipWithoutDb }, () => {
       assert.equal(n.container.fields.code, "Acme dailies");
       assert.doesNotMatch(words(a), /v005|Beta dailies/);
 
+      // Beta is a group of the same project: the list is on its site too, with the same count.
       const b = await notices("beta");
-      assert.deepEqual(unread(b).map((x: any) => [x.kind, x.container.id, x.count]), [["items_added", ids.betaList, 1]]);
-      assert.doesNotMatch(words(b), /Acme dailies/);
+      assert.deepEqual(unread(b).map((x: any) => [x.kind, x.container.id, x.count]), [["items_added", ids.acmeList, 2]]);
+      assert.doesNotMatch(words(b), /v005|Beta dailies/);
 
       // Read: the badge goes to 0; the next addition starts a new notice.
       ok(await call("acme", "POST", "/api/client/notifications/read", { ids: [n.id] }));
@@ -452,23 +458,23 @@ describe("client channel", { skip: skipWithoutDb }, () => {
       assert.deepEqual(unread(a).map((x: any) => [x.kind, x.item.id, x.count, x.container.id]), [["studio_reply", v.v2, 2, ids.acmeList]]);
       assert.equal(unread(a)[0].item.fields.code, "v002");
       assert.doesNotMatch(words(a), /internal again|Reply for Acme/, "a notice carries no note text");
-      assert.equal((await notices("beta")).unread, 0, "Beta does not see v2 nor Acme's thread");
+      assert.equal((await notices("beta")).unread, 0, "Beta sees v2 but not Acme's thread");
       // A notice another client may not see is not readable by marking: ids of other users change nothing.
       const before = (await db.pool.query("SELECT count(*)::int AS n FROM client_notifications WHERE read_at IS NULL")).rows[0].n;
       ok(await call("beta", "POST", "/api/client/notifications/read", { ids: [unread(a)[0].id] }));
       assert.equal((await db.pool.query("SELECT count(*)::int AS n FROM client_notifications WHERE read_at IS NULL")).rows[0].n, before);
     });
 
-    test("notifications: "+"an unshared list hides its notices at once", async () => {
+    test("notifications: "+"a list taken off the site hides its notices at once", async () => {
       await setList(ids.acmeList, [v.v1, v.v2, v.v4]);
       await notifier.runOnce();
       assert.ok(unread(await notices("acme")).some((x: any) => x.kind === "items_added"));
-      ok(await call("admin", "DELETE", `/api/admin/client-groups/${ids.acmeGroup}/shares/playlist/${ids.acmeList}`));
+      await update("playlist", ids.acmeList, { client_review: false });
       const a = await notices("acme");
       assert.equal(a.unread, 0);
       assert.deepEqual(a.notifications, []);
       assert.doesNotMatch(words(a), /Acme dailies|v002/);
-      ok(await call("admin", "PUT", `/api/admin/client-groups/${ids.acmeGroup}/shares/playlist/${ids.acmeList}`));
+      await update("playlist", ids.acmeList, { client_review: true });
     });
 
     test("notifications: "+"the badge follows a reply made internal, counts unread notices past the latest 50, and a broken event is skipped", async () => {
