@@ -39,8 +39,15 @@ describe("agent spike", { skip: skipWithoutDb }, () => {
   const write = (ops: WriteOp[]) => applyBatch(db.pool, schema, null, ops);
 
   /** Resolves when the sync reports a journal position at or after `seq`. */
+  // The last seq each test's sync reported: a delta can arrive before `write` returns, and a waiter added after it
+  // must still see it rather than wait forever.
+  const lastSeen = new WeakMap<Array<(s: number) => void>, number>();
+  const notify = (waiters: Array<(s: number) => void>) => (s: number) => {
+    lastSeen.set(waiters, Math.max(lastSeen.get(waiters) ?? 0, s));
+    waiters.forEach((w) => w(s));
+  };
   const reached = (seq: number, waiters: Array<(s: number) => void>) =>
-    new Promise<void>((resolve) => waiters.push((s) => s >= seq && resolve()));
+    new Promise<void>((resolve) => ((lastSeen.get(waiters) ?? 0) >= seq ? resolve() : waiters.push((s) => s >= seq && resolve())));
 
   before(async () => {
     db = await createTestDb();
@@ -90,7 +97,7 @@ describe("agent spike", { skip: skipWithoutDb }, () => {
 
   test("syncs a view, serves records from the cache fast, follows changes, and catches up after a restart", async () => {
     const waiters: Array<(s: number) => void> = [];
-    const onUpdate = (s: number) => waiters.forEach((w) => w(s));
+    const onUpdate = notify(waiters);
     let cache = new AgentCache(join(dir, "cache.sqlite"));
     let sync = new Sync({ server, token: apiKey, views: views(), cache, onUpdate });
     const head = () => db.pool.query("SELECT seq FROM journal_counter").then((r) => Number(r.rows[0].seq));
@@ -175,7 +182,7 @@ describe("agent spike", { skip: skipWithoutDb }, () => {
     const waiters: Array<(s: number) => void> = [];
     const cache = new AgentCache(join(dir, "launch.sqlite"));
     let api: Awaited<ReturnType<typeof startLocalApi>> | null = null;
-    const sync = new Sync({ server, token: apiKey, views: views(), cache, onUpdate: (s) => waiters.forEach((w) => w(s)), onChange: (c) => api?.publish(c) });
+    const sync = new Sync({ server, token: apiKey, views: views(), cache, onUpdate: notify(waiters), onChange: (c) => api?.publish(c) });
     const head = Number((await db.pool.query("SELECT seq FROM journal_counter")).rows[0].seq);
     const ready = reached(head, waiters);
     sync.start();
@@ -318,7 +325,7 @@ describe("agent spike", { skip: skipWithoutDb }, () => {
     const waiters: Array<(s: number) => void> = [];
     schema = await new MetaService(db.pool).load();
     const cache = new AgentCache(join(dir, "trash.sqlite"));
-    const sync = new Sync({ server, token: apiKey, views: views(), cache, onUpdate: (s) => waiters.forEach((w) => w(s)) });
+    const sync = new Sync({ server, token: apiKey, views: views(), cache, onUpdate: notify(waiters) });
     const head = () => db.pool.query("SELECT seq FROM journal_counter").then((r) => Number(r.rows[0].seq));
     try {
       const ready = reached(await head(), waiters);
@@ -340,7 +347,7 @@ describe("agent spike", { skip: skipWithoutDb }, () => {
   test("serves panel fields from the schema and drops them when the schema changes", async () => {
     const waiters: Array<(s: number) => void> = [];
     const cache = new AgentCache(join(dir, "meta.sqlite"));
-    const sync = new Sync({ server, token: apiKey, views: views(), cache, onUpdate: (s) => waiters.forEach((w) => w(s)) });
+    const sync = new Sync({ server, token: apiKey, views: views(), cache, onUpdate: notify(waiters) });
     const head = Number((await db.pool.query("SELECT seq FROM journal_counter")).rows[0].seq);
     const ready = reached(head, waiters);
     sync.start();
