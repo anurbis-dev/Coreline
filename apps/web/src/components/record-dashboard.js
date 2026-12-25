@@ -5,8 +5,6 @@
 import { t } from "../i18n/index.js";
 import { api } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
-import { withWidgets } from "../lib/dashboards.js";
-import { drawable } from "../lib/overview.js";
 import { loadSchema } from "../lib/schema.js";
 import { DashboardPage } from "./dashboard-page.js";
 
@@ -52,7 +50,7 @@ export function forgetRecordDashboards() {
 export class CtRecordDashboard extends DashboardPage {
   /** @type {RecordDashboardConfig | null} */
   config = null;
-  /** @type {Dashboard | null} */
+  /** @type {Dashboard | null} @override */
   dashboard = null;
   /** Whether the page is loaded and live; a move inside the record page (a redraw) keeps it. */
   started = false;
@@ -89,7 +87,7 @@ export class CtRecordDashboard extends DashboardPage {
 
   /** @override */
   emptyText() {
-    return t("dashboard.noWidgets");
+    return t(this.openTabKey ? "dashboard.tab.empty" : "dashboard.noWidgets");
   }
 
   /** @override */
@@ -104,7 +102,7 @@ export class CtRecordDashboard extends DashboardPage {
       ([schema, dashboard]) => {
         if (!this.isConnected || this.config !== config) return;
         this.dashboard = dashboard;
-        this.start(schema, drawable(dashboard.definition?.widgets));
+        this.startDashboard(schema, dashboard);
       },
       (e) => this.isConnected && this.config === config && this.pageFailure(e),
     );
@@ -132,18 +130,34 @@ export class CtRecordDashboard extends DashboardPage {
   }
 
   /** @override */
+  async fetchDashboard() {
+    const project = this.config?.projectId ?? null;
+    return /** @type {Dashboard} */ (await api("GET", `/dashboards/${/** @type {Dashboard} */ (this.dashboard).id}${project !== null ? `?project=${project}` : ""}`));
+  }
+
+  /** The dashboard's own tabs (ADR-0103 slice 3). @override */
+  tabs() {
+    return this.pageTabRow();
+  }
+
+  /** Switching tabs stops this page's reads on purpose, though it stays in the document. @param {string} key @override */
+  switchTab(key) {
+    this.forced = true;
+    try {
+      super.switchTab(key);
+    } finally {
+      this.forced = false;
+    }
+  }
+
+  /** @override */
   async freshWidgets() {
     if (!this.dashboard || !this.config) return [];
-    const project = this.config.projectId;
-    const d = /** @type {Dashboard} */ (await api("GET", `/dashboards/${this.dashboard.id}${project !== null ? `?project=${project}` : ""}`));
-    this.dashboard = d;
-    return d.definition.widgets;
+    return this.freshTabWidgets();
   }
 
   /** @param {Widget[]} widgets @override */
   async saveWidgets(widgets) {
-    if (!this.dashboard) return;
-    await api("PATCH", `/dashboards/${this.dashboard.id}`, { definition: withWidgets(this.dashboard, widgets), version: this.dashboard.version });
-    if (this.isConnected) this.reload();
+    await this.saveTabWidgets(widgets);
   }
 }

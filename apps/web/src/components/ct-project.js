@@ -5,10 +5,11 @@
 import { t } from "../i18n/index.js";
 import { api } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
-import { confirmAction } from "../lib/form.js";
+import { confirmAction, errorText } from "../lib/form.js";
+import { icon } from "../ui/icons.js";
 import { notesOf } from "../lib/notes.js";
-import { copyWidgets, dashboardHref, withWidgets } from "../lib/dashboards.js";
-import { drawable, editableWidgets, widgetsOf } from "../lib/overview.js";
+import { copyWidgets, dashboardHref } from "../lib/dashboards.js";
+import { editableWidgets, widgetsOf } from "../lib/overview.js";
 import { landingType } from "../lib/project-nav.js";
 import { bannerField, readProject } from "../lib/project-banner.js";
 import { navigate } from "../lib/router.js";
@@ -17,6 +18,8 @@ import { currentUser } from "../lib/session.js";
 import { forgetUiSettings, loadUiSettings, projectNavOf } from "../lib/ui-settings.js";
 import { showMessage } from "../ui/toast.js";
 import { DashboardPage } from "./dashboard-page.js";
+import { openPagesDialog } from "./dashboard-pages.js";
+import { forgetNav, loadNav } from "../lib/dashboard-nav.js";
 import { ProjectCover } from "./project-cover.js";
 import { dashboardTabs, deleteDashboard, openDashboardSettings } from "./dashboard-tabs.js";
 
@@ -30,12 +33,16 @@ import { dashboardTabs, deleteDashboard, openDashboardSettings } from "./dashboa
 export class CtProject extends DashboardPage {
   /** The UI settings the page was drawn from. @type {Record<string, unknown>} */
   ui = {};
+  /** The dashboard shown; null on the overview. @type {Dashboard | null} @override */
+  dashboard = null;
   /** The dashboards the reader may see in this project. @type {DashboardSummary[]} */
   dashboards = [];
   /** Roles the reader may share a dashboard with. @type {{ key: string, name: string }[]} */
   roles = [];
-  /** The dashboard shown; null on the overview. @type {Dashboard | null} */
-  dashboard = null;
+  /** Pins, landing dashboard and whether the reader manages them here (ADR-0103 slice 3); null when unread. @type {import("../lib/dashboard-nav.js").DashboardNav | null} */
+  nav = null;
+  /** A pin being saved from the toolbar. */
+  pinning = false;
   /** Whether the overview has widgets for this reader (or an administrator's empty own list), so it has a tab. */
   hasOverview = false;
   /** The project's header with its banner, made once the project is read. @type {ProjectCover | null} */
@@ -48,6 +55,11 @@ export class CtProject extends DashboardPage {
 
   get dashboardId() {
     return this.params.dashboard ? Number(this.params.dashboard) : null;
+  }
+
+  /** The overview asked for by its own address (`/projects/:id/dashboards`), not the project's landing page. */
+  get explicitOverview() {
+    return this.params.overview === "1";
   }
 
   get isAdmin() {
@@ -71,7 +83,7 @@ export class CtProject extends DashboardPage {
 
   /** @override */
   emptyText() {
-    return this.dashboard ? t("dashboard.noWidgets") : t("chart.noWidgets");
+    return this.dashboard ? t(this.openTabKey ? "dashboard.tab.empty" : "dashboard.noWidgets") : t("chart.noWidgets");
   }
 
   /** @override */
@@ -91,9 +103,14 @@ export class CtProject extends DashboardPage {
       project,
       api("GET", `/dashboards?scope=project&project=${id}`),
       dashboardId === null ? Promise.resolve(null) : api("GET", `/dashboards/${dashboardId}?project=${id}`),
+      // Pins and the landing dashboard (ADR-0103 slice 3): optional, a failed read draws the page without them.
+      loadNav(id).catch(() => null),
     ]).then(
-      ([schema, ui, state, list, dashboard]) => {
+      ([schema, ui, state, list, dashboard, nav]) => {
         if (!this.isConnected || this.projectId !== id || this.dashboardId !== dashboardId) return;
+        this.nav = nav;
+        // Entering the project: the reader's landing dashboard, when one is set for them (else the overview).
+        if (dashboardId === null && !this.explicitOverview && nav?.landing) return navigate(dashboardHref(id, nav.landing.dashboard), { replace: true });
         this.coverEl?.end();
         this.coverEl = new ProjectCover(id, schema, state);
         this.coverEl.start();
@@ -103,7 +120,7 @@ export class CtProject extends DashboardPage {
         this.dashboard = dashboard;
         const overview = widgetsOf(ui, id);
         this.hasOverview = overview.length > 0 || (this.isAdmin && editableWidgets(ui, id).own);
-        if (dashboard) return this.start(schema, drawable(dashboard.definition?.widgets));
+        if (dashboard) return this.startDashboard(schema, dashboard);
         if (!this.hasOverview) {
           // No overview for this reader: their first dashboard, else the first tab of the project bar.
           if (this.dashboards[0]) return navigate(dashboardHref(id, this.dashboards[0].id), { replace: true });
@@ -133,9 +150,74 @@ export class CtProject extends DashboardPage {
     super.reload();
   }
 
-  /** @override */
+  /** The dashboards' row, and under it the open dashboard's own tabs (ADR-0103 slice 3). @override */
   tabs() {
-    return dashboardTabs({ project: this.projectId, overview: this.hasOverview, dashboards: this.dashboards, current: this.dashboardId, onNew: () => this.newDashboard() });
+    const rows = [dashboardTabs({ project: this.projectId, overview: this.hasOverview, dashboards: this.dashboards, current: this.dashboardId, onNew: () => this.newDashboard() }), this.pageTabRow()].filter(Boolean);
+    return rows.length ? h("div", { class: "ct-dash__rows" }, rows) : null;
+  }
+
+  /** @override */
+  async fetchDashboard() {
+    return /** @type {Dashboard} */ (await api("GET", `/dashboards/${/** @type {Dashboard} */ (this.dashboard).id}?project=${this.projectId}`));
+  }
+
+  /**
+   * Pins the open dashboard into this project's bar, or takes it out (people who manage the project's pins). A pin
+   * for every project is changed in "Pages…" (every project), not here.
+   * @param {boolean} pin
+   */
+  async togglePin(pin) {
+    const d = this.dashboard;
+    if (!d || this.pinning) return;
+    this.pinning = true;
+    this.status.classList.remove("ct-form__error");
+    this.status.textContent = t("dashboard.pin.saving");
+    this.redrawToolbar();
+    try {
+      if (pin) await api("PUT", `/dashboards/${d.id}/pin`, { project: this.projectId });
+      else await api("DELETE", `/dashboards/${d.id}/pin?project=${this.projectId}`);
+      forgetNav();
+      this.nav = await loadNav(this.projectId).catch(() => this.nav);
+      this.status.textContent = "";
+      showMessage(pin ? t("dashboard.pin.done", { name: d.name }) : t("dashboard.pin.undone", { name: d.name }));
+    } catch (e) {
+      this.status.textContent = errorText(e);
+      this.status.classList.add("ct-form__error");
+    } finally {
+      this.pinning = false;
+      if (this.isConnected) this.redrawToolbar();
+    }
+  }
+
+  /** The pin button for the open dashboard, or null where it does not apply. */
+  pinButton() {
+    const d = this.dashboard;
+    if (!d || !this.nav?.canManage || d.visibility === "private" || d.context) return null;
+    const pin = this.nav.pins.find((p) => p.id === d.id);
+    // Pinned for every project: changed in "Pages…" (every project).
+    if (pin && pin.project === null) return null;
+    return h(
+      "button",
+      { type: "button", class: "ct-button ct-button--quiet ct-dash__desktop", disabled: this.pinning, onclick: () => void this.togglePin(!pin) },
+      icon(pin ? "x" : "plus"),
+      pin ? t("dashboard.pin.remove") : t("dashboard.pin.add"),
+    );
+  }
+
+  /**
+   * "Pages…": this project's pins and landing dashboards; `every`: those of every project (studio-wide managers).
+   * @param {boolean} [every]
+   */
+  openPages(every = false) {
+    void openPagesDialog({
+      scope: "project",
+      place: every ? null : this.projectId,
+      project: this.projectId,
+      dashboards: this.dashboards,
+      status: this.status,
+      onSaved: () => this.isConnected && this.reload(),
+      onOtherPlace: () => this.openPages(!every),
+    });
   }
 
   /** A new, empty dashboard in this project. */
@@ -153,6 +235,8 @@ export class CtProject extends DashboardPage {
     const d = this.dashboard;
     const own = !d && editableWidgets(this.ui, this.projectId).own;
     return [
+      this.pinButton(),
+      this.nav?.canManage ? h("button", { type: "button", class: "ct-button ct-button--quiet ct-dash__desktop", onclick: () => this.openPages() }, t("dashboard.pages.open")) : null,
       own && this.isAdmin ? h("button", { type: "button", class: "ct-button ct-button--quiet ct-dash__desktop", onclick: () => this.useStudioList() }, t("chart.studio")) : null,
       this.widgets.length ? h("button", { type: "button", class: "ct-button ct-button--quiet ct-dash__desktop", onclick: () => this.copyPage() }, t("dashboard.copy")) : null,
       d?.editable
@@ -164,11 +248,7 @@ export class CtProject extends DashboardPage {
 
   /** The list as stored now: a stored copy may miss another person's change. @override */
   async freshWidgets() {
-    if (this.dashboard) {
-      const d = /** @type {Dashboard} */ (await api("GET", `/dashboards/${this.dashboard.id}?project=${this.projectId}`));
-      this.dashboard = d;
-      return d.definition.widgets;
-    }
+    if (this.dashboard) return this.freshTabWidgets();
     const settings = /** @type {Record<string, unknown>} */ ((await api("GET", "/ui-settings")).settings ?? {});
     return editableWidgets(settings, this.projectId).widgets;
   }
@@ -180,8 +260,8 @@ export class CtProject extends DashboardPage {
    * @override
    */
   async saveWidgets(widgets) {
-    if (this.dashboard) await api("PATCH", `/dashboards/${this.dashboard.id}`, { definition: withWidgets(this.dashboard, widgets ?? []), version: this.dashboard.version });
-    else await api("PUT", `/projects/${this.projectId}/overview`, { widgets });
+    if (this.dashboard) return this.saveTabWidgets(widgets ?? []);
+    await api("PUT", `/projects/${this.projectId}/overview`, { widgets });
     if (this.isConnected) this.reload();
   }
 

@@ -33,8 +33,8 @@ import {
   valueKey,
 } from "../lib/charts.js";
 import { compact, dragCells, keyMove, layoutOf, moveTo, readingOrder, withPlaces } from "../lib/dashboard-layout.js";
-import { FormError, confirmAction } from "../lib/form.js";
-import { MAX_WIDGETS, breakdownParts, gridHref, progressRows, readManyBody, recordHref, staleWidgets, watchedTypes } from "../lib/overview.js";
+import { FormError, confirmAction, openForm } from "../lib/form.js";
+import { MAX_WIDGETS, breakdownParts, drawable, gridHref, progressRows, readManyBody, recordHref, staleWidgets, watchedTypes } from "../lib/overview.js";
 import { realtime } from "../lib/realtime.js";
 import { choicesOf, entityType } from "../lib/schema.js";
 import { fitsEditor } from "../lib/widget-editor.js";
@@ -52,6 +52,8 @@ import { editField, fieldView, isEditable } from "../ui/fields.js";
 import { saveField } from "../lib/save.js";
 import { choose, fieldLookup, isPageSource, parseSelection, withSelection } from "../lib/linked-widgets.js";
 import { replaceAddress } from "../lib/router.js";
+import { tabParam, tabSearch } from "../lib/dashboards.js";
+import { addTab, moveTab, moveWidgetToTab, openTab, removeTab, renameTab, tabsOf, withTabWidgets, MAX_TAB_WIDGETS, TabEditError } from "/shared/dashboard-tabs.ts";
 import { icon } from "../ui/icons.js";
 import { scrubAttrs } from "../ui/scrub.js";
 
@@ -73,6 +75,10 @@ const QUIET_MS = 300;
 export class DashboardPage extends HTMLElement {
   /** @type {Record<string, string | undefined>} */
   params = {};
+  /** The dashboard shown; null on the overview. @type {import("../lib/dashboards.js").Dashboard | null} */
+  dashboard = null;
+  /** The dashboard's open tab (ADR-0103 slice 3), or null without tabs. @type {string | null} */
+  openTabKey = null;
   /** @type {Schema | null} */
   schema = null;
   /** The widgets drawn: those whose display this client knows. @type {Widget[]} */
@@ -191,6 +197,225 @@ export class DashboardPage extends HTMLElement {
    * @param {Widget[]} _widgets
    */
   async saveWidgets(_widgets) {}
+
+  /** The dashboard as stored now, read again (subclasses say from where). @returns {Promise<import("../lib/dashboards.js").Dashboard>} */
+  async fetchDashboard() {
+    throw new Error("no dashboard");
+  }
+
+  /**
+   * Saves a dashboard's whole definition with its version (a newer save is refused, 409), then draws the page again.
+   * @param {import("../lib/dashboards.js").DashboardDefinition} definition
+   */
+  async saveDefinition(definition) {
+    const d = this.dashboard;
+    if (!d) return;
+    await api("PATCH", `/dashboards/${d.id}`, { definition, version: d.version });
+    if (this.isConnected) this.reload();
+  }
+
+  /**
+   * Draws a dashboard's open tab (ADR-0103 slice 3): the one the address names, else the first; only its widgets are
+   * read and watched.
+   * @param {Schema} schema
+   * @param {import("../lib/dashboards.js").Dashboard} d
+   */
+  startDashboard(schema, d) {
+    const open = openTab(d.definition, tabParam(location.search));
+    this.openTabKey = open.tab?.key ?? null;
+    this.start(schema, drawable(open.widgets));
+  }
+
+  /** The open tab's widgets as stored now. */
+  async freshTabWidgets() {
+    const d = await this.fetchDashboard();
+    this.dashboard = d;
+    return openTab(d.definition, this.openTabKey).widgets;
+  }
+
+  /**
+   * Saves the open tab's widgets; the other tabs keep theirs.
+   * @param {Widget[]} widgets
+   */
+  async saveTabWidgets(widgets) {
+    const d = this.dashboard;
+    if (!d) return;
+    await this.saveDefinition(withTabWidgets(d.definition, this.openTabKey, widgets));
+  }
+
+  /**
+   * Opens another tab in place: the address names it (its selections cleared), the old tab's reads and subscriptions
+   * stop, and only the new tab's widgets are read.
+   * @param {string} key
+   */
+  switchTab(key) {
+    const d = this.dashboard;
+    if (!d || key === this.openTabKey || this.editPlaces) return;
+    replaceAddress(`${location.pathname}${tabSearch(location.search, key)}${location.hash}`);
+    const schema = this.schema;
+    this.disconnectedCallback();
+    this.results.clear();
+    this.paging.clear();
+    this.readDays.clear();
+    this.cards.clear();
+    this.waitingNames.clear();
+    if (schema) this.startDashboard(schema, d);
+  }
+
+  /**
+   * Changes the tab list on the dashboard as stored now and saves it; a refusal is said on the status line.
+   * @param {(d: import("../lib/dashboards.js").DashboardDefinition) => import("../lib/dashboards.js").DashboardDefinition} change
+   * @param {string | null} [open] the tab to open after the save
+   */
+  async editTabs(change, open) {
+    try {
+      const d = await this.fetchDashboard();
+      this.dashboard = d;
+      const next = change(d.definition);
+      if (open !== undefined) replaceAddress(`${location.pathname}${tabSearch(location.search, open)}${location.hash}`);
+      await this.saveDefinition(next);
+    } catch (e) {
+      this.status.textContent = e instanceof TabEditError || e instanceof FormError ? e.message : t(errorMessageKey(e));
+      this.status.classList.add("ct-form__error");
+    }
+  }
+
+  /** Asks for a name, then adds a tab at the end and opens it (the first one also turns the widgets so far into a tab). */
+  addTabDialog() {
+    void openForm({
+      title: t("dashboard.tab.add"),
+      submitLabel: t("dashboard.tab.addSubmit"),
+      fields: [{ key: "title", label: t("dashboard.tab.title"), type: "text", required: true, value: "" }],
+      submit: async (v) => {
+        const d = await this.fetchDashboard();
+        this.dashboard = d;
+        let added;
+        try {
+          added = addTab(d.definition, String(v.title), t("dashboard.tab.first"));
+        } catch (e) {
+          throw new FormError(e instanceof TabEditError ? e.message : String(e));
+        }
+        replaceAddress(`${location.pathname}${tabSearch(location.search, added.key)}${location.hash}`);
+        await this.saveDefinition(added.definition);
+      },
+    });
+  }
+
+  /**
+   * A tab's menu (owner or administrator, desktop): rename, move left or right, delete.
+   * @param {Element} anchor
+   * @param {import("/shared/dashboard-tabs.ts").DashboardTab} tab
+   */
+  tabMenu(anchor, tab) {
+    const tabs = tabsOf(this.dashboard?.definition);
+    const i = tabs.findIndex((x) => x.key === tab.key);
+    void openMenu({
+      anchor,
+      align: "start",
+      items: [
+        {
+          label: t("dashboard.tab.rename"),
+          onSelect: () =>
+            void openForm({
+              title: t("dashboard.tab.rename"),
+              fields: [{ key: "title", label: t("dashboard.tab.title"), type: "text", required: true, value: tab.title }],
+              submit: async (v) => {
+                const d = await this.fetchDashboard();
+                this.dashboard = d;
+                let next;
+                try {
+                  next = renameTab(d.definition, tab.key, String(v.title));
+                } catch (e) {
+                  throw new FormError(e instanceof TabEditError ? e.message : String(e));
+                }
+                await this.saveDefinition(next);
+              },
+            }),
+        },
+        ...(i > 0 ? [{ label: t("dashboard.tab.left"), onSelect: () => void this.editTabs((d) => moveTab(d, tab.key, -1)) }] : []),
+        ...(i < tabs.length - 1 ? [{ label: t("dashboard.tab.right"), onSelect: () => void this.editTabs((d) => moveTab(d, tab.key, 1)) }] : []),
+        {
+          label: t("dashboard.tab.delete"),
+          danger: true,
+          onSelect: () => {
+            const go = () => this.editTabs((d) => removeTab(d, tab.key), null);
+            if (!tab.widgets.length) return void go();
+            void confirmAction(t("dashboard.tab.deleteNamed", { title: tab.title }), t("dashboard.tab.deleteText", { title: tab.title, count: tab.widgets.length }), t("dashboard.tab.deleteSubmit"), go);
+          },
+        },
+      ],
+    });
+  }
+
+  /**
+   * The row of a dashboard's own tabs (ADR-0103 slice 3), under the dashboards' row: links that keep the address,
+   * switched in place; for the owner or an administrator on a desktop, each open tab's menu and "Add tab".
+   * @returns {HTMLElement | null}
+   */
+  pageTabRow() {
+    const d = this.dashboard;
+    if (!d) return null;
+    const tabs = tabsOf(d.definition);
+    const editable = d.editable && !this.editPlaces;
+    if (!tabs.length) return editable && this.widgets.length ? h("div", { class: "ct-dash__pagetabs ct-dash__desktop" }, this.addTabButton()) : null;
+    return h(
+      "nav",
+      { class: "ct-dash__pagetabs", "aria-label": t("dashboard.tab.row") },
+      ...tabs.map((tab) => {
+        const active = tab.key === this.openTabKey;
+        return h(
+          "span",
+          { class: `ct-dash__pagetab${active ? " ct-dash__pagetab--active" : ""}` },
+          h(
+            "a",
+            {
+              href: `${location.pathname}${tabSearch(location.search, tab.key)}`,
+              class: "ct-dash__pagetab-link",
+              ...(active ? { "aria-current": "page" } : {}),
+              onclick: (/** @type {Event} */ ev) => {
+                const e = /** @type {MouseEvent} */ (ev);
+                if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+                e.preventDefault();
+                e.stopPropagation();
+                this.switchTab(tab.key);
+              },
+            },
+            tab.title,
+          ),
+          active && editable
+            ? h(
+                "button",
+                { type: "button", class: "ct-tool ct-dash__pagetab-menu ct-dash__desktop", title: t("dashboard.tab.menu", { title: tab.title }), "aria-label": t("dashboard.tab.menu", { title: tab.title }), onclick: (e) => this.tabMenu(/** @type {Element} */ (e.currentTarget), tab) },
+                icon("more"),
+              )
+            : null,
+        );
+      }),
+      editable && tabs.length < 10 ? this.addTabButton() : null,
+    );
+  }
+
+  addTabButton() {
+    return h("button", { type: "button", class: "ct-tool ct-dash__new ct-dash__desktop", title: t("dashboard.tab.add"), "aria-label": t("dashboard.tab.add"), onclick: () => this.addTabDialog() }, icon("plus"));
+  }
+
+  /**
+   * Moves a widget to another tab of the dashboard, after that tab's widgets; a follow that would cross tabs is
+   * dropped (said first).
+   * @param {Widget} w
+   * @param {import("/shared/dashboard-tabs.ts").DashboardTab} to
+   */
+  moveWidget(w, to) {
+    const crossing = this.widgets.filter((x) => (x.key === w.key && x.follow) || x.follow?.source === w.key);
+    const go = () => this.editTabs((d) => moveWidgetToTab(d, w.key, to.key).definition);
+    if (!crossing.length) return void go();
+    void confirmAction(
+      t("dashboard.tab.moveWidget", { title: to.title }),
+      t("dashboard.tab.moveUnlinks", { names: crossing.map((x) => this.titleOf(x)).join(", ") }),
+      t("dashboard.tab.moveSubmit"),
+      go,
+    );
+  }
 
   /** Loads the page; subclasses say from where. */
   connectedCallback() {}
@@ -311,6 +536,10 @@ export class DashboardPage extends HTMLElement {
       items: [
         ...(fitsEditor(w, (this.schema && w.type && entityType(this.schema, String(w.body.type ?? w.type))?.fields) || []) ? [{ label: t("widgetEditor.edit"), onSelect: () => this.editWidget(w) }] : []),
         { label: t("dashboard.duplicate"), onSelect: () => void this.duplicateWidget(w) },
+        // Tabs (ADR-0103 slice 3): to another tab with room.
+        ...tabsOf(this.dashboard?.definition)
+          .filter((x) => x.key !== this.openTabKey)
+          .map((x) => ({ label: t("dashboard.tab.moveTo", { title: x.title }), disabled: x.widgets.length >= MAX_TAB_WIDGETS, onSelect: () => this.moveWidget(w, x) })),
         { label: t("dashboard.remove"), danger: true, onSelect: () => this.deleteWidget(w) },
       ],
     });

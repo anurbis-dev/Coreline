@@ -9,6 +9,7 @@ import { FormError, confirmAction, openForm } from "../lib/form.js";
 import { navigate } from "../lib/router.js";
 import { icon } from "../ui/icons.js";
 import { forgetRecordDashboards } from "./record-dashboard.js";
+import { forgetNav } from "../lib/dashboard-nav.js";
 
 /**
  * @typedef {import("../lib/dashboards.js").DashboardSummary} DashboardSummary
@@ -26,7 +27,8 @@ export function dashboardTabs(o) {
   return h(
     "nav",
     { class: "ct-dash__tabs", "aria-label": t("dashboard.tabs") },
-    o.overview && o.project !== null ? tab(`/projects/${o.project}`, t("overview.title"), o.current === null) : null,
+    // The overview's own address (ADR-0103 slice 3): `/projects/:id` may open a role's landing dashboard instead.
+    o.overview && o.project !== null ? tab(`/projects/${o.project}/dashboards`, t("overview.title"), o.current === null) : null,
     ...o.dashboards.map((d) => tab(dashboardHref(o.project, d.id), d.name, d.id === o.current, d.visibility === "private" ? t("dashboard.visibility.private") : null)),
     o.onNew ? h("button", { type: "button", class: "ct-tool ct-dash__new", title: t("dashboard.new"), "aria-label": t("dashboard.new"), onclick: o.onNew }, icon("plus")) : null,
   );
@@ -110,6 +112,8 @@ export function openDashboardSettings(o) {
         ? await api("PATCH", `/dashboards/${d.id}`, { ...body, ...(contextChanged ? { definition: contextOf(d.definition.widgets) } : {}), version: d.version })
         : await api("POST", "/dashboards", { scope: o.scope, ...body, definition: contextOf(o.widgets ?? []) });
       forgetRecordDashboards();
+      // A name or sharing change shows in the bars that pin it.
+      forgetNav();
       navigate(dashboardHref(o.project, saved.id));
       return saved;
     },
@@ -124,6 +128,8 @@ export function openDashboardSettings(o) {
 export function deleteDashboard(d, project) {
   void confirmAction(t("dashboard.delete"), t("dashboard.deleteText", { name: d.name }), t("dashboard.deleteSubmit"), async () => {
     await api("DELETE", `/dashboards/${d.id}`);
-    navigate(project === null ? "/dashboards" : `/projects/${project}`);
+    // Its pins and default slots went with it.
+    forgetNav();
+    navigate(project === null ? "/dashboards" : `/projects/${project}/dashboards`);
   });
 }

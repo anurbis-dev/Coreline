@@ -4,8 +4,12 @@
 import { t } from "../i18n/index.js";
 import { api } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
-import { copyWidgets, dashboardHref, withWidgets } from "../lib/dashboards.js";
-import { drawable } from "../lib/overview.js";
+import { copyWidgets, dashboardHref } from "../lib/dashboards.js";
+import { forgetNav, loadNav } from "../lib/dashboard-nav.js";
+import { errorText } from "../lib/form.js";
+import { showMessage } from "../ui/toast.js";
+import { icon } from "../ui/icons.js";
+import { openPagesDialog } from "./dashboard-pages.js";
 import { navigate } from "../lib/router.js";
 import { loadSchema } from "../lib/schema.js";
 import { DashboardPage } from "./dashboard-page.js";
@@ -22,8 +26,11 @@ export class CtDashboards extends DashboardPage {
   dashboards = [];
   /** @type {{ key: string, name: string }[]} */
   roles = [];
-  /** @type {Dashboard | null} */
+  /** @type {Dashboard | null} @override */
   dashboard = null;
+  /** The top bar's pins and whether the reader manages them (ADR-0103 slice 3); null when unread. @type {import("../lib/dashboard-nav.js").DashboardNav | null} */
+  nav = null;
+  pinning = false;
 
   get dashboardId() {
     return this.params.dashboard ? Number(this.params.dashboard) : null;
@@ -40,6 +47,11 @@ export class CtDashboards extends DashboardPage {
   }
 
   /** @override */
+  emptyText() {
+    return t(this.openTabKey ? "dashboard.tab.empty" : "dashboard.noWidgets");
+  }
+
+  /** @override */
   pageTitle() {
     return this.dashboard?.name ?? t("dashboard.studioTitle");
   }
@@ -48,9 +60,15 @@ export class CtDashboards extends DashboardPage {
   connectedCallback() {
     const dashboardId = this.dashboardId;
     render(this, h("p", { class: "ct-page__loading ct-muted" }, t("app.loading")));
-    Promise.all([loadSchema(), api("GET", "/dashboards?scope=studio"), dashboardId === null ? Promise.resolve(null) : api("GET", `/dashboards/${dashboardId}`)]).then(
-      ([schema, list, dashboard]) => {
+    Promise.all([
+      loadSchema(),
+      api("GET", "/dashboards?scope=studio"),
+      dashboardId === null ? Promise.resolve(null) : api("GET", `/dashboards/${dashboardId}`),
+      loadNav(null).catch(() => null),
+    ]).then(
+      ([schema, list, dashboard, nav]) => {
         if (!this.isConnected || this.dashboardId !== dashboardId) return;
+        this.nav = nav;
         this.dashboards = Array.isArray(list?.dashboards) ? list.dashboards : [];
         this.roles = Array.isArray(list?.roles) ? list.roles : [];
         // A project dashboard opens under its project; one of every project needs a project to read in.
@@ -61,7 +79,7 @@ export class CtDashboards extends DashboardPage {
         this.dashboard = dashboard;
         if (!dashboard && this.dashboards[0]) return navigate(dashboardHref(null, this.dashboards[0].id), { replace: true });
         if (!dashboard) return this.drawNone();
-        this.start(schema, drawable(dashboard.definition?.widgets));
+        this.startDashboard(schema, dashboard);
       },
       (e) => this.pageFailure(e),
     );
@@ -92,9 +110,39 @@ export class CtDashboards extends DashboardPage {
     );
   }
 
-  /** @override */
+  /** The dashboards' row, and under it the open dashboard's own tabs (ADR-0103 slice 3). @override */
   tabs() {
-    return dashboardTabs({ project: null, overview: false, dashboards: this.dashboards, current: this.dashboardId, onNew: () => this.newDashboard() });
+    const rows = [dashboardTabs({ project: null, overview: false, dashboards: this.dashboards, current: this.dashboardId, onNew: () => this.newDashboard() }), this.pageTabRow()].filter(Boolean);
+    return rows.length ? h("div", { class: "ct-dash__rows" }, rows) : null;
+  }
+
+  /** @override */
+  async fetchDashboard() {
+    return /** @type {Dashboard} */ (await api("GET", `/dashboards/${/** @type {Dashboard} */ (this.dashboard).id}`));
+  }
+
+  /** Pins the open dashboard into the top bar, or takes it out. @param {boolean} pin */
+  async togglePin(pin) {
+    const d = this.dashboard;
+    if (!d || this.pinning) return;
+    this.pinning = true;
+    this.status.classList.remove("ct-form__error");
+    this.status.textContent = t("dashboard.pin.saving");
+    this.redrawToolbar();
+    try {
+      if (pin) await api("PUT", `/dashboards/${d.id}/pin`, { project: null });
+      else await api("DELETE", `/dashboards/${d.id}/pin`);
+      forgetNav();
+      this.nav = await loadNav(null).catch(() => this.nav);
+      this.status.textContent = "";
+      showMessage(pin ? t("dashboard.pin.doneTop", { name: d.name }) : t("dashboard.pin.undoneTop", { name: d.name }));
+    } catch (e) {
+      this.status.textContent = errorText(e);
+      this.status.classList.add("ct-form__error");
+    } finally {
+      this.pinning = false;
+      if (this.isConnected) this.redrawToolbar();
+    }
   }
 
   newDashboard() {
@@ -104,7 +152,22 @@ export class CtDashboards extends DashboardPage {
   /** @override */
   actions() {
     const d = this.dashboard;
+    const pinned = d ? this.nav?.pins.some((p) => p.id === d.id) : false;
     return [
+      d && this.nav?.canManage && d.visibility !== "private" && !d.context
+        ? h("button", { type: "button", class: "ct-button ct-button--quiet ct-dash__desktop", disabled: this.pinning, onclick: () => void this.togglePin(!pinned) }, icon(pinned ? "x" : "plus"), pinned ? t("dashboard.pin.removeTop") : t("dashboard.pin.addTop"))
+        : null,
+      this.nav?.canManage
+        ? h(
+            "button",
+            {
+              type: "button",
+              class: "ct-button ct-button--quiet ct-dash__desktop",
+              onclick: () => void openPagesDialog({ scope: "studio", place: null, project: null, dashboards: this.dashboards, status: this.status, onSaved: () => this.isConnected && this.reload() }),
+            },
+            t("dashboard.pages.open"),
+          )
+        : null,
       this.widgets.length
         ? h("button", { type: "button", class: "ct-button ct-button--quiet ct-dash__desktop", onclick: () => void openDashboardSettings({ types: this.contextTypes(), scope: "studio", project: null, roles: this.roles, widgets: copyWidgets(this.widgets), title: t("dashboard.copy") }) }, t("dashboard.copy"))
         : null,
@@ -116,15 +179,11 @@ export class CtDashboards extends DashboardPage {
   /** @override */
   async freshWidgets() {
     if (!this.dashboard) return [];
-    const d = /** @type {Dashboard} */ (await api("GET", `/dashboards/${this.dashboard.id}`));
-    this.dashboard = d;
-    return d.definition.widgets;
+    return this.freshTabWidgets();
   }
 
   /** @param {Widget[]} widgets @override */
   async saveWidgets(widgets) {
-    if (!this.dashboard) return;
-    await api("PATCH", `/dashboards/${this.dashboard.id}`, { definition: withWidgets(this.dashboard, widgets), version: this.dashboard.version });
-    if (this.isConnected) this.reload();
+    await this.saveTabWidgets(widgets);
   }
 }
