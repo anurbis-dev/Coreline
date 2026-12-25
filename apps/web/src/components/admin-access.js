@@ -16,7 +16,7 @@ import { financeFieldsIn } from "../lib/money.js";
 import { accountFacts, keyList, newPasswordInputs, passwordRule, sessionList, showSecretOnce } from "./account-view.js";
 
 /**
- * @typedef {{ id: number, login: string, name: string, email: string | null, isAdmin: boolean, active: boolean,
+ * @typedef {{ id: number, login: string, name: string, email: string | null, isAdmin: boolean, active: boolean, kind?: "studio" | "client",
  *   person: { type: string, id: number } | null, createdAt: string, lastSignInAt: string | null,
  *   password: import("../lib/account.js").PasswordState, sessions: number, apiKeys: number }} AdminUser
  * @typedef {{ key: string, name: string, members: number[] }} Group
@@ -53,6 +53,12 @@ const fieldsText = (fields) => {
 
 /** @returns {Promise<AdminUser[]>} */
 const loadUsers = () => api("GET", "/admin/users").then((/** @type {{ users: AdminUser[] }} */ d) => d.users);
+
+/**
+ * Studio accounts only: client accounts (ADR-0098) never join groups or hold roles, and the server refuses it.
+ * @returns {Promise<AdminUser[]>}
+ */
+const loadStudioUsers = () => loadUsers().then((users) => users.filter((u) => u.kind !== "client"));
 
 /**
  * Records of a type as options, named by its display field.
@@ -132,6 +138,8 @@ export async function renderUsers(el) {
             h(
               "span",
               { class: "ct-admin__flags" },
+              // A client account is never mistaken for staff (ADR-0098); it is managed in the clients section.
+              u.kind === "client" ? h("span", { class: "ct-badge ct-badge--on" }, t("clients.clientBadge")) : null,
               u.isAdmin ? h("span", { class: "ct-badge" }, t("admin.administrator")) : null,
               u.active ? null : h("span", { class: "ct-badge" }, t("admin.inactive")),
               u.password.set ? null : h("span", { class: "ct-badge" }, t("account.passwordNotSet")),
@@ -140,13 +148,15 @@ export async function renderUsers(el) {
             ),
             h("span", { class: "ct-muted ct-admin__choices" }, t("account.lastSignInAt", { at: u.lastSignInAt ? formatDateTime(u.lastSignInAt) : t("account.never") })),
           ),
-          h(
-            "div",
-            { class: "ct-admin__actions" },
-            h("a", { class: "ct-button", href: `/admin/users/${u.id}` }, t("account.account")),
-            button(t("admin.access"), () => showAccess(u, schema, projects)),
-            button(t("admin.edit"), () => void editUser(u, persons).then((ok) => ok && redraw())),
-          ),
+          u.kind === "client"
+            ? h("div", { class: "ct-admin__actions" }, h("a", { class: "ct-button", href: "/admin/clients" }, t("clients.manage")))
+            : h(
+                "div",
+                { class: "ct-admin__actions" },
+                h("a", { class: "ct-button", href: `/admin/users/${u.id}` }, t("account.account")),
+                button(t("admin.access"), () => showAccess(u, schema, projects)),
+                button(t("admin.edit"), () => void editUser(u, persons).then((ok) => ok && redraw())),
+              ),
         ),
       ),
     ),
@@ -539,7 +549,7 @@ function editUser(user, persons) {
 
 /** @param {HTMLElement} el */
 export async function renderGroups(el) {
-  const [users, groups] = await Promise.all([loadUsers(), api("GET", "/admin/groups").then((/** @type {{ groups: Group[] }} */ d) => d.groups)]);
+  const [users, groups] = await Promise.all([loadStudioUsers(), api("GET", "/admin/groups").then((/** @type {{ groups: Group[] }} */ d) => d.groups)]);
   const redraw = () => reload(el, () => renderGroups(el));
   const nameOf = (/** @type {number} */ id) => users.find((u) => u.id === id)?.name ?? `#${id}`;
   render(
@@ -605,7 +615,7 @@ export async function renderGroups(el) {
 /** @param {HTMLElement} el */
 export async function renderRoles(el) {
   const [users, groups, data, projects, schema] = await Promise.all([
-    loadUsers(),
+    loadStudioUsers(),
     api("GET", "/admin/groups").then((/** @type {{ groups: Group[] }} */ d) => d.groups),
     /** @type {Promise<{ roles: Role[], assignments: Assignment[] }>} */ (api("GET", "/admin/roles")),
     recordOptions("project", "name").catch(() => []),

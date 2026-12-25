@@ -179,6 +179,33 @@ A signed, expiring link to one shared container would create, on first open, a t
 5. **Realtime for clients** (a client channel with scope recomputation) and the studio's live view of client actions.
 6. **Later**: guest links, email invites, branding, a client manager ability.
 
+## Amendment 2026-12-25: studio screens (slice 2)
+
+Decided while building slice 2 (`stage/p43-client-admin`), by ShotGrid, Frame.io and ftrack practice. No server change was needed: the screens use the slice 1 calls only.
+
+- **One admin section, "Clients"** (`/admin/clients?project=ID`), after Roles. It has three blocks: client accounts, the client groups of one project (a project picker, kept in the address), and "What clients see". ShotGrid keeps client users with the other people; a separate section here keeps a client from ever being mistaken for staff. The users list still shows client accounts, with a "Client" badge and a link to this section in place of the studio actions. Client accounts are left out of the studio group and role assignment pickers (the server refuses them anyway).
+- **Accounts.**
+  - Each account shows one state badge: an invite link waiting (until when), signed in, "Needs a new link" (never signed in and no link waiting: it expired, was used or was replaced), or access revoked.
+  - Create (name, login, optional email, optional first group) and "New invite link" both show the link once, in the same "shown once" dialog as a new API key: Copy, closed only with Done. The server keeps only the hash, so a lost link is replaced, never shown again.
+  - Replacing a link that is still waiting asks first, because the link already sent stops working.
+  - "Revoke access" is the revoke call (deactivate, end sessions and the link). "Restore access" activates the account again through the user PATCH; a client without a password then needs a new link.
+  - Edit changes the name and email only.
+- **Groups.** Each group shows its clients (revoked ones marked), what it shares (record names linked to the record, the date, Unshare with a confirmation) and a record that is in the Trash or deleted, as "hidden from clients". Clients are chosen as check boxes. Rename and Remove are offered; Remove confirms with what the clients lose.
+- **"Send to client"** is one dialog for the record page and the grid. As in Frame.io's share dialog, it shows who has access and changes it in place:
+  - It lists the client groups of the records' projects (headed by project when the selection spans several), each with its clients.
+  - A group is checked when it shares every record it can take, half-checked when it shares some (left alone unless clicked), and unchecked to unshare. A record is only ever shared with groups of its own project.
+  - A group can be created in the dialog by name, checked at once. Its clients are added in the admin section, so creating accounts stays in one place.
+  - Save makes the share and unshare calls one by one, then reads the groups again. The toast says what happened ("Sent to Acme", "No longer shared with Beta"), and a partial failure stays in the dialog with what failed and the boxes as they are now.
+  - The groups are read fresh when the dialog opens, with "Loading client groups…" after 300 ms.
+- **Entry points.**
+  - On a container record's page, a head button next to the star: "Send to client" when no group shares the record, "Shared with Acme" or "Shared with 2 groups" (the names in its tooltip) when some do, as ShotGrid's "shared with" indicator. On a phone the icon alone.
+  - In the grid, "Send to client…" in the row menu and in the batch bar for the selection, at most 100 records.
+  - All of them show only for administrators, and only when the type is a container of the resolved setting.
+- **"What clients see"** shows the resolved setting: per shareable type, its list, the fields clients see of it, of the listed type and of the project, plus what the server left out (`problems`).
+  - Edit offers, as check boxes, the types that have a stored list of links to one project type (one list per type), and only the fields a client may read. Links, computed and finance fields are never offered, which mirrors `clientReadable`.
+  - "Reset to default" sets the setting back to the studio default.
+- **Live updates.** The accounts block is drawn again on the `users` realtime message (an invite accepted, a revocation anywhere). Group and share changes made elsewhere (another administrator, the CLI) show at the next load: the dialog reads them fresh when it opens, and the admin section after each of its own changes. The studio's live view of client activity is slice 5.
+
 ## Consequences
 
 - A second kind of account. Every new studio route is closed to clients by default (the allowlist), and every path stays limited by the client's `Access`.

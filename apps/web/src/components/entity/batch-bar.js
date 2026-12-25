@@ -7,7 +7,8 @@ import { usedFields } from "../../lib/project-settings.js";
 import { saveBulk } from "../../lib/save.js";
 import { MAX_BULK } from "../../lib/bulk-edit.js";
 import { editableFields, openEditDialog } from "./edit-dialog.js";
-import { selectedInOrder } from "./row-menu.js";
+import { selectedInOrder, sendables } from "./row-menu.js";
+import { canSendToClient, MAX_SEND, openSendToClient } from "./send-to-client.js";
 import { choicesOf } from "../../lib/schema.js";
 import { isEditable } from "../../ui/fields.js";
 import { openMenu } from "../../ui/popover.js";
@@ -120,6 +121,21 @@ export class BatchBar {
               },
             },
             t("regenerate.action"),
+          )
+        : null,
+      // Shares the selected playlists (the sharing setting's containers) with client groups (ADR-0098).
+      type.projectScoped && canSendToClient(type.key)
+        ? h(
+            "button",
+            {
+              type: "button",
+              class: "ct-button",
+              disabled: count > MAX_SEND,
+              title: count > MAX_SEND ? t("batch.tooMany", { max: MAX_SEND }) : "",
+              onclick: () => void openSendToClient(sendables(page, selectedInOrder(page)), type.labelPlural),
+            },
+            icon("people", { size: 14 }),
+            t("clients.sendAction"),
           )
         : null,
       // The selected rows as CSV, in the order on screen (ADR-0084).

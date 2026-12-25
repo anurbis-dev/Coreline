@@ -15,6 +15,7 @@ import { NEW_STATUS, NOTE, noteAnchor, notesOf } from "../../lib/notes.js";
 import { pipelineOf, tasksOf } from "../../lib/pipeline.js";
 import { DECKS_EVENT, realtime } from "../../lib/realtime.js";
 import { deckButton } from "./deck-actions.js";
+import { clientShareButton } from "./send-to-client.js";
 import { usedFields } from "../../lib/project-settings.js";
 import { store } from "../../lib/local-store.js";
 import { views } from "../../lib/views.js";
@@ -920,6 +921,36 @@ export class CtRecordView extends HTMLElement {
     return this.star.el;
   }
 
+  /** The record's "Send to client" button (ADR-0098), kept across redraws. @type {{ key: string, el: HTMLElement } | null} */
+  clients = null;
+
+  /**
+   * "Send to client" or who the record is shared with; empty unless the reader is an administrator and the type is a
+   * container of the client sharing setting.
+   * @param {RecordData} record
+   * @param {number} projectId
+   */
+  clientsOf(record, projectId) {
+    const { type } = /** @type {RecordProps} */ (this.props);
+    const key = `${type.key}:${record.id}`;
+    if (this.clients?.key !== key) {
+      const view = this;
+      this.clients = {
+        key,
+        el: clientShareButton({
+          type: type.key,
+          id: record.id,
+          projectId,
+          get label() {
+            const current = view.record();
+            return current ? view.titleOf(current) : `#${record.id}`;
+          },
+        }),
+      };
+    }
+    return this.clients.el;
+  }
+
   /** @param {RecordData} record */
   fullHref(record) {
     const { schema, type, projectId } = /** @type {RecordProps} */ (this.props);
@@ -982,6 +1013,7 @@ export class CtRecordView extends HTMLElement {
           layout.name ? h("span", { class: "ct-record__view-name" }, `[${layout.name}]`) : null,
           h("span", { class: "ct-record__spacer" }),
           this.starOf(record),
+          projectId !== null && type.projectScoped ? this.clientsOf(record, projectId) : null,
           // Every record of a project can be opened in its software (ADR-0052); only a task becomes the program's task.
           deckProject !== null ? deckButton({ record: { type: type.key, id: record.id }, isTask: tasksOf(schema)?.type.key === type.key, projectId: deckProject }) : null,
           iconButton({ icon: "more", label: t("record.pageSettings"), haspopup: true, onclick: (e) => this.openPageMenu(/** @type {Element} */ (e.currentTarget)) }),
