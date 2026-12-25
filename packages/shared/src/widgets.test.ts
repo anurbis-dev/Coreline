@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { followCondition, gridReadBody, gridSort, hasContext, isInPlaceGrid, isSource, linkedReadBody, prefixFilter, resolveContext, selectionCondition, typesLookup, walkLinkPath, widgetReadBody, type LinkWidget } from "./widgets.ts";
+import { activityReadBody, followCondition, followsRecord, gridReadBody, gridSort, hasContext, isInPlaceGrid, isRowSource, isSource, linkedReadBody, prefixFilter, resolveContext, selectedRecord, selectionCondition, typesLookup, usesContext, walkLinkPath, webPageState, widgetReadBody, type LinkWidget } from "./widgets.ts";
 
 test("a KPI over a date bucket reads only this period and the previous one", () => {
   const body = { type: "task", groupBy: [{ field: "due", bucket: "week" }], aggregates: [{ op: "count" }] };
@@ -203,4 +203,60 @@ test("an in-place grid is a source of rows, follows into its body's filter, and 
   const c = linkedReadBody(onRecord, { widgets: [onRecord], record: { type: "shot", id: 4 } });
   assert.ok(c.ok);
   assert.deepEqual(c.body.filter, { field: "entity", op: "is", value: { type: "shot", id: 4 } });
+});
+
+// Slice 4: strips of media as row sources, record followers, the activity read, the web page's state.
+
+test("a strip of media is a row source: its tile narrows followers by id (ADR-0103 slice 4)", () => {
+  const strip: LinkWidget = { key: "media", display: "strip", read: "query", type: "shot", body: { type: "shot", limit: 12 } };
+  assert.ok(isRowSource(strip));
+  assert.ok(isSource(strip));
+  const { type: _t, ...untyped } = strip;
+  assert.ok(!isRowSource(untyped));
+  const tasks = taskChart({ source: "media", path: "entity:shot" });
+  assert.deepEqual(followCondition(tasks, [strip, tasks], { media: 5 }, types), { field: "entity", op: "in", value: [{ type: "shot", id: 5 }] });
+  assert.equal(followCondition(tasks, [strip, tasks], {}, types), null);
+});
+
+test("record followers take the selected row's record, never a segment", () => {
+  const fields: LinkWidget = { key: "info", display: "fields", read: "query", type: "shot", body: { type: "shot", limit: 1 }, follow: { source: "shots", path: "" } };
+  assert.ok(followsRecord(fields) && followsRecord({ display: "web" }) && !followsRecord({ display: "grid" }));
+  assert.deepEqual(selectedRecord(fields, [shotsGrid, fields], { shots: 8 }), { type: "shot", id: 8 });
+  assert.equal(selectedRecord(fields, [shotsGrid, fields], {}), null);
+  assert.equal(selectedRecord({ ...fields, follow: { source: "by_status", path: "" } }, [shotsByStatus, fields], { by_status: "ip" }), null);
+  const { follow: _f, ...alone } = fields;
+  assert.equal(selectedRecord(alone, [alone], {}), undefined);
+  // A record's fields read through the query with the id condition.
+  const r = linkedReadBody(fields, { widgets: [shotsGrid, fields], selection: { shots: 8 }, fieldOf: types });
+  assert.deepEqual(r, { ok: true, body: { type: "shot", limit: 1, filter: { field: "id", op: "in", value: [8] } } });
+});
+
+test("an activity widget reads the selected record's, the page record's, or the project's events", () => {
+  const feed: LinkWidget = { key: "feed", display: "activity", read: "activity", body: { types: ["task", "note"], show: "notes,statuses", limit: 20 } };
+  assert.deepEqual(linkedReadBody(feed, { widgets: [feed] }), { ok: true, body: { types: ["task", "note"], show: "notes,statuses", limit: 20 } });
+  const following = { ...feed, follow: { source: "shots", path: "" } };
+  assert.deepEqual(linkedReadBody(following, { widgets: [shotsGrid, following], selection: {} }), { ok: false, wait: "selection", source: "shots" });
+  assert.deepEqual(linkedReadBody(following, { widgets: [shotsGrid, following], selection: { shots: 4 } }), {
+    ok: true,
+    body: { types: ["task", "note"], show: "notes,statuses", limit: 20, type: "shot", id: 4, related: true },
+  });
+  const own = { ...feed, body: { of: "record", related: false } };
+  assert.ok(usesContext(own));
+  assert.deepEqual(linkedReadBody(own, { widgets: [own] }), { ok: false, wait: "record" });
+  assert.deepEqual(linkedReadBody(own, { widgets: [own], record: { type: "shot", id: 2 } }), { ok: true, body: { type: "shot", id: 2, related: false } });
+  assert.deepEqual(activityReadBody({ limit: 5, types: [] }, null), { limit: 5 });
+});
+
+test("a web page's state: the page record and the selected record it is filled from", () => {
+  const web: LinkWidget = { key: "wiki", display: "web", read: "none", body: {}, options: { url: "https://w.example.com/{record.code}/{selection.id}" }, follow: { source: "shots", path: "" } };
+  assert.ok(usesContext(web));
+  assert.deepEqual(webPageState(web, { widgets: [shotsGrid, web] }), { ok: false, wait: "record" });
+  assert.deepEqual(webPageState(web, { widgets: [shotsGrid, web], record: { type: "sequence", id: 1 } }), { ok: false, wait: "selection", source: "shots" });
+  assert.deepEqual(webPageState(web, { widgets: [shotsGrid, web], record: { type: "sequence", id: 1 }, selection: { shots: 3 } }), {
+    ok: true,
+    record: { type: "sequence", id: 1 },
+    selection: { type: "shot", id: 3 },
+  });
+  const plain: LinkWidget = { key: "w", display: "web", read: "none", body: {}, options: { url: "https://w.example.com/" } };
+  assert.deepEqual(webPageState(plain, { widgets: [plain] }), { ok: true, record: null, selection: null });
 });
