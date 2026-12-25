@@ -28,6 +28,77 @@ export const MAX_CONTAINER_ITEMS = 200;
 
 export type Decision = "approve" | "changes";
 
+/** The largest drawing picture a client may attach (a flattened frame, ADR-0099 amendment). */
+export const MAX_CLIENT_PICTURE = 8 * 1024 ** 2;
+/** The picture types a client may attach, by their first bytes: a flattened drawing is a PNG or a JPEG, nothing else. */
+const PICTURE_TYPES: Record<string, { ext: string; magic: number[] }> = {
+  "image/png": { ext: ".png", magic: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] },
+  "image/jpeg": { ext: ".jpg", magic: [0xff, 0xd8, 0xff] },
+};
+export const CLIENT_PICTURE_TYPES = Object.keys(PICTURE_TYPES);
+
+/** Where on the item's media a drawing was made: its file field, the time in seconds and the frame rate. */
+export interface NoteFrame {
+  field: string;
+  t: number;
+  fps: number | null;
+}
+
+/** What the feedback service needs of file storage: signed URLs, and storing a client's picture. */
+export interface FeedbackFiles {
+  describe(fileId: number): Promise<Record<string, unknown> | null>;
+  storeBytes(user: { id: number; isAdmin: boolean }, input: { name: string; mime: string; bytes: Buffer }): Promise<{ id: number; name: string; size: number | string; mime: string }>;
+}
+
+/** A note's attachment as a reader gets it: name, type, size and signed URLs (`preview` a browser shows). */
+async function attachmentView(files: FeedbackFiles | null, value: unknown) {
+  const id = value && typeof value === "object" ? Number((value as { id?: unknown }).id) : NaN;
+  if (!files || !Number.isSafeInteger(id) || id < 1) return null;
+  const f = await files.describe(id);
+  if (!f) return null;
+  const urls = (f.urls ?? {}) as Record<string, string>;
+  const mime = String(f.mime ?? "");
+  const picture = mime.startsWith("image/");
+  return {
+    name: String(f.name ?? ""),
+    mime,
+    size: Number(f.size) || 0,
+    width: (f.width as number | null) ?? null,
+    height: (f.height as number | null) ?? null,
+    url: urls.original ?? null,
+    preview: picture ? (urls.web ?? urls.original ?? urls.thumb ?? null) : null,
+    thumb: picture ? (urls.thumb ?? urls.web ?? urls.original ?? null) : null,
+  };
+}
+
+/** A stored frame as readers get it, with its frame number. */
+function frameView(frame: unknown): (NoteFrame & { frame: number }) | null {
+  if (!frame || typeof frame !== "object") return null;
+  const f = frame as Record<string, unknown>;
+  const t = Number(f.t);
+  const fps = f.fps === null || f.fps === undefined ? null : Number(f.fps);
+  if (typeof f.field !== "string" || !Number.isFinite(t)) return null;
+  return { field: f.field, t, fps, frame: fps ? Math.round(t * fps) : 0 };
+}
+
+/** The drawing's file name: the one the client proposed, cleaned, with the extension of its type. */
+export function pictureName(proposed: string | undefined, mime: string, fallback: string): string {
+  const ext = PICTURE_TYPES[mime]?.ext ?? "";
+  const base = String(proposed ?? "")
+    .replace(/\.(png|jpe?g)$/i, "")
+    .replace(/[\u0000-\u001f/\\:*?"<>|]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 120);
+  return `${base || fallback}${ext}`;
+}
+
+/** Whether the bytes are what their type says (its signature), so a client cannot store anything else as a picture. */
+export function isPicture(mime: string, bytes: Buffer): boolean {
+  const t = PICTURE_TYPES[mime];
+  return !!t && bytes.length > t.magic.length && t.magic.every((b, i) => bytes[i] === b);
+}
+
 export class FeedbackError extends Error {
   readonly status: number;
   readonly code: string;
@@ -64,11 +135,11 @@ function cleanText(text: string): string {
 }
 
 /** The fields a client-thread note is written with (and nothing else). */
-function noteFields(n: ResolvedNotes): Set<string> {
-  return new Set([n.anchor, n.body, n.audience, ...(n.subject ? [n.subject] : []), ...(n.replyTo ? [n.replyTo] : [])]);
+function noteFields(n: ResolvedNotes, attachment = false): Set<string> {
+  return new Set([n.anchor, n.body, n.audience, ...(n.subject ? [n.subject] : []), ...(n.replyTo ? [n.replyTo] : []), ...(attachment && n.attachment ? [n.attachment] : [])]);
 }
 
-function noteOp(n: ResolvedNotes, item: { type: string; id: number; projectId: number }, text: string, replyTo: number | null): WriteOp {
+function noteOp(n: ResolvedNotes, item: { type: string; id: number; projectId: number }, text: string, replyTo: number | null, attachment: number | null = null): WriteOp {
   return {
     op: "create",
     type: n.type,
@@ -80,29 +151,32 @@ function noteOp(n: ResolvedNotes, item: { type: string; id: number; projectId: n
       [n.audience]: n.client,
       ...(n.subject ? { [n.subject]: subjectOf(text) } : {}),
       ...(n.replyTo && replyTo ? { [n.replyTo]: { type: n.type, id: replyTo } } : {}),
+      // The write path checks the file was uploaded by the writer (ADR-0013).
+      ...(n.attachment && attachment ? { [n.attachment]: { id: attachment } } : {}),
     },
   };
 }
 
 /** Lists the new note in the client thread, in the write's transaction, with its own journal event. */
-function linkNote(item: { type: string; id: number; projectId: number }, group: number | null, author: number) {
+function linkNote(item: { type: string; id: number; projectId: number }, group: number | null, author: number, frame: NoteFrame | null = null) {
   return async (client: pg.ClientBase, records: Array<{ type: string; id: number }>, journal: NewEvent[], noteType: string) => {
     const note = records.find((r) => r.type === noteType);
     if (!note) throw new Error("the client note was not written");
-    await client.query("INSERT INTO client_notes (note_type, note_id, item_type, item_id, group_id, author_id) VALUES ($1, $2, $3, $4, $5, $6)", [
+    await client.query("INSERT INTO client_notes (note_type, note_id, item_type, item_id, group_id, author_id, frame) VALUES ($1, $2, $3, $4, $5, $6, $7)", [
       note.type,
       note.id,
       item.type,
       item.id,
       group,
       author,
+      frame === null ? null : JSON.stringify(frame),
     ]);
     journal.push({
       entityType: CLIENT_NOTE_EVENT,
       entityId: note.id,
       op: "create",
       projectId: item.projectId,
-      changes: { thread: [null, { note: { type: note.type, id: note.id }, item: { type: item.type, id: item.id }, group, author }] },
+      changes: { thread: [null, { note: { type: note.type, id: note.id }, item: { type: item.type, id: item.id }, group, author, ...(frame ? { frame } : {}) }] },
     });
   };
 }
@@ -113,11 +187,12 @@ interface ThreadRow {
   group: number | null;
   author: { id: number; name: string; kind: string } | null;
   createdAt: string;
+  frame: ReturnType<typeof frameView>;
 }
 
 async function threadRows(db: pg.Pool | pg.ClientBase, n: ResolvedNotes, item: EntityRef, groups: number[] | "all"): Promise<ThreadRow[]> {
   const r = await db.query(
-    `SELECT cn.note_type, cn.note_id, cn.group_id, cn.created_at, u.id AS uid, u.name, u.kind FROM client_notes cn LEFT JOIN users u ON u.id = cn.author_id
+    `SELECT cn.note_type, cn.note_id, cn.group_id, cn.created_at, cn.frame, u.id AS uid, u.name, u.kind FROM client_notes cn LEFT JOIN users u ON u.id = cn.author_id
      WHERE cn.item_type = $1 AND cn.item_id = $2 AND cn.note_type = $3 ${groups === "all" ? "" : "AND (cn.group_id IS NULL OR cn.group_id = ANY($4::bigint[]))"}
      ORDER BY cn.created_at, cn.note_id`,
     groups === "all" ? [item.type, item.id, n.type] : [item.type, item.id, n.type, groups],
@@ -128,6 +203,7 @@ async function threadRows(db: pg.Pool | pg.ClientBase, n: ResolvedNotes, item: E
     group: x.group_id === null ? null : Number(x.group_id),
     author: x.uid === null ? null : { id: Number(x.uid), name: x.name as string, kind: x.kind as string },
     createdAt: new Date(x.created_at).toISOString(),
+    frame: frameView(x.frame),
   }));
 }
 
@@ -137,7 +213,7 @@ async function threadRows(db: pg.Pool | pg.ClientBase, n: ResolvedNotes, item: E
  * note records directly).
  */
 async function visibleNotes(db: pg.Pool | pg.ClientBase, schema: LoadedSchema, n: ResolvedNotes, item: EntityRef, rows: ThreadRow[], access?: Access) {
-  const out = new Map<number, { text: string; replyTo: number | null; createdAt: string }>();
+  const out = new Map<number, { text: string; replyTo: number | null; createdAt: string; attachment: unknown }>();
   if (!rows.length) return out;
   const ids = rows.map((r) => r.noteId);
   for (let i = 0; i < ids.length; i += 500) {
@@ -148,7 +224,9 @@ async function visibleNotes(db: pg.Pool | pg.ClientBase, schema: LoadedSchema, n
       const anchor = f[n.anchor] as EntityRef | null;
       if (f[n.audience] !== n.client || !anchor || anchor.type !== item.type || Number(anchor.id) !== item.id) continue;
       const reply = n.replyTo ? (f[n.replyTo] as EntityRef | null) : null;
-      out.set(rec.id, { text: String(f[n.body] ?? ""), replyTo: reply && reply.type === n.type ? Number(reply.id) : null, createdAt: rec.createdAt });
+      // A studio reader's access leaves out an attachment field they may not see (rule 3).
+      const attachment = n.attachment ? (f[n.attachment] ?? null) : null;
+      out.set(rec.id, { text: String(f[n.body] ?? ""), replyTo: reply && reply.type === n.type ? Number(reply.id) : null, createdAt: rec.createdAt, attachment });
     }
   }
   return out;
@@ -173,10 +251,18 @@ async function readItem(db: pg.Pool | pg.ClientBase, schema: LoadedSchema, type:
   return res.records[0] ?? null;
 }
 
+/** A client note's optional drawing: the picture file the client stored and where on the media it was drawn. */
+export interface ClientDrawing {
+  attachment: number | null;
+  frame: NoteFrame | null;
+}
+
 export class FeedbackService {
   private readonly pool: pg.Pool;
-  constructor(pool: pg.Pool) {
+  private readonly files: FeedbackFiles | null;
+  constructor(pool: pg.Pool, files: FeedbackFiles | null = null) {
     this.pool = pool;
+    this.files = files;
   }
 
   // --- The client's side ----------------------------------------------------------------------
@@ -220,10 +306,14 @@ export class FeedbackService {
             createdAt: v.createdAt,
             replyTo: v.replyTo !== null && seen.has(v.replyTo) ? v.replyTo : null,
             author: client ? { name: r.author!.name, you: r.author!.id === user.id } : { studio: true },
+            frame: r.frame,
+            attachment: v.attachment,
           };
         });
+      // Signed URLs only for the notes this client reads (the thread rules above), and only for this response.
+      for (const x of notes as Array<{ attachment: unknown }>) x.attachment = await attachmentView(this.files, x.attachment);
     }
-    return { decision: d ? decision : null, notes: n ? notes : null };
+    return { decision: d ? decision : null, notes: n ? notes : null, drawings: !!(n?.attachment && this.files) };
   }
 
   private async groupMembers(groups: number[]): Promise<Set<number>> {
@@ -260,16 +350,85 @@ export class FeedbackService {
   }
 
   /** A client note on a shared item, or a reply in its thread. */
-  async addClientNote(schema: LoadedSchema, sharing: ResolvedSharing, scope: ClientScope, access: Access, type: string, id: number, text: string, replyTo: number | null): Promise<WriteResult> {
+  async addClientNote(
+    schema: LoadedSchema,
+    sharing: ResolvedSharing,
+    scope: ClientScope,
+    access: Access,
+    type: string,
+    id: number,
+    text: string,
+    replyTo: number | null,
+    drawing: ClientDrawing = { attachment: null, frame: null },
+  ): Promise<WriteResult> {
     const { item, groups } = await this.clientItem(schema, sharing, scope, type, id);
     const n = sharing.notes;
     if (!n) throw new FeedbackError(404, "notes_off", "client notes are not set up");
     if (replyTo !== null && !n.replyTo) throw new FeedbackError(400, "invalid", "replies are not set up");
     const body = cleanText(text);
+    const attachment = drawing.attachment;
+    if (attachment !== null) await this.checkClientPicture(n, access.user.id, item, attachment);
+    const frame = drawing.frame === null ? null : this.checkFrame(access, type, drawing.frame);
     const group = replyTo === null ? groups[0]! : await this.clientReplyGroup(schema, n, item, groups, replyTo);
-    const write = clientFeedbackAccess(access, schema, sharing, { itemType: type, itemId: id, note: { fields: noteFields(n), replyTo } });
-    const link = linkNote(item, group, access.user.id);
-    return applyBatch(this.pool, schema, access.user.id, [noteOp(n, item, body, replyTo)], write, { source: "client", verify: (c, records, journal) => link(c, records, journal, n.type) });
+    const write = clientFeedbackAccess(access, schema, sharing, { itemType: type, itemId: id, note: { fields: noteFields(n, attachment !== null), replyTo } });
+    const link = linkNote(item, group, access.user.id, frame);
+    const verify = async (c: pg.ClientBase, records: Array<{ type: string; id: number }>, journal: NewEvent[]) => {
+      await link(c, records, journal, n.type);
+      if (attachment === null) return;
+      // The note claims the picture in its own transaction: a second note racing for it finds it used and fails.
+      const note = records.find((r) => r.type === n.type)!;
+      const claimed = await c.query("UPDATE client_pictures SET note_type = $1, note_id = $2 WHERE file_id = $3 AND user_id = $4 AND item_type = $5 AND item_id = $6 AND note_id IS NULL", [
+        note.type,
+        note.id,
+        attachment,
+        access.user.id,
+        item.type,
+        item.id,
+      ]);
+      if (!claimed.rowCount) throw new FeedbackError(400, "invalid", "that picture is already attached");
+    };
+    return applyBatch(this.pool, schema, access.user.id, [noteOp(n, item, body, replyTo, attachment)], write, { source: "client", verify });
+  }
+
+  /**
+   * A client's drawing may only be a picture this client stored through the client route for this item (client_pictures),
+   * not sent with a note yet. The write path checks the uploader again, and the note claims the picture, in the transaction.
+   */
+  private async checkClientPicture(n: ResolvedNotes, userId: number, item: EntityRef, fileId: number) {
+    if (!n.attachment || !this.files) throw new FeedbackError(400, "drawings_off", "drawings are not set up");
+    const r = await this.pool.query(
+      `SELECT cp.note_id, f.mime FROM client_pictures cp JOIN files f ON f.id = cp.file_id
+       WHERE cp.file_id = $1 AND cp.user_id = $2 AND cp.item_type = $3 AND cp.item_id = $4 AND f.uploaded_by = $2`,
+      [fileId, userId, item.type, item.id],
+    );
+    const f = r.rows[0];
+    if (!f || !CLIENT_PICTURE_TYPES.includes(String(f.mime))) throw new FeedbackError(400, "invalid", "no such picture of yours for this item");
+    // A picture goes with one note: a second note cannot re-attach (or take over) one already sent.
+    if (f.note_id !== null) throw new FeedbackError(400, "invalid", "that picture is already attached");
+  }
+
+  /** Where a drawing was made: a file field of the item the client may see, a time and an optional frame rate. */
+  private checkFrame(access: Access, type: string, frame: NoteFrame): NoteFrame {
+    const f = access.schema.types.get(type)?.fields.get(frame.field);
+    if (!f || (f.def.type !== "file" && f.def.type !== "image")) throw new FeedbackError(400, "invalid", `no media field "${frame.field}" on this item`);
+    if (!Number.isFinite(frame.t) || frame.t < 0 || frame.t > 1e7) throw new FeedbackError(400, "invalid", "the frame time must be seconds from the start");
+    if (frame.fps !== null && (!Number.isFinite(frame.fps) || frame.fps <= 0 || frame.fps > 1000)) throw new FeedbackError(400, "invalid", "the frame rate must be between 0 and 1000");
+    return { field: frame.field, t: Math.round(frame.t * 1e6) / 1e6, fps: frame.fps === null ? null : Math.round(frame.fps * 1e6) / 1e6 };
+  }
+
+  /**
+   * Stores a client's flattened drawing for a note on a shared item: a PNG or JPEG, at most MAX_CLIENT_PICTURE bytes,
+   * checked by its first bytes, through the storage adapters with the client's own upload limits (size, per day). It
+   * is attached to nothing until the client sends the note with it (the client site stores it as part of sending).
+   */
+  async storeClientPicture(schema: LoadedSchema, sharing: ResolvedSharing, scope: ClientScope, user: User, type: string, id: number, mime: string, bytes: Buffer, name?: string) {
+    await this.clientItem(schema, sharing, scope, type, id);
+    if (!sharing.notes?.attachment || !this.files) throw new FeedbackError(404, "drawings_off", "drawings are not set up");
+    if (bytes.length > MAX_CLIENT_PICTURE) throw new FeedbackError(413, "too_large", `a picture is at most ${MAX_CLIENT_PICTURE} bytes`);
+    if (!isPicture(mime, bytes)) throw new FeedbackError(415, "invalid_picture", "send a PNG or JPEG picture");
+    const f = await this.files.storeBytes({ id: user.id, isAdmin: false }, { name: pictureName(name, mime, `${type}-${id}-drawing`), mime, bytes });
+    await this.pool.query("INSERT INTO client_pictures (file_id, user_id, item_type, item_id) VALUES ($1, $2, $3, $4)", [f.id, user.id, type, id]);
+    return { id: Number(f.id), name: f.name, size: Number(f.size), mime: f.mime };
   }
 
   // --- The studio's side ----------------------------------------------------------------------
@@ -347,11 +506,16 @@ export class FeedbackService {
             replyTo: v.replyTo !== null && seen.has(v.replyTo) ? v.replyTo : null,
             author: r.author ? { id: r.author.id, name: r.author.name, client: r.author.kind === "client" } : null,
             group: r.group === null ? null : { id: r.group, name: groupName.get(r.group) ?? null },
+            frame: r.frame,
+            attachment: v.attachment,
           };
         });
+      for (const x of notes as Array<{ attachment: unknown }>) x.attachment = await attachmentView(this.files, x.attachment);
     }
     const canReply = !!n && access.rows(n.type, "create") !== "deny" && rec.projectId !== null;
-    return { enabled: true as const, sharedWith: groups, decision: d ? decision : null, notes: n ? notes : null, canReply, noteType: n?.type ?? null };
+    // A reply can carry a picture when the reader may set the attachment field (rule 3).
+    const canAttach = canReply && !!n?.attachment && !!this.files && access.canEditField(n.type, n.attachment);
+    return { enabled: true as const, sharedWith: groups, decision: d ? decision : null, notes: n ? notes : null, canReply, canAttach, noteType: n?.type ?? null };
   }
 
   /**
@@ -359,13 +523,14 @@ export class FeedbackService {
    * for one group the item is shared with, or for every one (`group` null). Always client-visible: that is what this
    * path is for; an internal note is any other note.
    */
-  async studioReply(schema: LoadedSchema, sharing: ResolvedSharing, access: Access, type: string, id: number, text: string, replyTo: number | null, group: number | null): Promise<WriteResult> {
+  async studioReply(schema: LoadedSchema, sharing: ResolvedSharing, access: Access, type: string, id: number, text: string, replyTo: number | null, group: number | null, attachment: number | null = null): Promise<WriteResult> {
     if (access.user.kind === "client") throw new PermissionError("studio accounts only");
     const rec = await readItem(this.pool, schema, type, id, access);
     if (!rec || rec.projectId === null) throw new FeedbackError(404, "not_found", `${type} ${id} does not exist`);
     const n = sharing.notes;
     if (!n || !sharing.items.has(type)) throw new FeedbackError(404, "notes_off", "client notes are not set up for this item");
     if (replyTo !== null && !n.replyTo) throw new FeedbackError(400, "invalid", "replies are not set up");
+    if (attachment !== null && !n.attachment) throw new FeedbackError(400, "drawings_off", "attachments are not set up for client notes");
     const body = cleanText(text);
     const item = { type, id, projectId: rec.projectId };
     let thread: number | null;
@@ -382,7 +547,8 @@ export class FeedbackService {
       thread = group;
     }
     const link = linkNote(item, thread, access.user.id);
-    return applyBatch(this.pool, schema, access.user.id, [noteOp(n, item, body, replyTo)], access, { verify: (c, records, journal) => link(c, records, journal, n.type) });
+    // The studio user's own rights: their role must let them set the attachment field, and the file must be theirs.
+    return applyBatch(this.pool, schema, access.user.id, [noteOp(n, item, body, replyTo, attachment)], access, { verify: (c, records, journal) => link(c, records, journal, n.type) });
   }
 
   /** Per item of a container the studio reader can see: the decision and the client notes (CLI, ADR-0012). */

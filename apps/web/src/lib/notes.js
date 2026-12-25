@@ -106,6 +106,16 @@ export function reviewHref(src) {
 }
 
 /**
+ * The time in seconds a review screen address asks to open a video at (`?t=`, a client drawing's frame), or null.
+ * @param {string} search location.search
+ */
+export function timeParam(search) {
+  const v = new URLSearchParams(search).get("t");
+  if (v === null || !/^\d{1,9}(\.\d{1,9})?$/.test(v)) return null;
+  return Number(v);
+}
+
+/**
  * The note (or reply) id a review screen address asks to open, or null.
  * @param {string} search location.search
  */

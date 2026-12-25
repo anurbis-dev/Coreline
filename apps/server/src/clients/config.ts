@@ -32,6 +32,8 @@ export interface ResolvedNotes {
   replyTo: string | null;
   audience: string;
   client: string;
+  /** The file field drawings are stored in (slice 4b), null when off or when it does not resolve. */
+  attachment: string | null;
 }
 
 /** The setting resolved against a schema; anything that no longer qualifies is left out, never widened. */
@@ -155,5 +157,11 @@ function resolveNotes(schema: LoadedSchema, n: NonNullable<ClientSharing["notes"
   if (!stored(n.audience, ["enum"]) || !type.fields.get(n.audience)!.def.values?.includes(n.client)) {
     return void problems.push(`notes.audience: "${n.audience}" is not an enum field of ${n.type} with the value "${n.client}"`), null;
   }
-  return { type: n.type, anchor: n.anchor, body: n.body, subject: n.subject, replyTo: n.replyTo, audience: n.audience, client: n.client };
+  let attachment: string | null = null;
+  if (n.attachment) {
+    // A stored file or image field (a picture is an image, so either takes it).
+    if (stored(n.attachment, ["file", "image"])) attachment = n.attachment;
+    else problems.push(`notes.attachment: "${n.attachment}" is not a file field of ${n.type}; clients cannot attach drawings`);
+  }
+  return { type: n.type, anchor: n.anchor, body: n.body, subject: n.subject, replyTo: n.replyTo, audience: n.audience, client: n.client, attachment };
 }

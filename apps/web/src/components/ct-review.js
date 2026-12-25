@@ -10,7 +10,7 @@ import { t, tOptional } from "../i18n/index.js";
 import { api } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
 import { readPersonal, writePersonal } from "../lib/personal-storage.js";
-import { noteParam } from "../lib/notes.js";
+import { noteParam, timeParam } from "../lib/notes.js";
 import { realtime, SCHEMA_EVENT } from "../lib/realtime.js";
 import { newerRecord, statusFieldOf } from "../lib/review-status.js";
 import { sessionDate } from "../lib/dailies.js";
@@ -316,6 +316,22 @@ export class CtReview extends HTMLElement {
       this.cleanups.push(() => this.viewer?.destroy?.());
       const media = /** @type {HTMLImageElement | HTMLVideoElement} */ (this.viewer.media);
       if (isVideo && vbarEl) this.wireVideoBar(vbarEl, /** @type {HTMLVideoElement} */ (media));
+      // "Open at f…" on a client's drawing (ADR-0099 amendment): the video stops on that frame. Once: the address
+      // loses `t`, so a later reload of the file starts where the viewer would.
+      const at = timeParam(location.search);
+      if (at !== null && media instanceof HTMLVideoElement) {
+        const go = () => {
+          media.pause();
+          media.currentTime = Math.min(at, Number.isFinite(media.duration) ? media.duration : at);
+        };
+        if (media.readyState >= 1) go();
+        else media.addEventListener("loadedmetadata", go, { once: true });
+        // A video that starts playing by itself is stopped on the frame again once it has data.
+        media.addEventListener("loadeddata", go, { once: true });
+        const url = new URL(location.href);
+        url.searchParams.delete("t");
+        history.replaceState(history.state, "", url.pathname + url.search + url.hash);
+      }
 
       // An expired signed URL: new URLs, then the picture again (once per load error), a video where it was.
       let retried = false;
