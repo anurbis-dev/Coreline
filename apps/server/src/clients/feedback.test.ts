@@ -48,6 +48,11 @@ describe("client feedback", { skip: skipWithoutDb }, () => {
     return Number(r.user.id);
   };
   const version = async (id: number | undefined) => ok(await call("admin", "POST", "/api/query", { type: "version", filter: { field: "id", op: "is", value: id! }, limit: 1 })).records[0];
+  /** "Show on client site", ticked or unticked through the ordinary batch route. */
+  const setOnSite = async (id: number | undefined, on: boolean) => {
+    const r = ok(await call("admin", "POST", "/api/query", { type: "playlist", filter: { field: "id", op: "is", value: id! }, limit: 1 })).records[0];
+    ok(await call("admin", "POST", "/api/batch", { ops: [{ op: "update", type: "playlist", id, version: r.version, fields: { client_review: on } }] }));
+  };
 
   before(async () => {
     db = await createTestDb();
@@ -69,16 +74,18 @@ describe("client feedback", { skip: skipWithoutDb }, () => {
           { op: "create", type: "version", ref: "v1", fields: { project: { type: "project", ref: "m" }, code: "v001", status: "rev" } },
           { op: "create", type: "version", ref: "v2", fields: { project: { type: "project", ref: "m" }, code: "v002", status: "rev" } },
           { op: "create", type: "version", ref: "v3", fields: { project: { type: "project", ref: "m" }, code: "v003 unshared" } },
-          { op: "create", type: "version", ref: "v4", fields: { project: { type: "project", ref: "m" }, code: "v004 beta only" } },
+          { op: "create", type: "version", ref: "v4", fields: { project: { type: "project", ref: "m" }, code: "v004 second list only" } },
+          { op: "create", type: "version", ref: "v5", fields: { project: { type: "project", ref: "m" }, code: "v005 internal list" } },
         ],
       }),
     );
-    [ids.moon, v.v1, v.v2, v.v3, v.v4] = p.records.map((r: { id: number }) => r.id);
+    [ids.moon, v.v1, v.v2, v.v3, v.v4, v.v5] = p.records.map((r: { id: number }) => r.id);
     const pl = ok(
       await call("admin", "POST", "/api/batch", {
         ops: [
           { op: "create", type: "playlist", fields: { project: { type: "project", id: ids.moon }, code: "Acme dailies", versions: [{ type: "version", id: v.v1 }, { type: "version", id: v.v2 }] } },
-          { op: "create", type: "playlist", fields: { project: { type: "project", id: ids.moon }, code: "Beta dailies", versions: [{ type: "version", id: v.v1 }, { type: "version", id: v.v4 }] } },
+          { op: "create", type: "playlist", fields: { project: { type: "project", id: ids.moon }, code: "Beta dailies", client_review: true, versions: [{ type: "version", id: v.v1 }, { type: "version", id: v.v4 }] } },
+          { op: "create", type: "playlist", fields: { project: { type: "project", id: ids.moon }, code: "Internal", versions: [{ type: "version", id: v.v5 }] } },
         ],
       }),
     );
@@ -93,8 +100,9 @@ describe("client feedback", { skip: skipWithoutDb }, () => {
       [ids.acmeGroup, ids.acme2],
       [ids.betaGroup, ids.beta],
     ]) ok(await call("admin", "PUT", `/api/admin/client-groups/${g}/members/${u}`));
-    ok(await call("admin", "PUT", `/api/admin/client-groups/${ids.acmeGroup}/shares/playlist/${ids.acmeList}`));
-    ok(await call("admin", "PUT", `/api/admin/client-groups/${ids.betaGroup}/shares/playlist/${ids.betaList}`));
+    // On the client site of Moon (both groups see both lists; each group has its own threads): one ticked on create,
+    // one ticked later.
+    await setOnSite(ids.acmeList, true);
     // An internal studio note on v1: never readable by a client.
     ids.internal = ok(await call("admin", "POST", "/api/batch", { ops: [{ op: "create", type: "note", fields: { project: { type: "project", id: ids.moon }, subject: "internal", body: "secret comp notes", about: { type: "version", id: v.v1 }, note_type: "internal" } }] })).records[0].id;
     // Studio automation reacts to the decision field (ADR-0087): nothing about statuses is hardcoded.
@@ -162,7 +170,7 @@ describe("client feedback", { skip: skipWithoutDb }, () => {
   test("studio readers see client notes and decisions marked from the client, and reply client-visibly", async () => {
     const f = ok(await call("admin", "GET", `/api/client-feedback/version/${v.v2}`));
     assert.equal(f.enabled, true);
-    assert.deepEqual(f.sharedWith, [{ id: ids.acmeGroup, name: "Acme" }]);
+    assert.deepEqual(f.sharedWith, [{ id: ids.acmeGroup, name: "Acme" }, { id: ids.betaGroup, name: "Beta" }]);
     assert.equal(f.decision.current, "changes");
     assert.deepEqual(f.decision.by, { id: ids.acme2, name: "Acme Producer", client: true });
     assert.equal(f.notes.length, 1);
@@ -210,7 +218,7 @@ describe("client feedback", { skip: skipWithoutDb }, () => {
   });
 
   test("a client cannot decide or write on an unshared item, nor write any other field", async () => {
-    for (const id of [v.v3, v.v4, 999999]) {
+    for (const id of [v.v3, v.v5, 999999]) {
       assert.equal((await call("acme", "PUT", `/api/client/items/version/${id}/decision`, { decision: "approve" })).status, 404, `decision on ${id}`);
       assert.equal((await call("acme", "POST", `/api/client/items/version/${id}/notes`, { text: "x" })).status, 404, `note on ${id}`);
       assert.equal((await call("acme", "GET", `/api/client/items/version/${id}/feedback`)).status, 404, `feedback on ${id}`);
@@ -234,19 +242,27 @@ describe("client feedback", { skip: skipWithoutDb }, () => {
     assert.equal((await call("acme", "POST", `/api/client-feedback/version/${v.v1}/replies`, { text: "x" })).status, 403);
     assert.equal((await call("acme", "GET", `/api/client-feedback/containers/playlist/${ids.acmeList}`)).status, 403);
     assert.equal((await call("acme", "GET", `/api/review-notes/version/${v.v1}`)).status, 403);
-    // Unshare: the item and its thread are gone for the client at the next request.
-    ok(await call("admin", "DELETE", `/api/admin/client-groups/${ids.betaGroup}/shares/playlist/${ids.betaList}`));
-    assert.equal((await call("beta", "GET", `/api/client/items/version/${v.v1}/feedback`)).status, 404);
-    assert.equal((await call("beta", "PUT", `/api/client/items/version/${v.v1}/decision`, { decision: "changes" })).status, 404);
-    ok(await call("admin", "PUT", `/api/admin/client-groups/${ids.betaGroup}/shares/playlist/${ids.betaList}`));
+    // Unticking the box: what only that list held is gone for every client at the next request; what another ticked
+    // list holds stays.
+    await setOnSite(ids.betaList, false);
+    for (const who of ["beta", "acme"]) {
+      assert.equal((await call(who, "GET", `/api/client/items/version/${v.v4}/feedback`)).status, 404);
+      assert.equal((await call(who, "PUT", `/api/client/items/version/${v.v4}/decision`, { decision: "changes" })).status, 404);
+    }
+    ok(await call("beta", "GET", `/api/client/items/version/${v.v1}/feedback`));
+    assert.deepEqual(ok(await call("admin", "GET", `/api/client-feedback/version/${v.v4}`)).sharedWith, []);
+    await setOnSite(ids.betaList, true);
+    ok(await call("beta", "GET", `/api/client/items/version/${v.v4}/feedback`));
   });
 
   test("studio replies respect the studio reader's own rights and the item's groups", async () => {
     // Ann has no role: she cannot see versions, so neither the feedback nor a reply.
     assert.equal((await call("ann", "GET", `/api/client-feedback/version/${v.v1}`)).status, 404);
     assert.equal((await call("ann", "POST", `/api/client-feedback/version/${v.v1}/replies`, { text: "x" })).status, 404);
-    // A new note for a group the item is not shared with is refused; for Beta it lands in Beta's thread only.
-    assert.equal((await call("admin", "POST", `/api/client-feedback/version/${v.v2}/replies`, { text: "x", group: ids.betaGroup })).status, 400);
+    // A new note for a group that does not see the item (none such: a guessed id) is refused; for Beta it lands in
+    // Beta's thread only.
+    assert.equal((await call("admin", "POST", `/api/client-feedback/version/${v.v2}/replies`, { text: "x", group: 999999 })).status, 400);
+    assert.equal((await call("admin", "POST", `/api/client-feedback/version/${v.v5}/replies`, { text: "x", group: ids.betaGroup })).status, 400);
     ok(await call("admin", "POST", `/api/client-feedback/version/${v.v1}/replies`, { text: "For Beta only", group: ids.betaGroup }), 201);
     assert.ok(ok(await call("beta", "GET", `/api/client/items/version/${v.v1}/feedback`)).notes.some((n: { text: string }) => n.text === "For Beta only"));
     assert.ok(!ok(await call("acme", "GET", `/api/client/items/version/${v.v1}/feedback`)).notes.some((n: { text: string }) => n.text === "For Beta only"));
@@ -256,7 +272,7 @@ describe("client feedback", { skip: skipWithoutDb }, () => {
 
   test("the container summary lists each item's decision and client notes", async () => {
     const r = ok(await call("admin", "GET", `/api/client-feedback/containers/playlist/${ids.acmeList}`));
-    assert.deepEqual(r.sharedWith, [{ id: ids.acmeGroup, name: "Acme" }]);
+    assert.deepEqual(r.sharedWith, [{ id: ids.acmeGroup, name: "Acme" }, { id: ids.betaGroup, name: "Beta" }]);
     assert.deepEqual(r.items.map((i: { id: number; decision: { current: string } }) => [i.id, i.decision.current]), [
       [v.v1, "approve"],
       [v.v2, "changes"],

@@ -1,5 +1,6 @@
 // Admin panel, clients section (ADR-0098, slice 2): client accounts with their one-time invite links, client groups
-// per project with their clients and what they share, and what clients see (the `client.sharing` setting).
+// per project with their clients, the project's playlists on the client site (read only: that is each playlist's own
+// "Show on client site" field, set in the grid or on its page), and what clients see (the `client.sharing` setting).
 // Administrators only, as the server's calls are. The invite link is shown once, when it is made: the server keeps
 // only its hash, so a lost link is replaced by a new one, never shown again.
 
@@ -13,10 +14,11 @@ import { replaceAddress } from "../lib/router.js";
 import { entityType, loadSchema } from "../lib/schema.js";
 import {
   containerCandidates,
-  forgetClientGroups,
+  flagCandidates,
   forgetClientSharing,
   inviteState,
   loadClientSharing,
+  onSiteFilter,
   readableFields,
   readableKeys,
   sharingSetting,
@@ -207,7 +209,6 @@ async function newClient(groups, projectName, changed) {
       if (v.group) {
         try {
           await api("PUT", `/admin/client-groups/${v.group}/members/${created.user.id}`);
-          forgetClientGroups();
         } catch (e) {
           groupFailed = errorText(e);
         }
@@ -304,14 +305,18 @@ async function drawGroupList(el, projects, schema, state, changed) {
     render(el, head, h("p", { class: "ct-muted" }, t("clients.noProjects")));
     return;
   }
-  const [groups, clients] = await Promise.all([api("GET", `/admin/client-groups?project=${project}`).then((/** @type {{ groups: ClientGroup[] }} */ d) => d.groups), loadClients()]);
-  const names = await recordNames(schema, groups.flatMap((g) => g.shares));
+  const [groups, clients, onSite] = await Promise.all([
+    api("GET", `/admin/client-groups?project=${project}`).then((/** @type {{ groups: ClientGroup[] }} */ d) => d.groups),
+    loadClients(),
+    containersOnSite(schema, project),
+  ]);
   // The picker moved on while this loaded: that project's draw wins.
   if (state.project !== project) return;
   render(
     el,
     head,
     h("p", { class: "ct-muted" }, t("clients.groupsIntro")),
+    drawOnSite(onSite, project),
     groups.length === 0 ? h("p", { class: "ct-muted" }, t("clients.noGroups")) : null,
     h(
       "ul",
@@ -329,26 +334,6 @@ async function drawGroupList(el, projects, schema, state, changed) {
               { class: "ct-muted ct-admin__choices" },
               g.members.length ? g.members.map((m) => (m.active ? m.name : t("clients.memberRevoked", { name: m.name }))).join(", ") : t("clients.noClientsInGroup"),
             ),
-            h(
-              "ul",
-              { class: "ct-clients__shares", "aria-label": t("clients.sharedRecords") },
-              g.shares.length === 0
-                ? h("li", { class: "ct-muted" }, t("clients.nothingShared"))
-                : g.shares.map((s) => {
-                    // A read that failed says nothing about the record: it is named by its id, not called gone.
-                    const name = names.get(`${s.type}:${s.id}`) ?? (names.has(`${s.type}:*`) ? `#${s.id}` : undefined);
-                    const typeLabel = entityType(schema, s.type)?.label ?? s.type;
-                    return h(
-                      "li",
-                      { class: "ct-clients__share" },
-                      name === undefined
-                        ? h("span", { class: "ct-muted" }, t("clients.shareGone", { type: typeLabel, id: s.id }))
-                        : h("a", { class: "ct-link", href: `/projects/${g.project}/${s.type}/${s.id}` }, `${typeLabel}: ${name}`),
-                      h("span", { class: "ct-muted" }, t("clients.sharedAt", { at: formatDateTime(s.sharedAt) })),
-                      button(t("clients.unshare"), () => void unshare(g, s, name ?? `#${s.id}`).then((ok) => ok && changed()), "ct-button--quiet"),
-                    );
-                  }),
-            ),
           ),
           h(
             "div",
@@ -364,32 +349,73 @@ async function drawGroupList(el, projects, schema, state, changed) {
 }
 
 /**
- * The display names of shared records, by "type:id"; a record that is not found (in the Trash or deleted, or of a type
- * that no longer exists or cannot be read) is missing, so one bad type never hides the groups.
- * @param {Schema} schema
- * @param {{ type: string, id: number }[]} refs
- * @returns {Promise<Map<string, string>>} names; a type whose read failed maps "type:*" to "" (its names are unknown,
- *   not missing)
+ * @typedef {{ type: string, label: string, flagLabel: string, records: { id: number, name: string }[], more: boolean } | { type: string, label: string, error: unknown }} OnSiteList
  */
-async function recordNames(schema, refs) {
-  /** @type {Map<string, number[]>} */
-  const byType = new Map();
-  for (const r of refs) if (entityType(schema, r.type)) byType.set(r.type, [...new Set([...(byType.get(r.type) ?? []), r.id])]);
-  const out = new Map();
-  await Promise.all(
-    [...byType].map(async ([type, ids]) => {
-      const display = entityType(schema, type)?.displayField ?? null;
-      for (let i = 0; i < ids.length; i += 500) {
-        const page = ids.slice(i, i + 500);
-        const found = await api("POST", "/query", { type, filter: { field: "id", op: "in", value: page }, limit: page.length }).catch(() => {
-          out.set(`${type}:*`, "");
-          return { records: [] };
-        });
-        for (const r of /** @type {{ id: number, fields: Record<string, unknown> }[]} */ (found.records)) out.set(`${type}:${r.id}`, String((display && r.fields[display]) || `#${r.id}`));
+
+/** At most this many of a type are listed; the rest are a link to the grid. */
+const ON_SITE_LIMIT = 50;
+
+/**
+ * Per container type of the setting, the project's records on the client site now (flag on, live), by name. A type
+ * whose read fails says so on its own line, so one bad type never hides the rest.
+ * @param {Schema} schema
+ * @param {number} project
+ * @returns {Promise<OnSiteList[]>}
+ */
+async function containersOnSite(schema, project) {
+  const sharing = await loadClientSharing();
+  return Promise.all(
+    sharing.containers.map(async (c) => {
+      const type = entityType(schema, c.type);
+      const label = type?.labelPlural ?? c.type;
+      try {
+        const found = await api("POST", "/query", { type: c.type, filter: onSiteFilter(c, project), sort: [{ field: "id", dir: "asc" }], limit: ON_SITE_LIMIT + 1 });
+        const display = type?.displayField ?? null;
+        const rows = /** @type {{ id: number, fields: Record<string, unknown> }[]} */ (found.records);
+        return {
+          type: c.type,
+          label,
+          flagLabel: type?.fields.find((f) => f.key === c.flag)?.label ?? c.flag,
+          records: rows.slice(0, ON_SITE_LIMIT).map((r) => ({ id: r.id, name: String((display && r.fields[display]) || `#${r.id}`) })),
+          more: rows.length > ON_SITE_LIMIT,
+        };
+      } catch (error) {
+        return { type: c.type, label, error };
       }
     }),
   );
-  return out;
+}
+
+/**
+ * "On the client site": what every client group of the project sees, read only, each linked to its record. How to
+ * change it is said in place: the record's own flag field.
+ * @param {OnSiteList[]} lists
+ * @param {number} project
+ */
+function drawOnSite(lists, project) {
+  return h(
+    "section",
+    { class: "ct-clients__onsite", "aria-label": t("clients.onSiteTitle") },
+    h("h4", { class: "ct-clients__onsite-title" }, t("clients.onSiteTitle")),
+    lists.length === 0 ? h("p", { class: "ct-muted" }, t("clients.noContainers")) : null,
+    lists.map((l) =>
+      "error" in l
+        ? h("p", { class: "ct-form__error", role: "alert" }, t("clients.onSiteFailed", { type: l.label }), " ", errorText(l.error))
+        : h(
+            "div",
+            {},
+            h("p", { class: "ct-muted" }, t("clients.onSiteHint", { type: l.label, field: l.flagLabel })),
+            l.records.length === 0
+              ? h("p", { class: "ct-muted" }, t("clients.onSiteNone", { type: l.label }))
+              : h(
+                  "ul",
+                  { class: "ct-clients__shares", "aria-label": l.label },
+                  l.records.map((r) => h("li", { class: "ct-clients__share" }, h("a", { class: "ct-link", href: `/projects/${project}/${l.type}/${r.id}` }, r.name))),
+                  l.more ? h("li", { class: "ct-muted" }, t("clients.onSiteMore", { count: ON_SITE_LIMIT, type: l.label })) : null,
+                ),
+          ),
+    ),
+  );
 }
 
 /** @param {number} project */
@@ -400,7 +426,6 @@ function newGroup(project) {
     fields: [{ key: "name", label: t("admin.name"), type: "text", required: true, placeholder: t("clients.groupNameExample") }],
     submit: async (v) => {
       await api("POST", "/admin/client-groups", { project, name: v.name.trim() });
-      forgetClientGroups(project);
     },
   });
 }
@@ -412,28 +437,14 @@ function renameGroup(g) {
     fields: [{ key: "name", label: t("admin.name"), type: "text", required: true, value: g.name }],
     submit: async (v) => {
       await api("PATCH", `/admin/client-groups/${g.id}`, { name: v.name.trim() });
-      forgetClientGroups(g.project);
     },
   });
 }
 
 /** @param {ClientGroup} g */
 function deleteGroup(g) {
-  return confirmAction(t("clients.deleteTitle", { name: g.name }), t("clients.deleteText", { members: g.members.length, shares: g.shares.length }), t("form.remove"), async () => {
+  return confirmAction(t("clients.deleteTitle", { name: g.name }), t("clients.deleteText", { members: g.members.length }), t("form.remove"), async () => {
     await api("DELETE", `/admin/client-groups/${g.id}`);
-    forgetClientGroups(g.project);
-  });
-}
-
-/**
- * @param {ClientGroup} g
- * @param {import("../lib/clients.js").Share} s
- * @param {string} name
- */
-function unshare(g, s, name) {
-  return confirmAction(t("clients.unshareTitle", { name }), t("clients.unshareText", { group: g.name }), t("clients.unshare"), async () => {
-    await api("DELETE", `/admin/client-groups/${g.id}/shares/${s.type}/${s.id}`);
-    forgetClientGroups(g.project);
   });
 }
 
@@ -461,17 +472,13 @@ function editMembers(g, clients) {
     ],
     submit: async (v) => {
       const chosen = new Set(/** @type {string[]} */ (v.members).map(Number));
-      try {
-        for (const c of offered) {
-          const was = inGroup.has(c.user.id);
-          if (was === chosen.has(c.user.id)) continue;
-          await api(was ? "DELETE" : "PUT", `/admin/client-groups/${g.id}/members/${c.user.id}`);
-          // What was saved stays saved: a retry after a failure changes only the rest.
-          if (was) inGroup.delete(c.user.id);
-          else inGroup.add(c.user.id);
-        }
-      } finally {
-        forgetClientGroups(g.project);
+      for (const c of offered) {
+        const was = inGroup.has(c.user.id);
+        if (was === chosen.has(c.user.id)) continue;
+        await api(was ? "DELETE" : "PUT", `/admin/client-groups/${g.id}/members/${c.user.id}`);
+        // What was saved stays saved: a retry after a failure changes only the rest.
+        if (was) inGroup.delete(c.user.id);
+        else inGroup.add(c.user.id);
       }
     },
   });
@@ -509,7 +516,7 @@ async function drawSharingBlock(el, schema) {
       { class: "ct-clients__sharing" },
       resolved.containers.flatMap((c) => [
         h("dt", {}, t("clients.containerLine", { type: typeName(c.type), items: entityType(schema, c.type)?.fields.find((f) => f.key === c.items)?.label ?? c.items })),
-        h("dd", {}, fieldNames(c.type, c.fields)),
+        h("dd", {}, t("clients.flagIs", { type: entityType(schema, c.type)?.label ?? c.type, field: entityType(schema, c.type)?.fields.find((f) => f.key === c.flag)?.label ?? c.flag }), h("br"), fieldNames(c.type, c.fields)),
         h("dt", {}, typeName(c.itemType)),
         h("dd", {}, fieldNames(c.itemType, resolved.items[c.itemType]?.fields ?? [])),
       ]),
@@ -534,7 +541,12 @@ async function editSharing(schema) {
   const typeOf = (/** @type {string} */ key) => schema.entityTypes.find((x) => x.key === key);
   /** @type {SharingSetting} */
   const draft = {
-    containers: stored.containers.filter((c) => candidates.some((x) => x.type.key === c.type && x.field.key === c.items)).map((c) => ({ ...c, fields: readableKeys(c.fields, typeOf(c.type)) })),
+    containers: stored.containers
+      .filter((c) => candidates.some((x) => x.type.key === c.type && x.field.key === c.items) && flagCandidates(typeOf(c.type)).length > 0)
+      .map((c) => {
+        const flags = flagCandidates(typeOf(c.type));
+        return { ...c, flag: flags.some((f) => f.key === c.flag) ? c.flag : /** @type {import("../lib/schema.js").Field} */ (flags[0]).key, fields: readableKeys(c.fields, typeOf(c.type)) };
+      }),
     // The decision field and client notes (ADR-0099) are not edited here: kept as stored while they resolve against the
     // schema, dropped when they do not (a server set up before `client_status` existed), so the setting can still be saved.
     items: Object.fromEntries(
@@ -577,6 +589,8 @@ async function editSharing(schema) {
         candidates.length === 0 ? h("p", { class: "ct-muted" }, t("clients.noCandidates")) : null,
         ...candidates.map((c) => {
           const on = draft.containers.find((x) => x.type === c.type.key && x.items === c.field.key);
+          // The flag that puts a record on the client site: a stored checkbox of the type (ADR-0098).
+          const flags = flagCandidates(c.type);
           return h(
             "div",
             { class: "ct-clients__candidate" },
@@ -586,11 +600,41 @@ async function editSharing(schema) {
               onclick: () => {
                 if (on) draft.containers = draft.containers.filter((x) => x !== on);
                 // One list per type: choosing another list of the same type replaces it.
-                else draft.containers = [...draft.containers.filter((x) => x.type !== c.type.key), { type: c.type.key, items: c.field.key, fields: readableKeys(c.type.displayField ? [c.type.displayField] : [], c.type) }];
+                else if (flags[0])
+                  draft.containers = [
+                    ...draft.containers.filter((x) => x.type !== c.type.key),
+                    { type: c.type.key, items: c.field.key, flag: flags[0].key, fields: readableKeys(c.type.displayField ? [c.type.displayField] : [], c.type) },
+                  ];
                 draw();
               },
             }),
-            on ? h("div", { class: "ct-clients__nested" }, h("p", { class: "ct-form__hint ct-muted" }, t("clients.fieldsOf", { type: c.type.label })), fieldChecks(c.type.key, on.fields)) : null,
+            !on && flags.length === 0 ? h("p", { class: "ct-form__hint ct-muted" }, t("clients.needsFlag", { type: c.type.label })) : null,
+            on
+              ? h(
+                  "div",
+                  { class: "ct-clients__nested" },
+                  flags.length > 1
+                    ? h(
+                        "label",
+                        { class: "ct-clients__flag" },
+                        h("span", { class: "ct-form__hint ct-muted" }, t("clients.flagOf", { type: c.type.label })),
+                        h(
+                          "select",
+                          {
+                            class: "ct-input",
+                            onchange: (/** @type {Event} */ e) => {
+                              on.flag = /** @type {HTMLSelectElement} */ (e.target).value;
+                              draw();
+                            },
+                          },
+                          flags.map((f) => h("option", { value: f.key, selected: f.key === on.flag }, f.label)),
+                        ),
+                      )
+                    : h("p", { class: "ct-form__hint ct-muted" }, t("clients.flagIs", { type: c.type.label, field: flags[0]?.label ?? on.flag })),
+                  h("p", { class: "ct-form__hint ct-muted" }, t("clients.fieldsOf", { type: c.type.label })),
+                  fieldChecks(c.type.key, on.fields),
+                )
+              : null,
           );
         }),
       ]),

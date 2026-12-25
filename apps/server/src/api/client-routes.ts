@@ -287,7 +287,7 @@ export function registerClientRoutes(api: FastifyInstance, deps: ClientRouteDeps
     deps.requireAdmin(req);
     const r = resolveSharing(await deps.schema(), (await loadSettings(deps.pool))["client.sharing"]);
     return {
-      containers: [...r.containers.values()].map((c) => ({ type: c.type, items: c.items, itemType: c.itemType, fields: [...c.fields] })),
+      containers: [...r.containers.values()].map((c) => ({ type: c.type, items: c.items, itemType: c.itemType, flag: c.flag, fields: [...c.fields] })),
       items: Object.fromEntries([...r.items].map(([t, f]) => [t, { fields: [...f], decision: r.decisions.get(t) ?? null }])),
       notes: r.notes,
       project: { fields: [...r.project] },
@@ -366,19 +366,5 @@ export function registerClientRoutes(api: FastifyInstance, deps: ClientRouteDeps
     const actor = deps.requireAdmin(req);
     const p = req.params as { id: number; user: number };
     return { group: await clients.removeMember(p.id, p.user, actor) };
-  });
-
-  const shareParams = { type: "object", properties: { id: ID, type: KEY, record: ID } } as const;
-  api.put("/admin/client-groups/:id/shares/:type/:record", { schema: { params: shareParams } }, async (req) => {
-    const actor = deps.requireAdmin(req);
-    const p = req.params as { id: number; type: string; record: number };
-    const schema = await deps.schema();
-    const sharing = resolveSharing(schema, (await loadSettings(deps.pool))["client.sharing"]);
-    return { group: await clients.share(p.id, p.type, p.record, schema, sharing, actor) };
-  });
-  api.delete("/admin/client-groups/:id/shares/:type/:record", { schema: { params: shareParams } }, async (req) => {
-    const actor = deps.requireAdmin(req);
-    const p = req.params as { id: number; type: string; record: number };
-    return { group: await clients.unshare(p.id, p.type, p.record, actor) };
   });
 }

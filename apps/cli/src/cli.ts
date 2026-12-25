@@ -189,10 +189,11 @@ Admin        users list | users add LOGIN --name N [--email E] [--password-stdin
              groups list | groups add KEY --name N | groups member KEY USER_ID [--remove]
 Clients      clients list | clients create LOGIN --name N [--email E]   (ADR-0098; a client account and its one-time invite link)
              clients invite LOGIN|ID   (a new link; the earlier one stops working) | clients revoke LOGIN|ID   (deactivates, ends sessions)
-             clients sharing   (what clients may see: shareable types and fields, from the client.sharing setting)
+             clients sharing   (what clients may see: shareable types, their client site flag and fields, from the client.sharing setting)
+             clients site TYPE ID [--off]   (ticks or unticks a container's client site flag, e.g. a playlist's "Show on client site": every
+                                             client group of its project sees it and its versions; with your own field permissions)
              client-groups list [--project ID] | show ID | create PROJECT_ID --name N | rename ID --name N | delete ID
              client-groups add ID LOGIN|ID | remove ID LOGIN|ID   (client accounts only)
-             client-groups share ID TYPE RECORD_ID | unshare ID TYPE RECORD_ID   (e.g. a playlist; its versions are shared along)
              client-feedback list TYPE ID   (ADR-0099; per item of a shared container: the client decision and client notes)
              client-feedback show TYPE ID | reply TYPE ID --text T [--reply-to NOTE_ID] [--group GROUP_ID]   (a client-visible reply)
              roles list | roles set KEY --name N --rules JSON|@FILE [--abilities project_views,project_layouts|none]
@@ -3239,10 +3240,23 @@ async function clients(rest: string[], io: Io): Promise<unknown> {
     const [who] = positional(more, 1, "clients revoke LOGIN|ID");
     return api.call("POST", `/api/admin/clients/${await userIdOf(api, who)}/revoke`);
   }
-  throw new CliError(EXIT.usage, "clients list | create LOGIN --name N [--email E] | invite LOGIN|ID | revoke LOGIN|ID | sharing");
+  if (sub === "site") {
+    // A thin wrapper over an ordinary record update (ADR-0098, amendment of 2026-12-25): the flag field is data.
+    const { values, positionals } = parse(more, { off: { type: "boolean" } });
+    const [type, rawId] = need(positionals, 2, "clients site TYPE ID [--off]");
+    const id = int(rawId, "ID");
+    const sharing = (await api.call("GET", "/api/admin/client-sharing")) as { containers: Array<{ type: string; flag: string }> };
+    const spec = sharing.containers.find((c) => c.type === type);
+    if (!spec) throw new CliError(EXIT.usage, `"${type}" is not a container type of client.sharing (${sharing.containers.map((c) => c.type).join(", ") || "none"})`);
+    const found = (await api.call("POST", "/api/query", { type, filter: { field: "id", op: "is", value: id }, limit: 1 })) as { records: Array<{ version: number }> };
+    const rec = found.records[0];
+    if (!rec) throw new CliError(EXIT.notFound, `${type} ${id} does not exist`);
+    return api.call("POST", "/api/batch", { ops: [{ op: "update", type, id, version: rec.version, fields: { [spec.flag]: !values.off } }] });
+  }
+  throw new CliError(EXIT.usage, "clients list | create LOGIN --name N [--email E] | invite LOGIN|ID | revoke LOGIN|ID | sharing | site TYPE ID [--off]");
 }
 
-/** Client groups, their members and what is shared with them (ADR-0098). */
+/** Client groups and their members (ADR-0098). What they see is the client site flag of their project's containers. */
 async function clientGroups(rest: string[], io: Io): Promise<unknown> {
   const [sub, ...more] = rest;
   const api = await client(io);
@@ -3272,10 +3286,9 @@ async function clientGroups(rest: string[], io: Io): Promise<unknown> {
     return api.call(sub === "add" ? "PUT" : "DELETE", `${base}/${int(id, "ID")}/members/${await userIdOf(api, who)}`);
   }
   if (sub === "share" || sub === "unshare") {
-    const [id, type, record] = positional(more, 3, `client-groups ${sub} ID TYPE RECORD_ID`);
-    return api.call(sub === "share" ? "PUT" : "DELETE", `${base}/${int(id, "ID")}/shares/${enc(type)}/${int(record, "RECORD_ID")}`);
+    throw new CliError(EXIT.usage, `client-groups ${sub} is gone: a container is on the client site of every client group of its project while its flag is on; use "clients site TYPE ID${sub === "unshare" ? " --off" : ""}"`);
   }
-  throw new CliError(EXIT.usage, "client-groups list [--project ID] | show ID | create PROJECT_ID --name N | rename ID --name N | delete ID | add ID LOGIN|ID | remove ID LOGIN|ID | share ID TYPE RECORD_ID | unshare ID TYPE RECORD_ID");
+  throw new CliError(EXIT.usage, "client-groups list [--project ID] | show ID | create PROJECT_ID --name N | rename ID --name N | delete ID | add ID LOGIN|ID | remove ID LOGIN|ID");
 }
 
 /** What clients decided and wrote (ADR-0099), and studio replies to them, with the caller's own rights. */

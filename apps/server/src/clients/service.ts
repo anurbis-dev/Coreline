@@ -1,5 +1,6 @@
-// Client accounts, one-time invite links, client groups and shares (ADR-0098). Every change writes its journal event in
-// the same transaction: account changes as "_user" events, group, member and share changes as "_client_group" events.
+// Client accounts, one-time invite links and client groups (ADR-0098). Every change writes its journal event in the
+// same transaction: account changes as "_user" events, group and member changes as "_client_group" events. What a
+// group sees is not stored here: it is every container of its project whose client site flag is on (access.ts).
 // An invite token leaves the server once and is stored only as a SHA-256 hash; no token ever goes into an event.
 
 import { createHash, randomBytes } from "node:crypto";
@@ -8,8 +9,7 @@ import { passwordProblem } from "@coreline/shared";
 import { appendEvents, inTransaction, notifyEvents, type EventOp } from "../journal.ts";
 import { AuthError, journalUser, rowToUser, TEMPORARY_PASSWORD_HOURS, USER_COLUMNS, type AuthService, type SessionMeta, type SignedIn, type User } from "../auth/auth.ts";
 import { hashPassword, MIN_PASSWORD_LENGTH } from "../auth/password.ts";
-import { PROJECT_TYPE, tableFor, type LoadedSchema } from "../meta/meta.ts";
-import type { ResolvedSharing } from "./config.ts";
+import { PROJECT_TYPE, tableFor } from "../meta/meta.ts";
 
 /** Journal type of client group changes; the entity id is the group. */
 export const CLIENT_GROUP_EVENT = "_client_group";
@@ -39,7 +39,6 @@ export interface ClientGroup {
   name: string;
   createdAt: string;
   members: Array<{ id: number; login: string; name: string; active: boolean }>;
-  shares: Array<{ type: string; id: number; sharedAt: string; sharedBy: number | null }>;
 }
 
 export interface Invite {
@@ -168,9 +167,7 @@ export class ClientService {
     const r = await this.pool.query(
       `SELECT g.id, g.project_id, g.name, g.created_at,
          coalesce((SELECT json_agg(json_build_object('id', u.id, 'login', u.login, 'name', u.name, 'active', u.active) ORDER BY u.login)
-                   FROM client_group_members m JOIN users u ON u.id = m.user_id WHERE m.group_id = g.id), '[]') AS members,
-         coalesce((SELECT json_agg(json_build_object('type', s.entity_type, 'id', s.entity_id, 'sharedAt', s.shared_at, 'sharedBy', s.shared_by) ORDER BY s.shared_at, s.entity_id)
-                   FROM client_shares s WHERE s.group_id = g.id), '[]') AS shares
+                   FROM client_group_members m JOIN users u ON u.id = m.user_id WHERE m.group_id = g.id), '[]') AS members
        FROM client_groups g WHERE ($1::bigint IS NULL OR g.project_id = $1) ORDER BY g.project_id, g.name, g.id`,
       [projectId ?? null],
     );
@@ -179,13 +176,7 @@ export class ClientService {
       project: Number(row.project_id),
       name: row.name as string,
       createdAt: iso(row.created_at)!,
-      members: (row.members as ClientGroup["members"]).map((m) => ({ ...m, id: Number(m.id) })),
-      shares: (row.shares as Array<{ type: string; id: number; sharedAt: string; sharedBy: number | null }>).map((s) => ({
-        type: s.type,
-        id: Number(s.id),
-        sharedAt: iso(s.sharedAt)!,
-        sharedBy: s.sharedBy === null ? null : Number(s.sharedBy),
-      })),
+      members: (row.members as ClientGroup["members"]).map((m) => ({ ...m, id: Number(m.id) }))
     }));
   }
 
@@ -218,13 +209,12 @@ export class ClientService {
     return this.getGroup(id);
   }
 
-  /** Deletes a group with its members and shares: its clients lose what it shared at their next request. */
+  /** Deletes a group with its members: its clients lose the project's client site at their next request. */
   async deleteGroup(id: number, actorId: number | null): Promise<void> {
     await this.inGroup(id, async (c, g) => {
       const members = (await c.query("SELECT user_id FROM client_group_members WHERE group_id = $1 ORDER BY user_id", [id])).rows.map((r) => Number(r.user_id));
-      const shares = (await c.query("SELECT entity_type AS type, entity_id AS id FROM client_shares WHERE group_id = $1 ORDER BY entity_type, entity_id", [id])).rows.map((r) => ({ type: r.type, id: Number(r.id) }));
       await c.query("DELETE FROM client_groups WHERE id = $1", [id]);
-      await journalGroup(c, actorId, id, g.projectId, "delete", { name: [g.name, null], ...(members.length ? { members } : {}), ...(shares.length ? { shares } : {}) });
+      await journalGroup(c, actorId, id, g.projectId, "delete", { name: [g.name, null], ...(members.length ? { members } : {}) });
     });
   }
 
@@ -243,34 +233,6 @@ export class ClientService {
     await this.inGroup(id, async (c, g) => {
       const r = await c.query("DELETE FROM client_group_members WHERE group_id = $1 AND user_id = $2", [id, userId]);
       if (r.rowCount) await journalGroup(c, actorId, id, g.projectId, "update", { memberRemoved: userId });
-    });
-    return this.getGroup(id);
-  }
-
-  /**
-   * Shares a container record with a group: a configured container type, a live record, in the group's project. Sharing
-   * it again changes nothing.
-   */
-  async share(id: number, type: string, recordId: number, schema: LoadedSchema, sharing: ResolvedSharing, actorId: number | null): Promise<ClientGroup> {
-    if (!sharing.containers.has(type)) {
-      const known = [...sharing.containers.keys()];
-      throw new ClientError(400, `"${type}" cannot be shared with clients${known.length ? `; shareable types: ${known.join(", ")}` : " (client.sharing lists no container type)"}`);
-    }
-    const meta = schema.types.get(type)!;
-    await this.inGroup(id, async (c, g) => {
-      const rec = await c.query(`SELECT project_id FROM "${meta.table}" WHERE id = $1 AND deleted_at IS NULL`, [recordId]);
-      if (!rec.rowCount) throw new ClientError(404, `no ${type} ${recordId}`);
-      if (Number(rec.rows[0].project_id) !== g.projectId) throw new ClientError(400, `${type} ${recordId} is not in the group's project`);
-      const r = await c.query("INSERT INTO client_shares (group_id, entity_type, entity_id, shared_by) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING", [id, type, recordId, actorId]);
-      if (r.rowCount) await journalGroup(c, actorId, id, g.projectId, "update", { shareAdded: { type, id: recordId } });
-    });
-    return this.getGroup(id);
-  }
-
-  async unshare(id: number, type: string, recordId: number, actorId: number | null): Promise<ClientGroup> {
-    await this.inGroup(id, async (c, g) => {
-      const r = await c.query("DELETE FROM client_shares WHERE group_id = $1 AND entity_type = $2 AND entity_id = $3", [id, type, recordId]);
-      if (r.rowCount) await journalGroup(c, actorId, id, g.projectId, "update", { shareRemoved: { type, id: recordId } });
     });
     return this.getGroup(id);
   }

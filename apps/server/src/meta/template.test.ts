@@ -14,7 +14,7 @@ const readTemplate = () => readJson("../../../../templates/production-schema.jso
 const readPreviousTemplate = () => readJson("./fixtures/production-schema-0044.json");
 const ADDED_LISTS: string[] = [];
 const ADDED_TYPES: string[] = ["task_template", "task_template_item", "booking"]; // ADR-0058, ADR-0064
-const ADDED_FIELDS: string[] = ["version.client_status", "note.links", "project.banner", "task.dependency_terms", "task.milestone", "task.pauses", "time_log.cost", "project.budget", "shot.budget", "asset.budget", ...["shot", "asset", "task"].flatMap((t) => [`${t}.latest_version_code`, `${t}.latest_version_status`, `${t}.latest_version`])]; // ADR-0099: client decision; ADR-0097: latest version link; ADR-0096: latest version query fields; ADR-0088: money fields; ADR-0067: several links per note; ADR-0071: split tasks; ADR-0075: dependency types, milestones; ADR-0078: project banner
+const ADDED_FIELDS: string[] = ["playlist.client_review", "version.client_status", "note.links", "project.banner", "task.dependency_terms", "task.milestone", "task.pauses", "time_log.cost", "project.budget", "shot.budget", "asset.budget", ...["shot", "asset", "task"].flatMap((t) => [`${t}.latest_version_code`, `${t}.latest_version_status`, `${t}.latest_version`])]; // ADR-0098: client site flag; ADR-0099: client decision; ADR-0097: latest version link; ADR-0096: latest version query fields; ADR-0088: money fields; ADR-0067: several links per note; ADR-0071: split tasks; ADR-0075: dependency types, milestones; ADR-0078: project banner
 // Types switched on in new projects since: an import adds, it does not change an existing type's switch, so an upgraded
 // server keeps it off until an administrator turns it on.
 const SWITCHED_ON: string[] = ["time_log"]; // ADR-0059

@@ -11457,7 +11457,7 @@ button.ct-badge {
   }
 }
 
-/* --- Clients (ADR-0098): the admin section and "Send to client" ------------------------------------------------ */
+/* --- Clients (ADR-0098): the admin section ------------------------------------------------------------------------- */
 
 .ct-clients__block {
   margin-block-end: 2rem;
@@ -11522,78 +11522,34 @@ button.ct-badge {
   margin-inline-start: 1.75rem;
 }
 
-.ct-record__clients-button--shared {
-  color: var(--ct-text);
-  border-color: var(--ct-accent);
+.ct-clients__onsite {
+  margin: var(--ct-space-3) 0 var(--ct-space-4);
+  padding: var(--ct-space-2) var(--ct-space-3);
+  border: 1px solid var(--ct-border);
+  border-radius: var(--ct-radius);
 }
 
-.ct-send-client {
-  display: grid;
-  gap: var(--ct-space-3);
-  min-width: min(30rem, 100%);
+.ct-clients__onsite-title {
+  margin: 0 0 var(--ct-space-1);
+  font-size: var(--ct-text-sm);
+  font-weight: 600;
 }
 
-.ct-send-client__project {
+.ct-clients__onsite p {
+  margin: 0 0 var(--ct-space-1);
+}
+
+.ct-clients__share .ct-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--ct-touch);
+}
+
+.ct-clients__flag {
   display: grid;
   gap: var(--ct-space-1);
-}
-
-.ct-send-client__project-name {
-  margin: 0;
-  font-size: var(--ct-text-sm);
-  font-weight: 600;
-  color: var(--ct-muted);
-}
-
-.ct-send-client__group {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--ct-space-2);
-  min-height: var(--ct-touch);
-  padding: var(--ct-space-1) 0;
-  cursor: pointer;
-}
-
-.ct-send-client__group input {
-  margin-block-start: 0.2rem;
-}
-
-.ct-send-client__text {
-  display: grid;
-  min-width: 0;
-}
-
-.ct-send-client__name {
-  font-weight: 600;
-}
-
-.ct-send-client__members,
-.ct-send-client__when {
-  font-size: var(--ct-text-sm);
-  overflow-wrap: anywhere;
-}
-
-.ct-send-client__when--off {
-  color: var(--ct-danger);
-}
-
-.ct-send-client__new {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--ct-space-2);
-}
-
-.ct-send-client__new .ct-input {
-  flex: 1 1 12rem;
-  width: auto;
-}
-
-/* On a phone the head's button keeps its icon only, as "Open in" does. */
-@media (max-width: 40rem) {
-  .ct-record__clients-button .ct-tool__text {
-    display: none;
-  }
+  margin-block-end: var(--ct-space-2);
+  max-width: 24rem;
 }
 
 .ct-clients__title {

@@ -11,6 +11,8 @@ export interface ResolvedContainer {
   /** The ordered list field whose records are shared along. */
   items: string;
   itemType: string;
+  /** The stored checkbox that puts a container on the client site for its project's client groups. */
+  flag: string;
   fields: ReadonlySet<string>;
 }
 
@@ -102,12 +104,24 @@ export function resolveSharing(schema: LoadedSchema, config: ClientSharing): Res
       problems.push(`${c.type}.${c.items}: its type "${targets[0]}" is not listed in items`);
       continue;
     }
-    containers.set(c.type, { type: c.type, items: c.items, itemType: targets[0]!, fields: fieldsOf(c.type, c.fields) });
+    // The flag is ordinary data (a grid cell, bulk edit, automation, CLI): it must be stored, so a value is what a
+    // studio user set, never derived from data they cannot see.
+    const flag = type.fields.get(c.flag);
+    if (!flag || flag.builtin || flag.def.type !== "checkbox" || flag.def.computed || (flag.storage.kind !== "json" && flag.storage.kind !== "column")) {
+      problems.push(`${c.type}.${c.flag}: not a stored checkbox field`);
+      continue;
+    }
+    containers.set(c.type, { type: c.type, items: c.items, itemType: targets[0]!, flag: c.flag, fields: fieldsOf(c.type, c.fields) });
   }
   const project = schema.types.has(PROJECT_TYPE) ? fieldsOf(PROJECT_TYPE, config.project.fields) : new Set<string>();
   const decisions = new Map<string, ResolvedDecision>();
   for (const [t, x] of Object.entries(config.items)) {
     if (!x.decision || !items.has(t)) continue;
+    // A client never writes what puts a record on its own site.
+    if (containers.get(t)?.flag === x.decision.field) {
+      problems.push(`items.${t}.decision: "${x.decision.field}" is the client site flag of ${t}`);
+      continue;
+    }
     const d = resolveDecision(schema, t, x.decision, problems);
     if (d) decisions.set(t, d);
   }

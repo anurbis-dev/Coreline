@@ -45,7 +45,7 @@ export const STARTER_FILTER_SECTIONS: Record<string, Array<{ field: string; buck
   asset: [{ field: "status" }, { field: "asset_type" }, { field: "tags" }],
   task: [{ field: "status" }, { field: "entity:shot>sequence>episode" }, { field: "entity:asset>asset_type" }, { field: "step" }, { field: "assignees" }, { field: "due", bucket: "week" }, { field: "tags" }],
   version: [{ field: "status" }, { field: "entity:shot>sequence>episode" }, { field: "artist" }, { field: "task.step" }, { field: "tags" }],
-  playlist: [{ field: "status" }, { field: "owner" }],
+  playlist: [{ field: "status" }, { field: "owner" }, { field: "client_review" }],
   note: [{ field: "status" }, { field: "author" }, { field: "note_type" }],
 };
 

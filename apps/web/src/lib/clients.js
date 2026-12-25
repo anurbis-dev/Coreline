@@ -1,7 +1,8 @@
-// Client accounts, client groups and shares as the studio's screens use them (ADR-0098): an account's invite state,
-// which groups share a record, the share and unshare calls a "Send to client" dialog makes, and the client sharing
-// setting's editor model. Nothing here names a playlist or a version: containers come from the setting (rule 1).
-// The loads at the end are cached per page view and dropped after a change made here.
+// Client accounts and client groups as the studio's screens use them (ADR-0098): an account's invite state, the
+// containers on a project's client site (those whose flag field is on: ordinary data, set in the grid or on the record
+// page like any field), and the client sharing setting's editor model. Nothing here names a playlist or a version:
+// containers and their flag come from the setting (rule 1). The loads at the end are cached per page view and dropped
+// after a change made here.
 
 import { api } from "./api.js";
 import { onSessionChange } from "./session.js";
@@ -10,17 +11,14 @@ import { onSessionChange } from "./session.js";
  * @typedef {{ id: number, login: string, name: string, email: string | null, active: boolean, kind?: string }} ClientUser
  * @typedef {{ user: ClientUser, createdAt: string, lastSignInAt: string | null, invite: { expiresAt: string } | null,
  *   groups: { id: number, name: string, project: number }[] }} ClientAccount
- * @typedef {{ type: string, id: number, sharedAt: string, sharedBy: number | null }} Share
  * @typedef {{ id: number, project: number, name: string, createdAt: string,
- *   members: { id: number, login: string, name: string, active: boolean }[], shares: Share[] }} ClientGroup
- * @typedef {{ type: string, items: string, itemType: string, fields: string[] }} SharedContainer
+ *   members: { id: number, login: string, name: string, active: boolean }[] }} ClientGroup
+ * @typedef {{ type: string, items: string, itemType: string, flag: string, fields: string[] }} SharedContainer
  * @typedef {{ containers: SharedContainer[], items: Record<string, { fields: string[] }>, project: { fields: string[] }, problems: string[] }} ResolvedSharing
  *   the setting as GET /admin/client-sharing resolves it against the schema now
  * @typedef {{ field: string, approve: string, changes: string } | null} DecisionSetting
- * @typedef {{ containers: { type: string, items: string, fields: string[] }[], items: Record<string, { fields: string[], decision?: DecisionSetting }>, project: { fields: string[] }, notes?: Record<string, unknown> | null }} SharingSetting
+ * @typedef {{ containers: { type: string, items: string, flag: string, fields: string[] }[], items: Record<string, { fields: string[], decision?: DecisionSetting }>, project: { fields: string[] }, notes?: Record<string, unknown> | null }} SharingSetting
  *   the stored setting `client.sharing`
- * @typedef {{ type: string, id: number, projectId: number }} RecordRef
- * @typedef {{ group: ClientGroup, record: RecordRef, op: "share" | "unshare" }} ShareChange
  * @typedef {"deactivated" | "pending" | "signedIn" | "expired"} InviteState
  * @typedef {import("./schema.js").Schema} Schema
  * @typedef {import("./schema.js").EntityType} EntityType
@@ -41,76 +39,16 @@ export function inviteState(a, now) {
   return a.lastSignInAt ? "signedIn" : "expired";
 }
 
-/** @param {RecordRef} r */
-const refKey = (r) => `${r.type}:${r.id}`;
-
 /**
- * Whether a group shares a record.
- * @param {ClientGroup} g
- * @param {{ type: string, id: number }} r
+ * The filter for the containers on a project's client site: the flag is on, in that project. The server's scope adds
+ * that the record is live (a query reads live records only).
+ * @param {SharedContainer} c
+ * @param {number} project
  */
-export const shares = (g, r) => g.shares.some((s) => s.type === r.type && s.id === r.id);
+export const onSiteFilter = (c, project) => ({ and: [{ field: "project", op: "is", value: { type: "project", id: project } }, { field: c.flag, op: "is", value: true }] });
 
 /**
- * The groups that share a record, by name.
- * @param {readonly ClientGroup[]} groups
- * @param {{ type: string, id: number }} r
- */
-export function sharedWith(groups, r) {
-  return groups.filter((g) => shares(g, r)).sort((a, b) => a.name.localeCompare(b.name));
-}
-
-/**
- * For each group, how many of the records it can take (those of its own project) it shares, and of how many.
- * `state` is what its check box shows: all, none or some (indeterminate).
- * @param {readonly ClientGroup[]} groups
- * @param {readonly RecordRef[]} records
- * @returns {Map<number, { shared: number, of: number, state: "all" | "none" | "some" }>}
- */
-export function shareStates(groups, records) {
-  const out = new Map();
-  for (const g of groups) {
-    const mine = records.filter((r) => r.projectId === g.project);
-    const shared = mine.filter((r) => shares(g, r)).length;
-    out.set(g.id, { shared, of: mine.length, state: shared === 0 ? "none" : shared === mine.length ? "all" : "some" });
-  }
-  return out;
-}
-
-/**
- * The calls that make each group's shares match what was chosen: true shares every record of the group's project with
- * it, false unshares them, null (an indeterminate box left alone) changes nothing. A record is shared only with groups
- * of its own project; the server refuses anything else.
- * @param {readonly ClientGroup[]} groups
- * @param {readonly RecordRef[]} records
- * @param {ReadonlyMap<number, boolean | null>} chosen by group id
- * @returns {ShareChange[]}
- */
-export function shareChanges(groups, records, chosen) {
-  /** @type {ShareChange[]} */
-  const out = [];
-  const seen = new Set();
-  for (const g of groups) {
-    const want = chosen.get(g.id);
-    if (want === null || want === undefined) continue;
-    for (const record of records) {
-      if (record.projectId !== g.project || seen.has(`${g.id}|${refKey(record)}`)) continue;
-      seen.add(`${g.id}|${refKey(record)}`);
-      if (want && !shares(g, record)) out.push({ group: g, record, op: "share" });
-      if (!want && shares(g, record)) out.push({ group: g, record, op: "unshare" });
-    }
-  }
-  return out;
-}
-
-/**
- * The server path of one change.
- * @param {ShareChange} c
- */
-export const sharePath = (c) => `/admin/client-groups/${c.group.id}/shares/${c.record.type}/${c.record.id}`;
-
-/**
- * Whether records of a type can be sent to clients: the type is a container of the resolved setting.
+ * Whether records of a type can be on the client site: the type is a container of the resolved setting.
  * @param {ResolvedSharing | null | undefined} sharing
  * @param {string} typeKey
  */
@@ -134,6 +72,16 @@ export function clientReadable(f) {
  * @param {EntityType | undefined} type
  */
 export const readableFields = (type) => (type ? type.fields.filter(clientReadable) : []);
+
+/**
+ * The fields of a type that can be its client site flag, as the server decides: stored checkboxes (not built in, not
+ * computed). `client_review` ("Show on client site" in the starter template) first.
+ * @param {EntityType | undefined} type
+ */
+export function flagCandidates(type) {
+  const out = (type?.fields ?? []).filter((f) => f.type === "checkbox" && !f.builtin && !f.computed);
+  return out.sort((a, b) => Number(b.key === "client_review") - Number(a.key === "client_review"));
+}
 
 /**
  * What can be a container: a stored list of links (multi_entity) of a project type to one other project type. Each is
@@ -172,7 +120,7 @@ export function sharingSetting(draft, schema) {
   for (const c of draft.containers) {
     if (seen.has(c.type)) continue;
     seen.add(c.type);
-    containers.push({ type: c.type, items: c.items, fields: [...c.fields] });
+    containers.push({ type: c.type, items: c.items, flag: c.flag, fields: [...c.fields] });
     const field = schema.entityTypes.find((x) => x.key === c.type)?.fields.find((f) => f.key === c.items);
     const target = (field?.targets ?? field?.settings?.targets ?? [])[0];
     const decision = target ? draft.items[target]?.decision : undefined;
@@ -195,34 +143,19 @@ export function readableKeys(keys, type) {
 }
 
 // --- Loads --------------------------------------------------------------------------------------
-// The last answer stays known while a newer one loads, so a button drawn from it never flips to a wrong state during a
-// refresh (docs/ui-states.md, rule 9). Only a change made on this page announces itself (CLIENT_SHARES_EVENT); a load
-// that finishes is picked up by whoever asked for it.
 
 /** @type {Promise<ResolvedSharing> | null} */
 let sharingLoad = null;
-/** @type {ResolvedSharing | null} */
-let sharingKnown = null;
-/** @type {Map<number, Promise<ClientGroup[]>>} */
-const groupLoads = new Map();
-/** @type {Map<number, ClientGroup[]>} */
-const groupsKnown = new Map();
 
-// Another person may see other groups: nothing known is kept.
+// Another person may not be an administrator: nothing known is kept.
 onSessionChange(() => {
   sharingLoad = null;
-  sharingKnown = null;
-  groupLoads.clear();
-  groupsKnown.clear();
 });
 
 /** The resolved sharing setting (administrators only), loaded once. @returns {Promise<ResolvedSharing>} */
 export function loadClientSharing() {
   if (!sharingLoad) {
-    const load = api("GET", "/admin/client-sharing").then((/** @type {ResolvedSharing} */ s) => {
-      if (sharingLoad === load) sharingKnown = s;
-      return s;
-    });
+    const load = api("GET", "/admin/client-sharing");
     load.catch(() => {
       if (sharingLoad === load) sharingLoad = null;
     });
@@ -231,57 +164,7 @@ export function loadClientSharing() {
   return sharingLoad;
 }
 
-/** The sharing setting when it was loaded already, else null; for menus drawn at once. */
-export const knownClientSharing = () => sharingKnown;
-
-/** After the setting changed here: the next ask reads it again; until then the last answer stays known. */
+/** After the setting changed here: the next ask reads it again. */
 export function forgetClientSharing() {
   sharingLoad = null;
 }
-
-/**
- * A project's client groups with their members and shares (administrators only), loaded once per project; `fresh`
- * reads them again (another administrator may have changed them) while the last answer stays known.
- * @param {number} project
- * @param {boolean} [fresh]
- * @returns {Promise<ClientGroup[]>}
- */
-export function loadClientGroups(project, fresh = false) {
-  let load = fresh ? undefined : groupLoads.get(project);
-  if (!load) {
-    const next = api("GET", `/admin/client-groups?project=${project}`).then((/** @type {{ groups: ClientGroup[] }} */ d) => {
-      if (groupLoads.get(project) === next) groupsKnown.set(project, d.groups);
-      return d.groups;
-    });
-    next.catch(() => {
-      if (groupLoads.get(project) === next) groupLoads.delete(project);
-    });
-    groupLoads.set(project, next);
-    load = next;
-  }
-  return load;
-}
-
-/** The last loaded groups of a project, or null. @param {number} project */
-export const knownClientGroups = (project) => groupsKnown.get(project) ?? null;
-
-/**
- * After groups or shares changed on this page: the next ask reads them again, and whoever shows them is told.
- * @param {number} [project] one project, or all
- */
-export function forgetClientGroups(project) {
-  if (project === undefined) groupLoads.clear();
-  else groupLoads.delete(project);
-  announceClientShares(project);
-}
-
-/**
- * Tells whoever shows a project's groups that they changed and were read again here.
- * @param {number} [project] one project, or all
- */
-export function announceClientShares(project) {
-  if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent(CLIENT_SHARES_EVENT, { detail: { project: project ?? null } }));
-}
-
-/** Fired on `window` when shares or groups changed from this page; `detail.project` is null for all projects. */
-export const CLIENT_SHARES_EVENT = "ct-client-shares";

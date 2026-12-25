@@ -1,14 +1,16 @@
-// A client account's access (ADR-0098): never compiled from roles, only from what is shared with its client groups.
+// A client account's access (ADR-0098): never compiled from roles, only from what is on the client site of its client
+// groups' projects. A container is on the site while it is live and its flag field (named in `client.sharing`, a
+// stored checkbox such as `playlist.client_review`) is on: ordinary data, set like any field (amendment of 2026-12-25).
 // The scope is read per request as explicit id lists, so every path that takes an Access is limited without knowing
-// about clients, and a list edit or a Trash move of a shared container shows at the next request.
+// about clients, and a flag edit, a list edit or a Trash move shows at the next request.
 
 import type pg from "pg";
 import { validateFilter, type EntityRef, type EntityTypeDef, type ResolvedFilter } from "@coreline/shared";
 import { PROJECT_TYPE, tableFor, type EntityTypeMeta, type FieldMeta, type LoadedSchema } from "../meta/meta.ts";
 import type { User } from "../auth/auth.ts";
 import type { Access } from "../auth/permissions.ts";
-import { rowToRecord, selectColumns } from "../data/records.ts";
-import type { ResolvedSharing } from "./config.ts";
+import { rowToRecord, selectColumns, type StoredRecord } from "../data/records.ts";
+import type { ResolvedContainer, ResolvedSharing } from "./config.ts";
 
 export interface ClientGroupRef {
   id: number;
@@ -22,8 +24,9 @@ export interface SharedContainer {
   projectId: number;
   /** Item ids in list order, only live ones of the container's project. */
   items: number[];
-  /** The first time any of the client's groups got it. */
+  /** When its flag was last turned on (the journal), else when it was created. */
   sharedAt: string;
+  /** The client's groups that see it: every one of its project. */
   groups: number[];
 }
 
@@ -36,7 +39,69 @@ export interface ClientScope {
   projects: number[];
 }
 
+/** A container on the client site, as read for the scope or for the studio. */
+export interface OnSiteContainer {
+  spec: ResolvedContainer;
+  record: StoredRecord;
+  projectId: number;
+  sharedAt: string;
+}
+
 const IN_CHUNK = 1000;
+
+/** SQL for "the flag is on" of a container type, on the type's own table (no alias). */
+function flagSql(type: EntityTypeMeta, flag: string): string | null {
+  const f = type.fields.get(flag);
+  if (!f) return null;
+  if (f.storage.kind === "column") return `"${f.storage.column}" IS TRUE`;
+  if (f.storage.kind === "json") return `data -> '${flag.replace(/'/g, "''")}' = 'true'::jsonb`;
+  return null;
+}
+
+/**
+ * The live containers on the client site in the given projects, per configured container type: flag on, in one of the
+ * projects, and the flag field used in that project (a field switched off in a project shows nothing there, because
+ * nobody there can see or clear it). Ordered by when they were put on the site, then by type and id.
+ */
+export async function containersOnSite(db: pg.Pool | pg.ClientBase, schema: LoadedSchema, sharing: ResolvedSharing, projects: readonly number[], only?: { type: string; id: number }): Promise<OnSiteContainer[]> {
+  const out: OnSiteContainer[] = [];
+  if (!projects.length) return out;
+  for (const spec of sharing.containers.values()) {
+    if (only && only.type !== spec.type) continue;
+    const type = schema.types.get(spec.type);
+    const cond = type && flagSql(type, spec.flag);
+    if (!type || !cond) continue;
+    const r = await db.query(
+      `SELECT ${selectColumns(type)} FROM "${type.table}" WHERE project_id = ANY($1::bigint[]) AND deleted_at IS NULL AND ${cond}${only ? " AND id = $2" : ""}`,
+      only ? [projects, only.id] : [projects],
+    );
+    const live = r.rows
+      .map((row) => rowToRecord(type, row))
+      .filter((rec) => rec.projectId !== null && schema.enabledIn(rec.projectId, type.key) && schema.fieldEnabledIn(rec.projectId, type.key, spec.flag));
+    if (!live.length) continue;
+    // When the flag last changed (it is on now, so that change turned it on); a record created with it on has its
+    // create event, which lists every field set.
+    const at = new Map<number, string>();
+    const ids = live.map((x) => x.id);
+    for (let i = 0; i < ids.length; i += IN_CHUNK) {
+      const ev = await db.query(
+        `SELECT DISTINCT ON (entity_id) entity_id, created_at FROM events
+         WHERE entity_type = $1 AND entity_id = ANY($2::bigint[]) AND op IN ('create', 'update') AND changes ? $3
+         ORDER BY entity_id, seq DESC`,
+        [type.key, ids.slice(i, i + IN_CHUNK), spec.flag],
+      );
+      for (const e of ev.rows) at.set(Number(e.entity_id), new Date(e.created_at).toISOString());
+    }
+    for (const rec of live) out.push({ spec, record: rec, projectId: rec.projectId!, sharedAt: at.get(rec.id) ?? new Date(rec.createdAt).toISOString() });
+  }
+  return out.sort((a, b) => a.sharedAt.localeCompare(b.sharedAt) || a.spec.type.localeCompare(b.spec.type) || a.record.id - b.record.id);
+}
+
+/** The item ids a container lists, of its item type, in list order (duplicates and other types left out). */
+export function listedItems(c: OnSiteContainer | { spec: ResolvedContainer; record: StoredRecord }): number[] {
+  const list = Array.isArray(c.record.fields[c.spec.items]) ? (c.record.fields[c.spec.items] as EntityRef[]) : [];
+  return list.filter((x) => x && x.type === c.spec.itemType && Number.isInteger(Number(x.id))).map((x) => Number(x.id));
+}
 
 /** Reads what a client account may see now. */
 export async function loadClientScope(db: pg.Pool | pg.ClientBase, schema: LoadedSchema, sharing: ResolvedSharing, userId: number): Promise<ClientScope> {
@@ -60,46 +125,18 @@ export async function loadClientScope(db: pg.Pool | pg.ClientBase, schema: Loade
   const containers: SharedContainer[] = [];
   if (!groups.length || !sharing.containers.size) return { groups, containers, rows, projects };
 
-  const groupProject = new Map(groups.map((g) => [g.id, g.projectId]));
-  const shares = (
-    await db.query(
-      `SELECT entity_type, entity_id, group_id, shared_at FROM client_shares WHERE group_id = ANY($1::bigint[]) AND entity_type = ANY($2::text[])
-       ORDER BY shared_at, entity_type, entity_id`,
-      [groups.map((g) => g.id), [...sharing.containers.keys()]],
-    )
-  ).rows;
-  // Per container: the groups that share it, and the projects those groups are in.
-  const byKey = new Map<string, { type: string; id: number; sharedAt: string; groups: number[]; projects: Set<number> }>();
-  for (const s of shares) {
-    const key = `${s.entity_type}:${s.entity_id}`;
-    let e = byKey.get(key);
-    if (!e) byKey.set(key, (e = { type: s.entity_type, id: Number(s.entity_id), sharedAt: new Date(s.shared_at).toISOString(), groups: [], projects: new Set() }));
-    e.groups.push(Number(s.group_id));
-    e.projects.add(groupProject.get(Number(s.group_id))!);
-  }
-
+  const onSite = await containersOnSite(db, schema, sharing, projects);
   const itemWanted = new Map<string, Set<number>>();
   const pending: Array<{ c: SharedContainer; itemType: string; listed: number[] }> = [];
-  for (const [typeKey, spec] of sharing.containers) {
-    const wanted = [...byKey.values()].filter((e) => e.type === typeKey);
-    if (!wanted.length) continue;
-    const type = schema.types.get(typeKey)!;
-    const r = await db.query(`SELECT ${selectColumns(type)} FROM "${type.table}" WHERE id = ANY($1::bigint[]) AND deleted_at IS NULL`, [wanted.map((e) => e.id)]);
-    const live = new Map(r.rows.map((row) => [Number(row.id), rowToRecord(type, row)]));
-    for (const e of wanted) {
-      const rec = live.get(e.id);
-      // A share counts only while the container is live and in the project of a group that shares it.
-      if (!rec || rec.projectId === null || !e.projects.has(rec.projectId)) continue;
-      const list = Array.isArray(rec.fields[spec.items]) ? (rec.fields[spec.items] as EntityRef[]) : [];
-      const listed = list.filter((x) => x && x.type === spec.itemType && Number.isInteger(x.id)).map((x) => Number(x.id));
-      const c: SharedContainer = { type: typeKey, id: e.id, projectId: rec.projectId, items: [], sharedAt: e.sharedAt, groups: e.groups.filter((g) => groupProject.get(g) === rec.projectId) };
-      containers.push(c);
-      add(typeKey, e.id);
-      pending.push({ c, itemType: spec.itemType, listed });
-      let w = itemWanted.get(spec.itemType);
-      if (!w) itemWanted.set(spec.itemType, (w = new Set()));
-      for (const id of listed) w.add(id);
-    }
+  for (const o of onSite) {
+    const listed = listedItems(o);
+    const c: SharedContainer = { type: o.spec.type, id: o.record.id, projectId: o.projectId, items: [], sharedAt: o.sharedAt, groups: groups.filter((g) => g.projectId === o.projectId).map((g) => g.id) };
+    containers.push(c);
+    add(o.spec.type, o.record.id);
+    pending.push({ c, itemType: o.spec.itemType, listed });
+    let w = itemWanted.get(o.spec.itemType);
+    if (!w) itemWanted.set(o.spec.itemType, (w = new Set()));
+    for (const id of listed) w.add(id);
   }
   // Items: live, and in the container's own project (a link to another project's record shares nothing).
   const itemProject = new Map<string, Map<number, number | null>>();

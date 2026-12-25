@@ -1,4 +1,5 @@
-// Client review site (ADR-0098): client accounts see only what is shared with their groups, on every path.
+// Client review site (ADR-0098): client accounts see only what is on the client site of their groups' projects (a
+// container whose flag field is on), on every path.
 
 import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
@@ -56,6 +57,11 @@ describe("client review site", { skip: skipWithoutDb }, () => {
   const trash = async (type: string, id: number, op: "delete" | "restore") => {
     const r = await record(type, id);
     await applyBatch(db.pool, await schema(), ids.admin!, [{ op, type, id, version: r.version }]);
+  };
+  /** Ticks or unticks "Show on client site" as a studio user would, through the ordinary batch route. */
+  const onSite = async (id: number, on: boolean, who = "admin") => {
+    const r = await record("playlist", id);
+    return call(who, "POST", "/api/batch", { ops: [{ op: "update", type: "playlist", id, version: r.version, fields: { client_review: on } }] });
   };
 
   before(async () => {
@@ -148,26 +154,31 @@ describe("client review site", { skip: skipWithoutDb }, () => {
     assert.deepEqual(r.body.projects, []);
   });
 
-  test("groups and shares are journaled and checked", async () => {
+  test("groups are journaled and checked; the flag puts a playlist on the site of its own project only", async () => {
     const g = await call("admin", "POST", "/api/admin/client-groups", { project: ids.moon, name: "Acme on Moon" });
     assert.equal(g.status, 201, JSON.stringify(g.body));
     group = g.body.group.id;
+    assert.equal(g.body.group.shares, undefined, "a group stores no shares");
     assert.equal((await call("admin", "PUT", `/api/admin/client-groups/${group}/members/${ids.acme}`)).status, 200);
     // A studio account cannot join a client group.
     assert.equal((await call("admin", "PUT", `/api/admin/client-groups/${group}/members/${ids.ann}`)).status, 400);
-    // Only configured container types, only records of the group's project.
-    assert.equal((await call("admin", "PUT", `/api/admin/client-groups/${group}/shares/version/${versions.v1}`)).status, 400);
-    assert.equal((await call("admin", "PUT", `/api/admin/client-groups/${group}/shares/playlist/${ids.sunList}`)).status, 400);
-    assert.equal((await call("admin", "PUT", `/api/admin/client-groups/${group}/shares/playlist/999999`)).status, 404);
-    const s = await call("admin", "PUT", `/api/admin/client-groups/${group}/shares/playlist/${ids.shared}`);
+    const events = (await db.pool.query("SELECT op FROM events WHERE entity_type = '_client_group' AND entity_id = $1 ORDER BY seq", [group])).rows;
+    assert.deepEqual(events.map((e) => e.op), ["create", "update"]);
+    // The share routes are gone: sharing is the playlist's own field.
+    assert.equal((await call("admin", "PUT", `/api/admin/client-groups/${group}/shares/playlist/${ids.shared}`)).status, 404);
+    // A playlist of another project with the flag on is on that project's site, not on Moon's.
+    assert.equal((await onSite(ids.sunList!, true)).status, 200);
+    assert.deepEqual((await call("acme", "GET", "/api/client/home")).body.projects[0].shared, []);
+    // Only a container type has the flag: a version has no such field.
+    const v = await record("version", versions.v1!);
+    const bad = await call("admin", "POST", "/api/batch", { ops: [{ op: "update", type: "version", id: versions.v1, version: v.version, fields: { client_review: true } }] });
+    assert.equal(bad.status, 400, JSON.stringify(bad.body));
+    // Ticking the box is an ordinary, journaled record change.
+    const s = await onSite(ids.shared!, true);
     assert.equal(s.status, 200, JSON.stringify(s.body));
-    assert.deepEqual(s.body.group.shares.map((x: { type: string; id: number }) => [x.type, x.id]), [["playlist", ids.shared]]);
-    const events = (await db.pool.query("SELECT op, changes FROM events WHERE entity_type = '_client_group' AND entity_id = $1 ORDER BY seq", [group])).rows;
-    assert.deepEqual(events.map((e) => e.op), ["create", "update", "update"]);
-    assert.deepEqual(events[2].changes, { shareAdded: { type: "playlist", id: ids.shared } });
-    // Sharing again writes nothing.
-    await call("admin", "PUT", `/api/admin/client-groups/${group}/shares/playlist/${ids.shared}`);
-    assert.equal((await db.pool.query("SELECT count(*)::int AS n FROM events WHERE entity_type = '_client_group' AND entity_id = $1", [group])).rows[0].n, 3);
+    const ev = (await db.pool.query("SELECT actor_id, changes FROM events WHERE entity_type = 'playlist' AND entity_id = $1 ORDER BY seq DESC LIMIT 1", [ids.shared])).rows[0];
+    assert.deepEqual(ev.changes, { client_review: [false, true] });
+    assert.equal(Number(ev.actor_id), ids.admin);
   });
 
   test("home lists the shared playlist with only the configured fields", async () => {
@@ -181,11 +192,15 @@ describe("client review site", { skip: skipWithoutDb }, () => {
     assert.equal(p.fields.budget, undefined);
     assert.deepEqual(p.shared.map((c: { id: number }) => c.id), [ids.shared]);
     const c = p.shared[0];
+    // "Shared on" is when the box was ticked (the journal).
+    const ticked = (await db.pool.query("SELECT created_at FROM events WHERE entity_type = 'playlist' AND entity_id = $1 ORDER BY seq DESC LIMIT 1", [ids.shared])).rows[0].created_at;
+    assert.equal(c.sharedAt, new Date(ticked).toISOString());
     assert.equal(c.items, 2);
     assert.equal(c.fields.code, "Client dailies");
     assert.equal(c.fields.versions, undefined, "the raw list is never sent");
     assert.equal(c.fields.owner, undefined);
     assert.equal(c.fields.status, undefined);
+    assert.equal(c.fields.client_review, undefined, "the flag itself is not shown to clients");
   });
 
   test("a shared playlist lists its versions in order, with only the configured fields", async () => {
@@ -373,12 +388,18 @@ describe("client review site", { skip: skipWithoutDb }, () => {
 
   test("sharing settings never list links, formulas or finance fields", async () => {
     const bad = await call("admin", "PATCH", "/api/settings", {
-      "client.sharing": { containers: [{ type: "playlist", items: "versions", fields: ["owner"] }], items: { version: { fields: ["code"] } }, project: { fields: ["name", "budget"] } },
+      "client.sharing": { containers: [{ type: "playlist", items: "versions", flag: "client_review", fields: ["owner"] }], items: { version: { fields: ["code"] } }, project: { fields: ["name", "budget"] } },
     });
     assert.equal(bad.status, 400);
     assert.match(bad.body.error.message, /playlist\.owner/);
+    // The flag must be a stored checkbox of the container.
+    const flag = await call("admin", "PATCH", "/api/settings", {
+      "client.sharing": { containers: [{ type: "playlist", items: "versions", flag: "code", fields: ["code"] }], items: { version: { fields: ["code"] } }, project: { fields: ["name"] } },
+    });
+    assert.equal(flag.status, 400);
+    assert.match(flag.body.error.message, /playlist\.code: not a stored checkbox/);
     const good = await call("admin", "PATCH", "/api/settings", {
-      "client.sharing": { containers: [{ type: "playlist", items: "versions", fields: ["code"] }], items: { version: { fields: ["code", "status"] } }, project: { fields: ["name"] } },
+      "client.sharing": { containers: [{ type: "playlist", items: "versions", flag: "client_review", fields: ["code"] }], items: { version: { fields: ["code", "status"] } }, project: { fields: ["name"] } },
     });
     assert.equal(good.status, 200, JSON.stringify(good.body));
     const r = await call("acme", "GET", `/api/client/containers/playlist/${ids.shared}`);
@@ -390,14 +411,53 @@ describe("client review site", { skip: skipWithoutDb }, () => {
     await call("admin", "PATCH", "/api/settings", { "client.sharing": null });
   });
 
-  test("removing a member or unsharing takes effect at the next request", async () => {
-    await call("admin", "DELETE", `/api/admin/client-groups/${group}/shares/playlist/${ids.shared}`);
+  test("removing a member or unticking the box takes effect at the next request", async () => {
+    assert.equal((await onSite(ids.shared!, false)).status, 200);
     assert.equal((await call("acme", "GET", `/api/client/containers/playlist/${ids.shared}`)).status, 404);
-    await call("admin", "PUT", `/api/admin/client-groups/${group}/shares/playlist/${ids.shared}`);
+    assert.deepEqual((await call("acme", "GET", "/api/client/home")).body.projects[0].shared, []);
+    assert.equal((await call("acme", "GET", `/api/records/version/${versions.v1}/files/media`)).status, 404, "its versions leave with it");
+    await onSite(ids.shared!, true);
+    assert.equal((await call("acme", "GET", `/api/client/containers/playlist/${ids.shared}`)).status, 200);
     await call("admin", "DELETE", `/api/admin/client-groups/${group}/members/${ids.acme}`);
     assert.deepEqual((await call("acme", "GET", "/api/client/home")).body.projects, []);
     await call("admin", "PUT", `/api/admin/client-groups/${group}/members/${ids.acme}`);
     assert.equal((await call("acme", "GET", "/api/client/home")).body.projects.length, 1);
+  });
+
+  test("a studio user ticks the box only where their role lets them edit that field; a client never can", async () => {
+    const role = (key: string, edit: string[]) =>
+      call("admin", "PUT", `/api/admin/roles/${key}`, { name: key, rules: [{ entityType: "playlist", ops: ["view", "edit"], fields: { edit } }, { entityType: "project", ops: ["view"] }] });
+    assert.equal((await role("coordinator", ["code", "client_review"])).status, 200);
+    assert.equal((await role("editor", ["code"])).status, 200);
+    for (const [login, key] of [["cora", "coordinator"], ["eddie", "editor"]] as const) {
+      ids[login] = (await auth.createUser({ login, name: login, password: `${login}-password-1` })).id;
+      assert.equal((await call("admin", "POST", `/api/admin/roles/${key}/assignments`, { userId: ids[login] })).status, 200);
+      tokens[login] = (await auth.login(login, `${login}-password-1`))!.token;
+    }
+    // Ann has no role on playlists at all.
+    const denied = await onSite(ids.internal!, true, "ann");
+    assert.notEqual(denied.status, 200, JSON.stringify(denied.body));
+    const editor = await onSite(ids.internal!, true, "eddie");
+    assert.equal(editor.status, 403, JSON.stringify(editor.body));
+    assert.equal((await record("playlist", ids.internal!)).fields.client_review, false);
+    // The editor may still change the fields their role lets them edit.
+    const r = await record("playlist", ids.internal!);
+    assert.equal((await call("eddie", "POST", "/api/batch", { ops: [{ op: "update", type: "playlist", id: ids.internal, version: r.version, fields: { code: "Internal cut" } }] })).status, 200);
+    const coord = await onSite(ids.internal!, true, "cora");
+    assert.equal(coord.status, 200, JSON.stringify(coord.body));
+    assert.deepEqual(new Set((await call("acme", "GET", "/api/client/home")).body.projects[0].shared.map((c: { id: number }) => c.id)), new Set([ids.shared, ids.internal]));
+    assert.equal((await onSite(ids.internal!, false, "cora")).status, 200);
+
+    // A client: the batch route is closed, and its access edits nothing, the flag least of all.
+    assert.equal((await onSite(ids.shared!, false, "acme")).status, 403);
+    const s = await schema();
+    const access = await perms.accessFor((await auth.getUser(ids.acme!))!, s);
+    assert.equal(access.canEditField("playlist", "client_review"), false);
+    const pl = await record("playlist", ids.shared!);
+    await assert.rejects(applyBatch(db.pool, s, ids.acme!, [{ op: "update", type: "playlist", id: ids.shared!, version: pl.version, fields: { client_review: false } }], access));
+    assert.equal((await record("playlist", ids.shared!)).fields.client_review, true);
+    // Nor through the client's own write paths: a playlist is not an item a client decides on.
+    assert.equal((await call("acme", "POST", `/api/client/items/playlist/${ids.shared}/decision`, { decision: "approve" })).status, 404);
   });
 
   test("deactivating a client on the users screen ends its pending invite too", async () => {
@@ -416,11 +476,12 @@ describe("client review site", { skip: skipWithoutDb }, () => {
     assert.equal((await call("acme", "GET", "/api/client/home")).status, 401);
     assert.equal((await db.pool.query("SELECT count(*)::int AS n FROM client_invites WHERE user_id = $1", [ids.acme])).rows[0].n, 0);
     assert.equal((await call("admin", "POST", `/api/admin/clients/${ids.acme}/invite`)).status, 400, "a deactivated account gets no invite");
-    // Deleting the group removes its shares and members with one event.
+    // Deleting the group removes its members with one event; the playlist's flag is the playlist's, and stays.
     assert.equal((await call("admin", "DELETE", `/api/admin/client-groups/${group}`)).status, 200);
     const last = (await db.pool.query("SELECT op, changes FROM events WHERE entity_type = '_client_group' AND entity_id = $1 ORDER BY seq DESC LIMIT 1", [group])).rows[0];
     assert.equal(last.op, "delete");
-    assert.deepEqual(last.changes.shares, [{ type: "playlist", id: ids.shared }]);
+    assert.equal(last.changes.shares, undefined);
+    assert.equal((await record("playlist", ids.shared!)).fields.client_review, true);
   });
 });
 
@@ -454,6 +515,97 @@ describe("client review migration", { skip: skipWithoutDb }, () => {
       const s = (await new AuthService(db.pool).login("boss", "old-password-1"))!;
       assert.equal(s.user.kind, "studio");
       assert.equal(s.user.isAdmin, true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+      await db.drop();
+    }
+  });
+
+  test("0045 turns shares into the client site flag, journaled, and retires client_shares", async () => {
+    const db = await createTestDb({ migrate: false });
+    const dir = await mkdtemp(join(tmpdir(), "coreline-migrations-"));
+    try {
+      for (const name of await readdir(MIGRATIONS_DIR)) if (name < "0045") await cp(join(MIGRATIONS_DIR, name), join(dir, name));
+      const c = await db.pool.connect();
+      let first: Record<string, number> = {};
+      try {
+        await migrate(c, dir);
+      } finally {
+        c.release();
+      }
+      // A server set up from the template before the flag existed.
+      const meta = new MetaService(db.pool);
+      await meta.ensureBuiltins();
+      const doc = JSON.parse(await readFile(new URL("production-schema.json", templates), "utf8"));
+      const playlistType = doc.entityTypes.find((t: { key: string }) => t.key === "playlist");
+      playlistType.fields = playlistType.fields.filter((f: { key: string }) => f.key !== "client_review");
+      await importSchema(db.pool, meta, null, doc);
+      const auth = new AuthService(db.pool);
+      const boss = (await auth.createUser({ login: "boss", name: "Boss", password: "boss-password-1", isAdmin: true })).id;
+      const other = (await auth.createUser({ login: "prod", name: "Producer", password: "prod-password-1", isAdmin: true })).id;
+      const s = await meta.load();
+      assert.equal(s.types.get("playlist")!.fields.has("client_review"), false);
+      const made = await applyBatch(db.pool, s, boss, [
+        { op: "create", type: "project", ref: "m", fields: { name: "Moon", code: "moon" } },
+        { op: "create", type: "project", ref: "s", fields: { name: "Sun", code: "sun" } },
+        { op: "create", type: "playlist", fields: { project: { type: "project", ref: "m" }, code: "Shared twice" } },
+        { op: "create", type: "playlist", fields: { project: { type: "project", ref: "m" }, code: "Shared, in the Trash" } },
+        { op: "create", type: "playlist", fields: { project: { type: "project", ref: "m" }, code: "Not shared" } },
+        { op: "create", type: "playlist", fields: { project: { type: "project", ref: "s" }, code: "Sun, shared by a Moon group" } },
+      ]);
+      const [moon, sun, twice, trashed, plain, foreign] = made.records.map((r) => r!.id);
+      await applyBatch(db.pool, s, boss, [{ op: "delete", type: "playlist", id: trashed!, version: 1 }]);
+      first = { moon: moon!, sun: sun!, twice: twice!, trashed: trashed!, plain: plain!, foreign: foreign! };
+      const client = await db.pool.query("INSERT INTO users (login, name, kind) VALUES ('acme', 'Acme', 'client') RETURNING id");
+      const acme = Number(client.rows[0].id);
+      const groups = await db.pool.query("INSERT INTO client_groups (project_id, name) VALUES ($1, 'A'), ($1, 'B') RETURNING id", [moon]);
+      const [ga, gb] = groups.rows.map((r) => Number(r.id));
+      await db.pool.query("INSERT INTO client_group_members (group_id, user_id) VALUES ($1, $2)", [ga, acme]);
+      await db.pool.query(
+        `INSERT INTO client_shares (group_id, entity_type, entity_id, shared_by, shared_at) VALUES
+           ($1, 'playlist', $3, $5, now() - interval '2 days'), ($2, 'playlist', $3, $6, now() - interval '1 day'),
+           ($1, 'playlist', $4, $5, now()), ($1, 'playlist', $7, $5, now())`,
+        [ga, gb, twice, trashed, boss, other, foreign],
+      );
+      await db.pool.query("INSERT INTO settings (key, value) VALUES ('client.sharing', $1)", [
+        JSON.stringify({ containers: [{ type: "playlist", items: "versions", fields: ["code"] }], items: { version: { fields: ["code"] } }, project: { fields: ["name"] } }),
+      ]);
+      const before = Number((await db.pool.query("SELECT seq FROM journal_counter")).rows[0].seq);
+      const history = (await db.pool.query("SELECT count(*)::int AS n FROM events")).rows[0].n;
+
+      const c2 = await db.pool.connect();
+      try {
+        assert.deepEqual(await migrate(c2), ["0045_client_site_flag.sql"]);
+      } finally {
+        c2.release();
+      }
+      const after = await new MetaService(db.pool).load();
+      const flag = after.types.get("playlist")!.fields.get("client_review")!;
+      assert.equal(flag.def.type, "checkbox");
+      assert.equal(flag.storage.kind, "column");
+      assert.equal(flag.label, "Show on client site");
+      const value = async (id: number) =>
+        (await queryRecords(db.pool, after, { type: "playlist", filter: { field: "id", op: "is", value: id }, limit: 1, includeDeleted: true })).records[0]!.fields.client_review;
+      assert.equal(await value(first.twice!), true);
+      assert.equal(await value(first.trashed!), true, "in the Trash: a restore brings it back to the site");
+      assert.notEqual(await value(first.plain!), true);
+      assert.notEqual(await value(first.foreign!), true, "a share by another project's group never counted");
+      // Journaled: the field as a schema event, each record by whoever shared it first, the setting; nothing rewritten.
+      const events = (await db.pool.query("SELECT tx_seq, actor_id, entity_type, entity_id, op, changes, source FROM events WHERE seq > $1 ORDER BY seq", [before])).rows;
+      assert.deepEqual(events.map((e) => [e.entity_type, e.op, e.source]), [["_schema", "schema", "migration"], ["playlist", "update", "migration"], ["playlist", "update", "migration"], ["_settings", "update", "migration"]]);
+      assert.deepEqual(events[1].changes, { client_review: [false, true] });
+      assert.deepEqual([Number(events[1].entity_id), Number(events[1].actor_id)], [first.twice, boss]);
+      assert.equal(Number(events[1].tx_seq), Number(events[2].tx_seq));
+      assert.equal(events[3].changes["client.sharing"][1].containers[0].flag, "client_review");
+      assert.equal((await db.pool.query("SELECT count(*)::int AS n FROM events WHERE seq <= $1", [before])).rows[0].n, history);
+      assert.equal((await db.pool.query("SELECT to_regclass('client_shares') AS t")).rows[0].t, null);
+      // The client sees exactly what it saw before.
+      const { loadClientScope } = await import("./access.ts");
+      const { resolveSharing } = await import("./config.ts");
+      const { loadSettings } = await import("../settings.ts");
+      const scope = await loadClientScope(db.pool, after, resolveSharing(after, (await loadSettings(db.pool))["client.sharing"]), acme);
+      assert.deepEqual(scope.containers.map((x) => x.id), [first.twice]);
+      assert.deepEqual(scope.containers[0]!.groups, [ga]);
     } finally {
       await rm(dir, { recursive: true, force: true });
       await db.drop();
