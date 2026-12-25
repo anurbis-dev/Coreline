@@ -209,6 +209,90 @@ describe("dashboards (ADR-0074)", { skip: skipWithoutDb }, () => {
     assert.equal((await call("cat", "PATCH", `/api/dashboards/${every.body.id}`, { name: "Every lead 2", roles: ["lead"] })).status, 200);
   });
 
+  test("linked widgets (ADR-0103): follows checked on save, cut per reader, the view read narrowed", async () => {
+    const view = await call("admin", "POST", "/api/views", { entityType: "task", project: ids.p1, name: "All tasks", shared: true, definition: { fields: ["name", "status"] } });
+    assert.equal(view.status, 201, JSON.stringify(view.body));
+    const shots = { key: "shots", display: "grid", read: "view", type: "shot", body: { view: 999 } };
+    const byStatus = { key: "shot_status", display: "pie", read: "aggregate", type: "shot", body: { type: "shot", groupBy: ["status"], aggregates: [{ op: "count" }] } };
+    const tasks = { ...statusBars, key: "tasks", follow: { source: "shots", path: "entity:shot" } };
+    const rows = { key: "task_rows", display: "grid", read: "view", type: "task", body: { view: view.body.id }, follow: { source: "shots", path: "entity:shot" } };
+    const post = (widgets: unknown[], who = "ann") => call(who, "POST", "/api/dashboards", { scope: "project", project: ids.p1, name: "Linked", visibility: "shared", definition: { widgets } });
+    const ok = await post([shots, tasks, rows, byStatus, { ...statusBars, key: "by_shot_status", follow: { source: "shot_status", path: "entity:shot" } }]);
+    assert.equal(ok.status, 201, JSON.stringify(ok.body));
+    const refused = async (widgets: unknown[], re: RegExp) => {
+      const r = await post(widgets);
+      assert.equal(r.status, 400, JSON.stringify(widgets));
+      assert.match(r.body.error?.message ?? "", re);
+    };
+    await refused([tasks], /not a widget of this dashboard/);
+    await refused([shots, { ...tasks, follow: { source: "shots", path: "entity:asset" } }], /leads to "asset", not "shot"/);
+    await refused([shots, { ...tasks, follow: { source: "shots", path: "entity" } }], /several types/);
+    await refused([shots, { ...tasks, follow: { source: "shots", path: "nope" } }], /unknown field/);
+    const kpi = { key: "kpi", display: "kpi", read: "aggregate", type: "task", body: { type: "task", aggregates: [{ op: "count" }] } };
+    await refused([kpi, { ...tasks, follow: { source: "kpi", path: "" } }], /cannot be a source/);
+    await refused([shots, { key: "n", display: "note", read: "none", body: {}, follow: { source: "shots", path: "" } }], /cannot follow/);
+    // A cycle: two grids of the same type following each other.
+    const a = { key: "a", display: "grid", read: "view", type: "shot", body: { view: 1 }, follow: { source: "b", path: "" } };
+    const b = { key: "b", display: "grid", read: "view", type: "shot", body: { view: 2 }, follow: { source: "a", path: "" } };
+    await refused([a, b], /cycle/);
+    // Following itself is not a widget's shape.
+    assert.equal((await post([{ ...shots, follow: { source: "shots", path: "" } }])).status, 400);
+    // The built-in overview takes no follow.
+    assert.equal((await call("admin", "PUT", `/api/projects/${ids.p1}/overview`, { widgets: [shots, tasks] })).status, 400);
+
+    // Bob sees tasks but not shots: the shots grid is left out, and every widget following it with it.
+    const id = ok.body.id as number;
+    const forBob = await call("bob", "GET", `/api/dashboards/${id}`);
+    assert.deepEqual(forBob.body.definition.widgets.map((w: { key: string }) => w.key), []);
+    const forAnn = await call("ann", "GET", `/api/dashboards/${id}`);
+    assert.deepEqual(forAnn.body.definition.widgets.map((w: { key: string }) => w.key), ["shots", "tasks", "task_rows", "shot_status", "by_shot_status"]);
+
+    // The view read takes a narrowing, checked as the reader.
+    const made = await call("admin", "POST", "/api/batch", {
+      ops: [
+        { op: "create", type: "shot", fields: { project: { type: "project", id: ids.p1 }, code: "SH010" } },
+        { op: "create", type: "shot", fields: { project: { type: "project", id: ids.p1 }, code: "SH020" } },
+      ],
+    });
+    assert.equal(made.status, 200, JSON.stringify(made.body));
+    const [s1, s2] = made.body.records.map((r: { id: number }) => r.id);
+    const t = await call("admin", "POST", "/api/batch", {
+      ops: [
+        { op: "create", type: "task", fields: { project: { type: "project", id: ids.p1 }, name: "Anim", entity: { type: "shot", id: s1 } } },
+        { op: "create", type: "task", fields: { project: { type: "project", id: ids.p1 }, name: "Comp", entity: { type: "shot", id: s2 } } },
+      ],
+    });
+    assert.equal(t.status, 200, JSON.stringify(t.body));
+    const narrowed = await call("ann", "POST", "/api/view", { view: view.body.id, project: ids.p1, filter: { field: "entity", op: "in", value: [{ type: "shot", id: s1 }] } });
+    assert.equal(narrowed.status, 200, JSON.stringify(narrowed.body));
+    assert.deepEqual(narrowed.body.records.map((r: { fields: { name: string } }) => r.fields.name), ["Anim"]);
+    assert.equal(JSON.stringify(narrowed.body.filter).includes(`"id":${s1}`), true);
+    // Bob may not filter by a field he cannot see.
+    assert.equal((await call("bob", "POST", "/api/view", { view: view.body.id, filter: { field: "bid", op: "gt", value: 1 } })).status, 400);
+  });
+
+  test("record context (ADR-0103): placeholders need a context type, fit their link, and the list is per type", async () => {
+    const onShot = { ...statusBars, key: "shot_tasks", filter: { field: "entity", op: "is", value: { context: "record" } }, body: { ...statusBars.body, filter: { field: "entity", op: "is", value: { context: "record" } } } };
+    const post = (definition: unknown) => call("ann", "POST", "/api/dashboards", { scope: "project", project: null, name: "Shot page", visibility: "shared", definition });
+    assert.match((await post({ widgets: [onShot] })).body.error?.message ?? "", /about no type/);
+    assert.match((await post({ widgets: [onShot], context: { type: "nope" } })).body.error?.message ?? "", /unknown entity type/);
+    // A placeholder on a link that cannot point at the context type.
+    assert.equal((await post({ widgets: [onShot], context: { type: "sequence" } })).status, 400);
+    const ok = await post({ widgets: [onShot], context: { type: "shot" } });
+    assert.equal(ok.status, 201, JSON.stringify(ok.body));
+    assert.deepEqual(ok.body.definition.context, { type: "shot" });
+    assert.equal(ok.body.context, "shot");
+    // Pages about a record are listed for their type only.
+    assert.ok((await list("ann", `scope=project&project=${ids.p1}&context=shot`)).includes("Shot page"));
+    assert.ok(!(await list("ann", `scope=project&project=${ids.p1}`)).includes("Shot page"));
+    assert.ok(!(await list("ann", `scope=project&project=${ids.p1}&context=asset`)).includes("Shot page"));
+    // Bob cannot see shots: not listed for him, and the widget is not his.
+    assert.ok(!(await list("bob", `scope=project&project=${ids.p1}&context=shot`)).includes("Shot page"));
+    // A record page layout may name the dashboard as a tab.
+    const layout = await call("admin", "PUT", "/api/record-layouts", { entityType: "shot", project: null, role: null, kind: "page", layout: { tabs: ["activity", `dashboard:${ok.body.id}`] } });
+    assert.equal(layout.status, 200, JSON.stringify(layout.body));
+  });
+
   test("a new widget whose key a hidden widget has gets another key", async () => {
     const id = (await call("admin", "POST", "/api/dashboards", { scope: "project", project: ids.p1, name: "Keys", definition: { widgets: [{ ...bidSum, key: "shots" }] } })).body.id as number;
     await db.pool.query("UPDATE dashboards SET owner_id = $1 WHERE id = $2", [users.bob, id]);

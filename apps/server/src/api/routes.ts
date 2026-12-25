@@ -1042,15 +1042,19 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
                 cursor: { type: ["string", "null"] },
                 project: { type: "integer", minimum: 1 },
                 timeZone: TIME_ZONE,
+                // A narrowing and-ed with the view's own filter: a linked widget's selection or record (ADR-0103).
+                filter: { type: "object" },
               },
             },
           },
         },
         async (req) => {
           const access = await accessOf(req);
-          const b = req.body as { view: number; limit?: number; cursor?: string | null; project?: number; timeZone?: string };
+          const b = req.body as { view: number; limit?: number; cursor?: string | null; project?: number; timeZone?: string; filter?: unknown };
           const schema = await schemas.get();
           const read = await viewRead(deps.pool, access, b.view, b.project ?? null);
+          // Checked by the query as the reader against the view's type, like any filter they send (rule 3).
+          if (b.filter !== undefined) read.filter = read.filter ? { and: [read.filter, b.filter] } : b.filter;
           const result = await queryRecords(
             deps.pool,
             schema,

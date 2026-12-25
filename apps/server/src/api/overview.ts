@@ -1,7 +1,7 @@
 // The project overview as data (ADR-0062): widgets that each name an existing read and a display, studio-wide with
 // per-project overrides; and the reads `POST /api/read-many` may run in one request.
 
-import { validateFilter } from "@coreline/shared";
+import { resolveContext, usesContext, validateFilter } from "@coreline/shared";
 import type { Access } from "../auth/permissions.ts";
 
 /** Reads a widget, or a read-many request, may name, and the route each one runs through. */
@@ -34,6 +34,23 @@ export interface Widget {
   grid?: GridPlace;
   /** How the answer is drawn (ADR-0074): display-only, never what is read. */
   options?: Record<string, unknown>;
+  /** The widget this one follows and the link path to its type (ADR-0103); dashboards only. */
+  follow?: Follow;
+}
+
+export interface Follow {
+  source: string;
+  path: string;
+}
+
+/** A follow's link path: dot-separated link fields, each optionally `field:type`, or "" for the same type. */
+const FOLLOW_PATH = /^(?:[a-z][a-z0-9_]{0,39}(?::[a-z][a-z0-9_]{0,39})?(?:\.[a-z][a-z0-9_]{0,39}(?::[a-z][a-z0-9_]{0,39})?){0,3})?$/;
+
+/** A follow's shape (ADR-0103): a widget key and a link path; what it names is checked against the dashboard. */
+export function isFollow(v: unknown): v is Follow {
+  if (v === null || typeof v !== "object" || Array.isArray(v)) return false;
+  const f = v as Record<string, unknown>;
+  return Object.keys(f).every((k) => k === "source" || k === "path") && typeof f.source === "string" && KEY.test(f.source) && typeof f.path === "string" && FOLLOW_PATH.test(f.path);
 }
 
 export interface GridPlace {
@@ -93,7 +110,7 @@ export const EMPTY_OVERVIEW: OverviewSetting = { widgets: [], projects: {} };
 export function isWidget(v: unknown): v is Widget {
   if (v === null || typeof v !== "object" || Array.isArray(v)) return false;
   const o = v as Record<string, unknown>;
-  const allowed = new Set(["key", "display", "read", "body", "title", "titleKey", "type", "filter", "grid", "options"]);
+  const allowed = new Set(["key", "display", "read", "body", "title", "titleKey", "type", "filter", "grid", "options", "follow"]);
   if (Object.keys(o).some((k) => !allowed.has(k))) return false;
   if (typeof o.key !== "string" || !KEY.test(o.key)) return false;
   if (typeof o.display !== "string" || !KEY.test(o.display)) return false;
@@ -105,6 +122,7 @@ export function isWidget(v: unknown): v is Widget {
   if (o.filter !== undefined && o.filter !== null && (typeof o.filter !== "object" || JSON.stringify(o.filter).length > MAX_BODY)) return false;
   if (o.grid !== undefined && !isGridPlace(o.grid)) return false;
   if (o.options !== undefined && !isWidgetOptions(o.options)) return false;
+  if (o.follow !== undefined && (!isFollow(o.follow) || o.follow.source === o.key)) return false;
   // Displays tied to one read (ADR-0074): a saved view's grid, the workload heatmap, and a note that reads nothing.
   const body = o.body as Record<string, unknown>;
   // A grid names its view's type (what the page watches for new rows); the view itself is checked when read.
@@ -206,8 +224,14 @@ export function isOverview(v: unknown): v is OverviewSetting {
   if (!isWidgetList(o.widgets)) return false;
   const p = o.projects;
   if (p === null || typeof p !== "object" || Array.isArray(p)) return false;
-  return Object.entries(p).every(
-    ([id, x]) => /^[1-9]\d{0,15}$/.test(id) && x !== null && typeof x === "object" && Object.keys(x).length === 1 && isWidgetList((x as { widgets?: unknown }).widgets),
+  // Linked widgets are a dashboard's (ADR-0103): the overview, written by many paths, takes no follow.
+  const unlinked = (list: Widget[]) => list.every((w) => w.follow === undefined);
+  return (
+    unlinked(o.widgets) &&
+    Object.entries(p).every(
+      ([id, x]) =>
+        /^[1-9]\d{0,15}$/.test(id) && x !== null && typeof x === "object" && Object.keys(x).length === 1 && isWidgetList((x as { widgets?: unknown }).widgets) && unlinked((x as { widgets: Widget[] }).widgets),
+    )
   );
 }
 
@@ -303,9 +327,31 @@ function bodyOk(schema: Schema, read: WidgetRead, b: Obj): boolean {
   return false;
 }
 
-/** Whether this reader may see everything a widget names: its types, filters and field paths. */
-export function widgetVisible(access: Access, w: Widget): boolean {
+/**
+ * The widget as its reads are checked: the record placeholder (ADR-0103) replaced by a stand-in record of the
+ * dashboard's context type (id 0, so the value is still checked against the link's targets). Null when the widget uses
+ * the placeholder on a dashboard without a context.
+ */
+export function withStandIn(w: Widget, contextType: string | null): Widget | null {
+  if (!usesContext(w)) return w;
+  if (!contextType) return null;
+  const record = { type: contextType, id: 0 };
+  return {
+    ...w,
+    ...(w.filter !== undefined && w.filter !== null ? { filter: resolveContext(w.filter, record) } : {}),
+    ...(w.body.filter !== undefined ? { body: { ...w.body, filter: resolveContext(w.body.filter, record) } } : {}),
+  };
+}
+
+/**
+ * Whether this reader may see everything a widget names: its types, filters and field paths. `contextType`: the
+ * dashboard's record type (ADR-0103), which the record placeholder stands for.
+ */
+export function widgetVisible(access: Access, widget: Widget, contextType: string | null = null): boolean {
   const schema = access.schema;
+  if (contextType !== null && !schema.types.has(contextType)) return false;
+  const w = withStandIn(widget, contextType);
+  if (!w) return false;
   if (w.type !== undefined && (!schema.types.has(w.type) || !filterOk(schema, w.type, w.filter))) return false;
   if (w.type === undefined && w.filter !== undefined && w.filter !== null) return false;
   return bodyOk(schema, w.read, w.body);

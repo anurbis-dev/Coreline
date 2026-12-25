@@ -54,8 +54,8 @@ export interface RecordRef {
 export interface FieldInfo {
   key: string;
   type: string;
-  targets?: string[];
-  computed?: boolean;
+  targets?: readonly string[] | undefined;
+  computed?: boolean | undefined;
 }
 
 /** A field of a type, or undefined when the reader has no such field. */
