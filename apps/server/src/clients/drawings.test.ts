@@ -86,8 +86,8 @@ describe("client drawings", { skip: skipWithoutDb }, () => {
     const pl = ok(
       await call("admin", "POST", "/api/batch", {
         ops: [
-          { op: "create", type: "playlist", fields: { project: { type: "project", id: ids.moon }, code: "Acme", versions: [{ type: "version", id: v.v1 }] } },
-          { op: "create", type: "playlist", fields: { project: { type: "project", id: ids.moon }, code: "Beta", versions: [{ type: "version", id: v.v1 }] } },
+          { op: "create", type: "playlist", fields: { project: { type: "project", id: ids.moon }, code: "Acme", client_review: true, versions: [{ type: "version", id: v.v1 }] } },
+          { op: "create", type: "playlist", fields: { project: { type: "project", id: ids.moon }, code: "Beta", client_review: true, versions: [{ type: "version", id: v.v1 }] } },
         ],
       }),
     );
@@ -98,8 +98,7 @@ describe("client drawings", { skip: skipWithoutDb }, () => {
     ids.betaGroup = ok(await call("admin", "POST", "/api/admin/client-groups", { project: ids.moon, name: "Beta" }), 201).group.id;
     ok(await call("admin", "PUT", `/api/admin/client-groups/${ids.acmeGroup}/members/${ids.acme}`));
     ok(await call("admin", "PUT", `/api/admin/client-groups/${ids.betaGroup}/members/${ids.beta}`));
-    ok(await call("admin", "PUT", `/api/admin/client-groups/${ids.acmeGroup}/shares/playlist/${ids.acmeList}`));
-    ok(await call("admin", "PUT", `/api/admin/client-groups/${ids.betaGroup}/shares/playlist/${ids.betaList}`));
+    // Both lists are on Moon's client site ("Show on client site"); each group writes in its own threads.
   });
   after(async () => {
     await app.close();

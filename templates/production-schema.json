@@ -1530,6 +1530,15 @@
           "required": false,
           "filterable": true,
           "settings": {}
+        },
+        {
+          "key": "client_review",
+          "label": "Show on client site",
+          "type": "checkbox",
+          "required": false,
+          "filterable": true,
+          "description": "On: the playlist and its versions are on the client review site for the client groups of its project.",
+          "settings": {}
         }
       ],
       "thumbnail": [

@@ -28,14 +28,18 @@ export interface ClientNotesSetting {
 }
 
 export interface ClientSharing {
-  containers: Array<{ type: string; items: string; fields: string[] }>;
+  /**
+   * Container types a client can be shown (ADR-0098): `flag` is a stored checkbox of the container; a live container
+   * with it on is on the client site for every client group of its project (amendment of 2026-12-25).
+   */
+  containers: Array<{ type: string; items: string; flag: string; fields: string[] }>;
   items: Record<string, { fields: string[]; decision?: DecisionSetting | null }>;
   project: { fields: string[] };
   notes?: ClientNotesSetting | null;
 }
 
 export const DEFAULT_CLIENT_SHARING: ClientSharing = {
-  containers: [{ type: "playlist", items: "versions", fields: ["code", "date", "description"] }],
+  containers: [{ type: "playlist", items: "versions", flag: "client_review", fields: ["code", "date", "description"] }],
   items: {
     version: {
       fields: ["code", "description", "media", "thumbnail", "version_number", "frames", "first_frame", "last_frame", "fps"],
@@ -60,8 +64,8 @@ export function checkSharingShape(v: unknown): string | null {
   if (extra) return `unknown key "${extra}"`;
   if (!Array.isArray(v.containers) || v.containers.length > 20) return "containers must be a list of at most 20";
   for (const [i, c] of v.containers.entries()) {
-    if (!isObj(c) || Object.keys(c).some((k) => !["type", "items", "fields"].includes(k))) return `containers[${i}] must be { type, items, fields }`;
-    if (!isKey(c.type) || !isKey(c.items) || !keyList(c.fields)) return `containers[${i}] needs a type, an items field and a list of fields`;
+    if (!isObj(c) || Object.keys(c).some((k) => !["type", "items", "flag", "fields"].includes(k))) return `containers[${i}] must be { type, items, flag, fields }`;
+    if (!isKey(c.type) || !isKey(c.items) || !isKey(c.flag) || !keyList(c.fields)) return `containers[${i}] needs a type, an items field, a flag field and a list of fields`;
   }
   if (!isObj(v.items) || Object.keys(v.items).length > 20) return "items must map item types to { fields }";
   for (const [t, x] of Object.entries(v.items)) {

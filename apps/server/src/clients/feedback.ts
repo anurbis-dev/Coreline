@@ -6,14 +6,14 @@
 
 import type pg from "pg";
 import type { EntityRef } from "@coreline/shared";
-import type { LoadedSchema } from "../meta/meta.ts";
+import { PROJECT_TYPE, tableFor, type LoadedSchema } from "../meta/meta.ts";
 import type { User } from "../auth/auth.ts";
 import { PermissionError, type Access } from "../auth/permissions.ts";
 import { applyBatch, type WriteOp, type WriteResult } from "../data/write.ts";
-import { MAX_LIMIT, queryRecords } from "../data/query.ts";
+import { queryRecords } from "../data/query.ts";
 import type { NewEvent } from "../journal.ts";
 import type { ResolvedNotes, ResolvedSharing } from "./config.ts";
-import { clientFeedbackAccess, type ClientScope } from "./access.ts";
+import { clientFeedbackAccess, containersOnSite, listedItems, type ClientScope, type OnSiteContainer } from "./access.ts";
 
 /** Journal entity type of a note joining a client thread (entity = the note). */
 export const CLIENT_NOTE_EVENT = "_client_note";
@@ -485,43 +485,37 @@ export class FeedbackService {
   // --- The studio's side ----------------------------------------------------------------------
 
   /**
-   * The client groups that see the item now: shares of a live container of the item's project whose list holds it, by a
-   * group of that project (the rules of loadClientScope, so the studio is never told about a share no client sees).
+   * The client groups that see the item now: every client group of the item's project, when a container on the client
+   * site there lists it (the rules of loadClientScope, so the studio is never told about a share no client sees).
    */
-  async sharedWith(schema: LoadedSchema, sharing: ResolvedSharing, type: string, id: number, projectId: number | null): Promise<Array<{ id: number; name: string }>> {
-    const kinds = [...sharing.containers.values()].filter((c) => c.itemType === type);
-    if (!kinds.length || projectId === null) return [];
-    const shares = (
-      await this.pool.query(
-        `SELECT s.entity_type, s.entity_id, g.id, g.name FROM client_shares s JOIN client_groups g ON g.id = s.group_id
-         WHERE s.entity_type = ANY($1::text[]) AND g.project_id = $2 ORDER BY g.id`,
-        [kinds.map((k) => k.type), projectId],
-      )
-    ).rows;
-    const out = new Map<number, string>();
-    for (const k of kinds) {
-      const mine = shares.filter((s) => s.entity_type === k.type);
-      const ids = [...new Set(mine.map((s) => Number(s.entity_id)))];
-      for (let i = 0; i < ids.length; i += MAX_LIMIT) {
-        const page = ids.slice(i, i + MAX_LIMIT);
-        const res = await queryRecords(this.pool, schema, { type: k.type, filter: { field: "id", op: "in", value: page }, limit: page.length });
-        for (const rec of res.records) {
-          if (rec.projectId !== projectId) continue;
-          const list = Array.isArray(rec.fields[k.items]) ? (rec.fields[k.items] as EntityRef[]) : [];
-          if (!list.some((x) => x && x.type === type && Number(x.id) === id)) continue;
-          for (const s of mine) if (Number(s.entity_id) === rec.id) out.set(Number(s.id), s.name as string);
-        }
-      }
+  async sharedWith(schema: LoadedSchema, sharing: ResolvedSharing, type: string, id: number, projectId: number | null, known?: Map<number, OnSiteContainer[]>): Promise<Array<{ id: number; name: string }>> {
+    if (projectId === null || ![...sharing.containers.values()].some((c) => c.itemType === type)) return [];
+    // `known` caches a project's containers across the items of one summary (containerFeedback).
+    let all = known?.get(projectId);
+    if (!all) {
+      all = await containersOnSite(this.pool, schema, sharing, [projectId]);
+      known?.set(projectId, all);
     }
-    return [...out].map(([gid, name]) => ({ id: gid, name })).sort((a, b) => a.id - b.id);
+    const onSite = all.filter((c) => c.spec.itemType === type);
+    if (!onSite.some((c) => listedItems(c).includes(id))) return [];
+    return this.projectGroups(projectId);
+  }
+
+  /** The client groups of a live project. */
+  private async projectGroups(projectId: number): Promise<Array<{ id: number; name: string }>> {
+    const r = await this.pool.query(
+      `SELECT g.id, g.name FROM client_groups g JOIN "${tableFor(PROJECT_TYPE)}" p ON p.id = g.project_id AND p.deleted_at IS NULL WHERE g.project_id = $1 ORDER BY g.id`,
+      [projectId],
+    );
+    return r.rows.map((g) => ({ id: Number(g.id), name: g.name as string }));
   }
 
   /** The feedback on an item as a studio reader sees it: every client thread note their rules let them read. */
-  async studioFeedback(schema: LoadedSchema, sharing: ResolvedSharing, access: Access, type: string, id: number) {
+  async studioFeedback(schema: LoadedSchema, sharing: ResolvedSharing, access: Access, type: string, id: number, known?: Map<number, OnSiteContainer[]>) {
     const rec = await readItem(this.pool, schema, type, id, access);
     if (!rec) throw new FeedbackError(404, "not_found", `${type} ${id} does not exist`);
     if (!sharing.items.has(type)) return { enabled: false as const };
-    const groups = await this.sharedWith(schema, sharing, type, id, rec.projectId);
+    const groups = await this.sharedWith(schema, sharing, type, id, rec.projectId, known);
     const groupName = new Map(groups.map((g) => [g.id, g.name]));
     const d = sharing.decisions.get(type);
     let decision: unknown = null;
@@ -611,15 +605,17 @@ export class FeedbackService {
     const list = Array.isArray(rec.fields[spec.items]) ? (rec.fields[spec.items] as EntityRef[]) : [];
     const items = [];
     const refs = list.filter((ref) => ref && ref.type === spec.itemType).slice(0, MAX_CONTAINER_ITEMS);
+    const known = new Map<number, OnSiteContainer[]>();
     for (const ref of refs) {
       try {
-        items.push({ type: ref.type, id: Number(ref.id), ...(await this.studioFeedback(schema, sharing, access, ref.type, Number(ref.id))) });
+        items.push({ type: ref.type, id: Number(ref.id), ...(await this.studioFeedback(schema, sharing, access, ref.type, Number(ref.id), known)) });
       } catch (e) {
         if (!(e instanceof FeedbackError && e.status === 404)) throw e;
       }
     }
-    // The container's own shares, by groups of its project (readItem already read it live).
-    const groups = await this.pool.query("SELECT g.id, g.name FROM client_shares s JOIN client_groups g ON g.id = s.group_id WHERE s.entity_type = $1 AND s.entity_id = $2 AND g.project_id = $3 ORDER BY g.id", [type, id, rec.projectId]);
-    return { container: { type, id }, truncated: refs.length < list.filter((ref) => ref && ref.type === spec.itemType).length, sharedWith: groups.rows.map((g) => ({ id: Number(g.id), name: g.name as string })), items };
+    // Every client group of its project sees it while it is on the client site.
+    const onSite = rec.projectId !== null && (await containersOnSite(this.pool, schema, sharing, [rec.projectId], { only: { type, id } })).length > 0;
+    const sharedWith = onSite ? await this.projectGroups(rec.projectId!) : [];
+    return { container: { type, id }, truncated: refs.length < list.filter((ref) => ref && ref.type === spec.itemType).length, sharedWith, items };
   }
 }

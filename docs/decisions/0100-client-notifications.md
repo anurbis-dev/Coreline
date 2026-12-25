@@ -7,7 +7,7 @@
 
 The owner (2026-12-25): "Добавляя новую версию в плейлист клиент получает уведомление". When the studio adds versions to a playlist a client sees, the client is told. The same applies when the studio replies in the client's thread. Email is still deferred (ADR-0098), so this is in-app: a list with an unread badge in the client site header. It is live over the client channel (ADR-0098 slice 5) and kept, so a client who was away sees it at the next sign-in. Adding ten versions makes one notice, not ten.
 
-Sharing is moving from `client_shares` rows to a field on the playlist (`stage/p48-client-share-field`), so nothing here may depend on how a share is stored.
+Sharing is a field on the playlist ("Show on client site", ADR-0098 amendment of 2026-12-25; `client_shares` was dropped by migration 0045), and nothing here depends on how a share is stored: ticking the box is a container update, unticking hides the list's notices at the next read.
 
 ## Decision
 
