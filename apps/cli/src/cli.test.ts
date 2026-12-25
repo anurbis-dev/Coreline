@@ -1366,6 +1366,18 @@ describe("coreline tasks on the starter setup (ADR-0059)", { skip: skipWithoutDb
     assert.equal(shown.data.by_status.status, 200);
     assert.equal(shown.data.by_status.body.count, 2);
     assert.equal(shown.data.note, undefined);
+    // A follower (ADR-0103): waits for its source's selection, then counts the segment chosen.
+    const follower = { key: "picked", display: "kpi", read: "aggregate", type: "task", body: { type: "task", aggregates: [{ op: "count" }] }, follow: { source: "by_status", path: "" } };
+    await writeFile(file, JSON.stringify({ widgets: [chart, follower] }));
+    const linked = await cli(["dashboards", "create", "--name", "Linked", "--project", String(ids.project), file]);
+    const waits = await cli(["dashboards", "show", String(linked.id), "--data"]);
+    assert.deepEqual(waits.data.picked, { waiting: "selection", source: "by_status" });
+    const statuses = (shown.data.by_status.body.groups as Array<{ by: unknown[]; count: number }>).map((g) => [g.by[0], g.count] as const);
+    const [value, count] = statuses[0]!;
+    const picked = await cli(["dashboards", "show", String(linked.id), "--data", "--sel", `by_status:${JSON.stringify(value)}`]);
+    assert.equal(picked.data.picked.status, 200, JSON.stringify(picked.data.picked));
+    assert.equal(picked.data.picked.body.count, count);
+    assert.equal((await cli(["dashboards", "delete", String(linked.id)])).deleted, linked.id);
     const u = await cli(["dashboards", "update", String(d.id), "--name", "Delivery 2", "--private", "--version", String(d.version)]);
     assert.deepEqual([u.name, u.visibility], ["Delivery 2", "private"]);
     assert.equal((await cli(["dashboards", "delete", String(d.id)])).deleted, d.id);

@@ -8,6 +8,7 @@ import { h } from "../lib/dom.js";
 import { FormError, confirmAction, openForm } from "../lib/form.js";
 import { navigate } from "../lib/router.js";
 import { icon } from "../ui/icons.js";
+import { forgetRecordDashboards } from "./record-dashboard.js";
 
 /**
  * @typedef {import("../lib/dashboards.js").DashboardSummary} DashboardSummary
@@ -34,7 +35,8 @@ export function dashboardTabs(o) {
 /**
  * The dialog that creates a dashboard (with `widgets`, a copy of a page) or changes one. Saving opens the dashboard.
  * @param {{ scope: "project" | "studio", project: number | null, roles: { key: string, name: string }[], dashboard?: import("../lib/dashboards.js").Dashboard | null,
- *   widgets?: Widget[], title?: string }} o
+ *   widgets?: Widget[], title?: string, types?: { key: string, label: string }[] }} o
+ *   `types`: the record types a dashboard may be about (ADR-0103), shown as "Shown on the page of".
  * @returns {Promise<unknown>}
  */
 export function openDashboardSettings(o) {
@@ -70,6 +72,22 @@ export function openDashboardSettings(o) {
         ...(roleOptions.length || d?.visibility === "roles" ? [{ value: "roles", label: t("dashboard.visibility.roles") }] : []),
       ],
     },
+    ...(o.types?.length || d?.definition?.context
+      ? [
+          /** @type {import("../lib/form.js").FormField} */ ({
+            key: "context",
+            label: t("dashboard.context"),
+            type: "select",
+            value: d?.definition?.context?.type ?? "",
+            options: [
+              { value: "", label: t("dashboard.contextNone") },
+              ...(d?.definition?.context && !o.types?.some((x) => x.key === d.definition.context?.type) ? [{ value: d.definition.context.type, label: d.definition.context.type }] : []),
+              ...(o.types ?? []).map((x) => ({ value: x.key, label: x.label })),
+            ],
+            hint: t("dashboard.contextHint"),
+          }),
+        ]
+      : []),
     ...(roleOptions.length ? [/** @type {import("../lib/form.js").FormField} */ ({ key: "roles", label: t("dashboard.roles"), type: "checks", value: d?.roles ?? [], options: roleOptions, hint: t("dashboard.rolesHint") })] : []),
   ];
   return openForm({
@@ -84,9 +102,14 @@ export function openDashboardSettings(o) {
       const same = d !== null && visibility === d.visibility && [...roles].sort().join() === [...d.roles].sort().join();
       // Who sees it is sent only when it changed.
       const body = { name: String(v.name).trim(), ...(same ? {} : { visibility, roles }), ...(o.scope === "project" ? { project } : {}) };
+      // The record type it is about (ADR-0103): part of the definition, sent only when it changed.
+      const type = typeof v.context === "string" && v.context ? v.context : null;
+      const contextOf = (/** @type {Widget[]} */ widgets) => ({ widgets, ...(type ? { context: { type } } : {}) });
+      const contextChanged = d !== null && "context" in v && type !== (d.definition?.context?.type ?? null);
       const saved = d
-        ? await api("PATCH", `/dashboards/${d.id}`, { ...body, version: d.version })
-        : await api("POST", "/dashboards", { scope: o.scope, ...body, definition: { widgets: o.widgets ?? [] } });
+        ? await api("PATCH", `/dashboards/${d.id}`, { ...body, ...(contextChanged ? { definition: contextOf(d.definition.widgets) } : {}), version: d.version })
+        : await api("POST", "/dashboards", { scope: o.scope, ...body, definition: contextOf(o.widgets ?? []) });
+      forgetRecordDashboards();
       navigate(dashboardHref(o.project, saved.id));
       return saved;
     },

@@ -52,6 +52,8 @@ const TAB = /^link:([a-z][a-z0-9_]{0,39}):([a-z][a-z0-9_]{0,39})$/;
 /** Whether a link tab `link:TYPE:FIELD` names a type and a link field targeting `type` that this access can see. */
 function tabVisible(access: Access, type: string, tab: string): boolean {
   if (tab === "activity" || tab === "fields") return true;
+  // A dashboard about this type (ADR-0103), by shape: the page shows it only when the reader gets that dashboard.
+  if (/^dashboard:[1-9]\d{0,15}$/.test(tab)) return true;
   const m = TAB.exec(tab);
   if (!m) return false;
   const field = access.schema.types.get(m[1]!)?.fields.get(m[2]!);
@@ -84,7 +86,7 @@ export function checkLayout(access: Access, type: string, kind: LayoutKind, layo
     if (!isStringList(l.tabs)) throw new ViewError(400, "tabs must be a list of tab keys");
     if (l.tabs.length > LIMITS.tabs) throw new ViewError(400, `at most ${LIMITS.tabs} tabs`);
     for (const tab of l.tabs)
-      if (!tabVisible(access, type, tab)) throw new ViewError(400, `tabs: "${tab}" is not a tab of "${type}" (activity, fields, or link:TYPE:FIELD for a link field to "${type}")`);
+      if (!tabVisible(access, type, tab)) throw new ViewError(400, `tabs: "${tab}" is not a tab of "${type}" (activity, fields, link:TYPE:FIELD for a link field to "${type}", or dashboard:ID)`);
     if (!l.tabs.length) throw new ViewError(400, "tabs must name at least one tab; leave the key out for the usual tabs");
     out.tabs = [...new Set(l.tabs)];
   }

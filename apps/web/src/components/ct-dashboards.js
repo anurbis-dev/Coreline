@@ -4,7 +4,7 @@
 import { t } from "../i18n/index.js";
 import { api } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
-import { copyWidgets, dashboardHref } from "../lib/dashboards.js";
+import { copyWidgets, dashboardHref, withWidgets } from "../lib/dashboards.js";
 import { drawable } from "../lib/overview.js";
 import { navigate } from "../lib/router.js";
 import { loadSchema } from "../lib/schema.js";
@@ -27,6 +27,11 @@ export class CtDashboards extends DashboardPage {
 
   get dashboardId() {
     return this.params.dashboard ? Number(this.params.dashboard) : null;
+  }
+
+  /** A dashboard about a record opened by its address (ADR-0103): its widgets that need the record say so. @override */
+  get contextType() {
+    return this.dashboard?.definition?.context?.type ?? null;
   }
 
   /** @override */
@@ -93,7 +98,7 @@ export class CtDashboards extends DashboardPage {
   }
 
   newDashboard() {
-    void openDashboardSettings({ scope: "studio", project: null, roles: this.roles });
+    void openDashboardSettings({ types: this.contextTypes(), scope: "studio", project: null, roles: this.roles });
   }
 
   /** @override */
@@ -101,9 +106,9 @@ export class CtDashboards extends DashboardPage {
     const d = this.dashboard;
     return [
       this.widgets.length
-        ? h("button", { type: "button", class: "ct-button ct-button--quiet ct-dash__desktop", onclick: () => void openDashboardSettings({ scope: "studio", project: null, roles: this.roles, widgets: copyWidgets(this.widgets), title: t("dashboard.copy") }) }, t("dashboard.copy"))
+        ? h("button", { type: "button", class: "ct-button ct-button--quiet ct-dash__desktop", onclick: () => void openDashboardSettings({ types: this.contextTypes(), scope: "studio", project: null, roles: this.roles, widgets: copyWidgets(this.widgets), title: t("dashboard.copy") }) }, t("dashboard.copy"))
         : null,
-      d?.editable ? h("button", { type: "button", class: "ct-button ct-button--quiet ct-dash__desktop", onclick: () => void openDashboardSettings({ scope: "studio", project: null, roles: this.roles, dashboard: d }) }, t("dashboard.settings")) : null,
+      d?.editable ? h("button", { type: "button", class: "ct-button ct-button--quiet ct-dash__desktop", onclick: () => void openDashboardSettings({ types: this.contextTypes(), scope: "studio", project: null, roles: this.roles, dashboard: d }) }, t("dashboard.settings")) : null,
       d?.editable ? h("button", { type: "button", class: "ct-button ct-button--quiet ct-dash__desktop", onclick: () => deleteDashboard(d, null) }, t("dashboard.delete")) : null,
     ];
   }
@@ -119,7 +124,7 @@ export class CtDashboards extends DashboardPage {
   /** @param {Widget[]} widgets @override */
   async saveWidgets(widgets) {
     if (!this.dashboard) return;
-    await api("PATCH", `/dashboards/${this.dashboard.id}`, { definition: { widgets }, version: this.dashboard.version });
+    await api("PATCH", `/dashboards/${this.dashboard.id}`, { definition: withWidgets(this.dashboard, widgets), version: this.dashboard.version });
     if (this.isConnected) this.reload();
   }
 }

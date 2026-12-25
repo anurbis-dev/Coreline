@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { widgetReadBody } from "./widgets.ts";
+import { followCondition, hasContext, linkedReadBody, prefixFilter, resolveContext, selectionCondition, typesLookup, walkLinkPath, widgetReadBody, type LinkWidget } from "./widgets.ts";
 
 test("a KPI over a date bucket reads only this period and the previous one", () => {
   const body = { type: "task", groupBy: [{ field: "due", bucket: "week" }], aggregates: [{ op: "count" }] };
@@ -22,4 +22,130 @@ test("a workload heatmap reads from its week relative to today (ADR-0074)", () =
   assert.deepEqual(widgetReadBody({ display: "workload", body: { weeks: 4, start: -2, group: 5 } }, "2026-12-23"), { from: "2026-12-09", weeks: 4, group: 5 });
   assert.deepEqual(widgetReadBody({ display: "workload", body: { weeks: 4, start: 1 } }, "2026-12-30"), { from: "2027-01-06", weeks: 4 });
   assert.match(String(widgetReadBody({ display: "workload", body: { weeks: 1 } }).from), /^\d{4}-\d{2}-\d{2}$/);
+});
+
+// Linked widgets and the record context (ADR-0103).
+
+const types = typesLookup([
+  {
+    key: "task",
+    fields: [
+      { key: "id", type: "number" },
+      { key: "status", type: "status" },
+      { key: "entity", type: "entity", targets: ["shot", "asset"] },
+      { key: "assignees", type: "multi_entity", targets: ["person"] },
+      { key: "due", type: "date" },
+      { key: "latest", type: "entity", targets: ["version"], computed: true },
+    ],
+  },
+  {
+    key: "shot",
+    fields: [
+      { key: "id", type: "number" },
+      { key: "status", type: "status" },
+      { key: "sequence", type: "entity", targets: ["sequence"] },
+      { key: "tags", type: "tags" },
+      { key: "assets", type: "multi_entity", targets: ["asset"] },
+    ],
+  },
+  { key: "asset", fields: [{ key: "id", type: "number" }] },
+  { key: "sequence", fields: [{ key: "id", type: "number" }, { key: "status", type: "status" }] },
+  { key: "note", fields: [{ key: "links", type: "multi_entity", targets: ["shot", "task"] }, { key: "task", type: "entity", targets: ["task"] }] },
+]);
+
+const shotsGrid: LinkWidget = { key: "shots", display: "grid", read: "view", type: "shot", body: { view: 3 } };
+const shotsByStatus: LinkWidget = { key: "by_status", display: "bar", read: "aggregate", type: "shot", body: { type: "shot", groupBy: ["status"], aggregates: [{ op: "count" }] } };
+const taskChart = (follow: LinkWidget["follow"], extra: Partial<LinkWidget> = {}): LinkWidget => ({
+  key: "tasks",
+  display: "pie",
+  read: "aggregate",
+  type: "task",
+  body: { type: "task", groupBy: ["status"], aggregates: [{ op: "count" }] },
+  ...(follow ? { follow } : {}),
+  ...extra,
+});
+
+test("link paths walk visible single links, a multi-link only last, hints for several targets", () => {
+  assert.deepEqual(walkLinkPath(types, "task", ""), { ok: true, to: "task", multi: false });
+  assert.deepEqual(walkLinkPath(types, "task", "entity:shot"), { ok: true, to: "shot", multi: false });
+  assert.deepEqual(walkLinkPath(types, "task", "entity:shot.sequence"), { ok: true, to: "sequence", multi: false });
+  assert.deepEqual(walkLinkPath(types, "note", "links:shot"), { ok: true, to: "shot", multi: true });
+  assert.match((walkLinkPath(types, "task", "entity") as { error: string }).error, /several types/);
+  assert.match((walkLinkPath(types, "task", "status") as { error: string }).error, /not a link/);
+  assert.match((walkLinkPath(types, "task", "nope") as { error: string }).error, /unknown field/);
+  assert.match((walkLinkPath(types, "task", "latest") as { error: string }).error, /computed/);
+  assert.match((walkLinkPath(types, "shot", "assets.id") as { error: string }).error, /cannot continue/);
+  assert.match((walkLinkPath(types, "task", "entity:sequence") as { error: string }).error, /cannot link/);
+});
+
+test("a row of a grid narrows a follower through its link, or by id on the same type", () => {
+  assert.deepEqual(followCondition(taskChart({ source: "shots", path: "entity:shot" }), [shotsGrid], { shots: 42 }, types), {
+    field: "entity",
+    op: "in",
+    value: [{ type: "shot", id: 42 }],
+  });
+  const notes: LinkWidget = { key: "notes", display: "grid", read: "view", type: "note", body: { view: 4 }, follow: { source: "shots", path: "links:shot" } };
+  assert.deepEqual(followCondition(notes, [shotsGrid], { shots: 42 }, types), { field: "links", op: "contains_any", value: [{ type: "shot", id: 42 }] });
+  const same: LinkWidget = { ...shotsByStatus, key: "same", follow: { source: "shots", path: "" } };
+  assert.deepEqual(followCondition(same, [shotsGrid], { shots: 42 }, types), { field: "id", op: "in", value: [42] });
+  // No selection, an unknown source, a bad value: waiting (null); no follow: nothing (undefined).
+  assert.equal(followCondition(taskChart({ source: "shots", path: "entity:shot" }), [shotsGrid], {}, types), null);
+  assert.equal(followCondition(taskChart({ source: "gone", path: "entity:shot" }), [shotsGrid], { gone: 1 }, types), null);
+  assert.equal(followCondition(taskChart({ source: "shots", path: "entity:shot" }), [shotsGrid], { shots: "x" }, types), null);
+  assert.equal(followCondition(taskChart(undefined), [shotsGrid], { shots: 1 }, types), undefined);
+});
+
+test("a chart segment narrows by its value through the path, and a chain carries the source's own condition", () => {
+  assert.deepEqual(followCondition(taskChart({ source: "by_status", path: "entity:shot" }), [shotsByStatus], { by_status: "ip" }, types), {
+    field: "entity:shot.status",
+    op: "is",
+    value: "ip",
+  });
+  assert.deepEqual(followCondition(taskChart({ source: "by_status", path: "entity:shot" }), [shotsByStatus], { by_status: null }, types), { field: "entity:shot.status", op: "is_null" });
+  const byTag: LinkWidget = { ...shotsByStatus, key: "by_tag", body: { ...shotsByStatus.body, groupBy: ["tags"] } };
+  assert.deepEqual(followCondition(taskChart({ source: "by_tag", path: "entity:shot" }), [byTag], { by_tag: "hero" }, types), { field: "entity:shot.tags", op: "contains", value: "hero" });
+  // A shots grid drives a tasks-by-status chart, which drives a notes list: the notes keep the shot.
+  const tasks = taskChart({ source: "shots", path: "entity:shot" });
+  const notes: LinkWidget = { key: "notes", display: "grid", read: "view", type: "note", body: { view: 4 }, follow: { source: "tasks", path: "task" } };
+  assert.deepEqual(followCondition(notes, [shotsGrid, tasks, notes], { shots: 42, tasks: "ip" }, types), {
+    and: [
+      { field: "task.status", op: "is", value: "ip" },
+      { field: "task.entity", op: "in", value: [{ type: "shot", id: 42 }] },
+    ],
+  });
+  // The upstream selection missing: the chain waits.
+  assert.equal(followCondition(notes, [shotsGrid, tasks, notes], { tasks: "ip" }, types), null);
+  // A date bucket is a range; a two-grouping bar is not a source.
+  const byDue: LinkWidget = { key: "by_due", display: "bar", read: "aggregate", type: "task", body: { type: "task", groupBy: [{ field: "due", bucket: "month" }], aggregates: [{ op: "count" }] } };
+  assert.deepEqual(selectionCondition(byDue, "2026-12-01", types), { and: [{ field: "due", op: "gte", value: "2026-12-01" }, { field: "due", op: "lt", value: "2027-01-01" }] });
+  const twice: LinkWidget = { ...byDue, key: "twice", body: { ...byDue.body, groupBy: ["status", "entity:shot"] } };
+  assert.equal(followCondition(taskChart({ source: "twice", path: "" }, { key: "t2" }), [twice], { twice: "ip" }, types), null);
+});
+
+test("the record placeholder resolves to the record: a ref on links, the id on id", () => {
+  const f = { and: [{ field: "entity", op: "is", value: { context: "record" } }, { field: "id", op: "in", value: [{ context: "record" }] }, { not: { field: "status", op: "is", value: "fin" } }] };
+  assert.equal(hasContext(f), true);
+  assert.equal(hasContext({ field: "status", op: "is", value: "x" }), false);
+  assert.deepEqual(resolveContext(f, { type: "shot", id: 9 }), {
+    and: [{ field: "entity", op: "is", value: { type: "shot", id: 9 } }, { field: "id", op: "in", value: [9] }, { not: { field: "status", op: "is", value: "fin" } }],
+  });
+  assert.deepEqual(prefixFilter({ or: [{ field: "a", op: "is_null" }] }, "p"), { or: [{ field: "p.a", op: "is_null" }] });
+});
+
+test("a widget's read on a page: waits for a record or a selection, else narrows its body", () => {
+  const onShot = taskChart(undefined, { body: { type: "task", groupBy: ["status"], aggregates: [{ op: "count" }], filter: { field: "entity", op: "is", value: { context: "record" } } } });
+  assert.deepEqual(linkedReadBody(onShot, { widgets: [onShot] }), { ok: false, wait: "record" });
+  const read = linkedReadBody(onShot, { widgets: [onShot], record: { type: "shot", id: 7 } });
+  assert.deepEqual(read.ok && read.body.filter, { field: "entity", op: "is", value: { type: "shot", id: 7 } });
+  const follower = taskChart({ source: "shots", path: "entity:shot" }, { body: { type: "task", groupBy: ["status"], aggregates: [{ op: "count" }], filter: { field: "status", op: "is_not_null" } } });
+  assert.deepEqual(linkedReadBody(follower, { widgets: [shotsGrid, follower], fieldOf: types }), { ok: false, wait: "selection", source: "shots" });
+  const narrowed = linkedReadBody(follower, { widgets: [shotsGrid, follower], selection: { shots: 5 }, fieldOf: types });
+  assert.deepEqual(narrowed.ok && narrowed.body.filter, { and: [{ field: "status", op: "is_not_null" }, { field: "entity", op: "in", value: [{ type: "shot", id: 5 }] }] });
+  // A saved view's grid takes the narrowing as the read's own filter.
+  const grid: LinkWidget = { key: "task_rows", display: "grid", read: "view", type: "task", body: { view: 8, limit: 10 }, follow: { source: "shots", path: "entity:shot" } };
+  const g = linkedReadBody(grid, { widgets: [shotsGrid, grid], selection: { shots: 5 }, fieldOf: types });
+  assert.deepEqual(g.ok && g.body, { view: 8, limit: 10, filter: { field: "entity", op: "in", value: [{ type: "shot", id: 5 }] } });
+  // A widget with neither reads its body unchanged.
+  const plain = linkedReadBody(shotsByStatus, { widgets: [shotsByStatus] });
+  assert.equal(plain.ok && plain.body, shotsByStatus.body);
 });

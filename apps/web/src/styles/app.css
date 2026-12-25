@@ -11900,3 +11900,111 @@ button.ct-badge {
   flex-wrap: wrap;
   gap: var(--ct-space-2);
 }
+
+/* Linked widgets (ADR-0103): a source's chosen row or part, and a follower's chip naming it. */
+button.ct-chart__bar {
+  width: 100%;
+  border: 0;
+  border-radius: var(--ct-radius-sm, 4px);
+  background: none;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+button.ct-chart__bar:hover .ct-chart__fill,
+button.ct-chart__bar:focus-visible .ct-chart__fill {
+  filter: brightness(1.25);
+}
+
+.ct-chart__bar--picked {
+  background: color-mix(in srgb, var(--ct-accent) 22%, transparent);
+  box-shadow: inset 3px 0 0 var(--ct-accent);
+}
+
+.ct-chart__bars--picking .ct-chart__bar:not(.ct-chart__bar--picked) .ct-chart__fill {
+  opacity: 0.45;
+}
+
+.ct-chart__slice--picked {
+  stroke: var(--ct-text);
+  stroke-width: 0.06;
+}
+
+.ct-chart__slice--dim {
+  opacity: 0.45;
+}
+
+svg .ct-chart__slice[class] {
+  cursor: pointer;
+}
+
+button.ct-chart__legend-pick {
+  border: 0;
+  border-radius: var(--ct-radius-sm, 4px);
+  background: none;
+  padding: 2px var(--ct-space-1);
+  font: inherit;
+  cursor: pointer;
+}
+
+.ct-chart__legend-pick--on {
+  background: var(--ct-row-selected);
+  font-weight: 600;
+}
+
+.ct-viewgrid__pick {
+  width: 2rem;
+  text-align: center;
+}
+
+.ct-viewgrid__pick-button {
+  width: 1rem;
+  height: 1rem;
+  border: 2px solid var(--ct-text-muted, currentColor);
+  border-radius: 50%;
+  background: none;
+  padding: 0;
+  cursor: pointer;
+}
+
+/* A larger touch target on phones without changing the circle (rule 8). */
+@media (pointer: coarse) {
+  .ct-viewgrid__pick-button {
+    width: 1.5rem;
+    height: 1.5rem;
+  }
+}
+
+.ct-viewgrid__pick-button[aria-pressed="true"] {
+  border-color: var(--ct-accent);
+  background: radial-gradient(circle, var(--ct-accent) 45%, transparent 50%);
+}
+
+.ct-viewgrid__row--picked,
+.ct-viewgrid__row--picked:hover {
+  background: var(--ct-row-selected);
+}
+
+.ct-dash__follow {
+  display: inline-flex;
+  min-width: 0;
+  gap: 2px;
+  align-items: center;
+  margin-inline-start: auto;
+  font-size: var(--ct-text-sm);
+}
+
+.ct-dash__follow-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ct-dash__follow + .ct-overview__menu {
+  margin-inline-start: 0;
+}
+
+.ct-record__dashboard {
+  display: block;
+}

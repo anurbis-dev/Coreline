@@ -6,7 +6,7 @@ import { dirname } from "node:path";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { WebSocket } from "ws";
-import { parseTree, treeNodeCondition, addDays, addWorkdaysTo, dayNumber, LINK_KINDS, linkHolds, PLAIN_TERM, termsById, type Span, withTerm, type LinkKind, availablePlugins, holidaySet, edlRows, enabledPlugins, joinAll, joinPause, parseCsv, parseEdl, PathError, pauseAt, shiftWorkdays, splitAt, type DayRange, type SoftwareDef, type SplitDates, widgetReadBody, parseDuration as parseDurationText } from "@coreline/shared";
+import { parseTree, treeNodeCondition, addDays, addWorkdaysTo, dayNumber, LINK_KINDS, linkHolds, PLAIN_TERM, termsById, type Span, withTerm, type LinkKind, availablePlugins, holidaySet, edlRows, enabledPlugins, joinAll, joinPause, parseCsv, parseEdl, PathError, pauseAt, shiftWorkdays, splitAt, type DayRange, type SoftwareDef, type SplitDates, widgetReadBody, linkedReadBody, typesLookup, type LinkWidget, type FieldInfo, parseDuration as parseDurationText } from "@coreline/shared";
 import { envVar, makeFolders, nextWorkFile, publishFile, TargetExistsError, type ApiCall } from "@coreline/shared/node";
 
 export const EXIT = { ok: 0, usage: 1, auth: 2, notFound: 3, conflict: 4, invalid: 5, server: 6 } as const;
@@ -160,8 +160,10 @@ Feeds        feeds show [--type T] [--project ID]      (activity feed rules per 
              related TYPE ID [--depth 1|2] [--types a,b]   (records linking to it, and to those; ADR-0062)
 Overview     overview PROJECT                          (ADR-0062: the project's overview widgets with their data, one request)
              overview PROJECT --set FILE|- | --reset   (ADR-0063: the project's own widget list, such as charts; --reset: the studio's)
-Dashboards   dashboards list --project ID | --studio      (ADR-0074: pages of widgets you may see)
-             dashboards show ID [--project ID] [--data]   (--data: every widget's answer, one read-many; --project: the project to read in)
+Dashboards   dashboards list --project ID | --studio [--context TYPE]   (ADR-0074: pages of widgets you may see; --context: pages about a TYPE record, ADR-0103)
+             dashboards show ID [--project ID] [--data [--sel KEY:VALUE]... [--record TYPE:ID]]
+                                                       (--data: every widget's answer, one read-many; --project: the project to read in;
+                                                        --sel: a source's selection, a row id or a segment's JSON value; --record: the page's record)
              dashboards create --name N (--project ID | --all-projects | --studio) [--shared | --role KEY...] FILE|-
              dashboards update ID [--name N] [--shared | --private | --role KEY...] [--version N] [FILE|-]
              dashboards delete ID                      (FILE: { "widgets": [...] }, widgets as in the overview with grid and options)
@@ -1080,6 +1082,30 @@ async function overview(rest: string[], io: Io): Promise<unknown> {
   return { widgets: widgets.map((w) => ({ key: w.key, title: w.title ?? w.titleKey ?? null, display: w.display, type: w.type ?? null, filter: w.filter ?? null, status: results[w.key]?.status ?? null, data: results[w.key]?.body ?? null })) };
 }
 
+/**
+ * A page's selection and record from `--sel KEY:VALUE` (a row id, or a segment's value as JSON, else as text) and
+ * `--record TYPE:ID` (ADR-0103).
+ */
+export function pageSelection(sel: string[], record: string | undefined): { selection: Record<string, unknown>; record: { type: string; id: number } | null } {
+  const selection: Record<string, unknown> = {};
+  for (const s of sel) {
+    const at = s.indexOf(":");
+    if (at < 1) throw new CliError(EXIT.usage, `--sel ${s}: expected KEY:VALUE`);
+    const raw = s.slice(at + 1);
+    let value: unknown = raw;
+    try {
+      value = JSON.parse(raw);
+    } catch {
+      // Plain text: a choice key such as ip.
+    }
+    selection[s.slice(0, at)] = value;
+  }
+  if (record === undefined) return { selection, record: null };
+  const m = /^([a-z][a-z0-9_]{0,39}):([1-9]\d*)$/.exec(record);
+  if (!m) throw new CliError(EXIT.usage, `--record ${record}: expected TYPE:ID`);
+  return { selection, record: { type: m[1]!, id: Number(m[2]) } };
+}
+
 /** Dashboards (ADR-0074): `dashboards list | show | create | update | delete`. */
 async function dashboards(rest: string[], io: Io): Promise<unknown> {
   const [sub, ...more] = rest;
@@ -1093,6 +1119,9 @@ async function dashboards(rest: string[], io: Io): Promise<unknown> {
     role: { type: "string", multiple: true },
     version: { type: "string" },
     data: { type: "boolean" },
+    context: { type: "string" },
+    sel: { type: "string", multiple: true },
+    record: { type: "string" },
   });
   const api = await client(io);
   const visibility = (): Record<string, unknown> => {
@@ -1109,26 +1138,44 @@ async function dashboards(rest: string[], io: Io): Promise<unknown> {
   };
   switch (sub) {
     case "list": {
-      if (values.studio === (values.project !== undefined)) throw new CliError(EXIT.usage, "dashboards list --project ID | --studio");
-      return api.call("GET", values.studio ? "/api/dashboards?scope=studio" : `/api/dashboards?scope=project&project=${int(values.project!, "--project")}`);
+      if (values.studio === (values.project !== undefined)) throw new CliError(EXIT.usage, "dashboards list --project ID | --studio [--context TYPE]");
+      const context = values.context ? `&context=${encodeURIComponent(values.context)}` : "";
+      return api.call("GET", values.studio ? `/api/dashboards?scope=studio${context}` : `/api/dashboards?scope=project&project=${int(values.project!, "--project")}${context}`);
     }
     case "show": {
-      const [id] = need(positionals, 1, "dashboards show ID [--project ID] [--data]");
+      const [id] = need(positionals, 1, "dashboards show ID [--project ID] [--data [--sel KEY:VALUE]... [--record TYPE:ID]]");
       const project = values.project ? int(values.project, "--project") : undefined;
-      type Widget = { key: string; read: string; body: Record<string, unknown>; title?: string; titleKey?: string; display: string };
+      type Widget = LinkWidget & { title?: string; titleKey?: string };
       const d = (await api.call("GET", `/api/dashboards/${int(id, "ID")}${project ? `?project=${project}` : ""}`)) as { scope: string; project: number | null; definition: { widgets: Widget[] } };
-      if (!values.data) return d;
+      if (!values.data) {
+        if (values.sel?.length || values.record) throw new CliError(EXIT.usage, "--sel and --record go with --data");
+        return d;
+      }
       // A dashboard of every project reads in the project given; the server limits each read to it (ADR-0062).
       const where = d.project ?? project;
       if (d.scope === "project" && where === undefined) throw new CliError(EXIT.usage, "this dashboard is for every project: --data needs --project ID");
-      // The same bodies as the web client sends (a KPI over a date bucket reads its two periods, ADR-0074).
-      const requests = d.definition.widgets.filter((w) => w.read !== "none").map((w) => ({ key: w.key, read: w.read, body: widgetReadBody(w) }));
-      if (!requests.length) return { ...d, data: {} };
+      const { selection, record } = pageSelection(values.sel ?? [], values.record);
+      const widgets = d.definition.widgets;
+      // Linked widgets (ADR-0103) need the reader's fields to build a follower's condition.
+      const linked = widgets.some((w) => w.follow);
+      const fieldOf = linked
+        ? typesLookup(((await api.call("GET", `/api/schema${where !== undefined && where !== null ? `?project=${where}` : ""}`)) as { entityTypes: Array<{ key: string; fields: FieldInfo[] }> }).entityTypes)
+        : () => undefined;
+      // The same bodies as the web client sends (a KPI over a date bucket reads its two periods, ADR-0074; a follower
+      // its source's selection, a page about a record that record, ADR-0103). Widgets still waiting say what for.
+      const waiting: Record<string, unknown> = {};
+      const requests: Array<{ key: string; read: string; body: Record<string, unknown> }> = [];
+      for (const w of widgets.filter((x) => x.read !== "none")) {
+        const r = linkedReadBody(w, { widgets, selection, record, fieldOf });
+        if (r.ok) requests.push({ key: w.key, read: w.read, body: r.body });
+        else waiting[w.key] = r.wait === "selection" ? { waiting: "selection", source: r.source } : { waiting: "record" };
+      }
+      if (!requests.length) return { ...d, data: waiting };
       const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
       const { results } = (await api.call("POST", "/api/read-many", { ...(d.scope === "project" ? { project: where } : {}), ...(timeZone ? { timeZone } : {}), requests })) as {
         results: Record<string, unknown>;
       };
-      return { ...d, data: results };
+      return { ...d, data: { ...waiting, ...results } };
     }
     case "create": {
       const [file] = need(positionals, 1, "dashboards create --name N (--project ID | --all-projects | --studio) [--shared | --role KEY...] FILE|-");

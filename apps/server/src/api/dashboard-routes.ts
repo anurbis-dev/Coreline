@@ -16,11 +16,12 @@ const VISIBILITY = { type: "string", enum: [...VISIBILITIES] } as const;
 export function registerDashboardRoutes(api: FastifyInstance, ctx: Context): void {
   api.get(
     "/dashboards",
-    { schema: { querystring: { type: "object", required: ["scope"], additionalProperties: false, properties: { scope: { type: "string", enum: [...SCOPES] }, project: ID } } } },
+    { schema: { querystring: { type: "object", required: ["scope"], additionalProperties: false, properties: { scope: { type: "string", enum: [...SCOPES] }, project: ID, context: { type: "string", pattern: "^[a-z][a-z0-9_]{0,39}$" } } } } },
     async (req) => {
-      const q = req.query as { scope: Scope; project?: number };
+      const q = req.query as { scope: Scope; project?: number; context?: string };
       const access = await ctx.accessOf(req);
-      const dashboards = await listDashboards(ctx, access, q.scope, q.project ?? null);
+      // `context`: the pages about a record of that type (ADR-0103), for its record page; without it, the others.
+      const dashboards = await listDashboards(ctx, access, q.scope, q.project ?? null, q.context ?? null);
       // The roles this reader may share a dashboard with here (ADR-0074).
       return { dashboards, roles: await shareableRoles(ctx.pool, access, q.project ?? null) };
     },

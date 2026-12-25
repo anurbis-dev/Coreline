@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { doneFields, fitsEditor, fieldsOfKind, fitState, isEditable, newState, optionKeys, problemOf, stateOf, widgetOf } from "./widget-editor.js";
+import { doneFields, fitsEditor, fieldsOfKind, fitState, isEditable, newState, optionKeys, problemOf, stateOf, widgetOf, withLinks } from "./widget-editor.js";
+import { typesLookup } from "/shared/widgets.ts";
 
 const fields = [
   { key: "status", type: "status", label: "Status" },
@@ -186,4 +187,30 @@ test("a workload heatmap (PR 4): weeks, a start from this week, a group", () => 
   assert.deepEqual([back.weeks, back.start, back.group], [26, -2, 5]);
   assert.equal(isEditable(w), true);
   assert.equal(fitsEditor(w, []), true);
+});
+
+test("linked settings (ADR-0103): a follow and the record's link are written into the widget", () => {
+  const lookup = typesLookup([
+    { key: "task", fields: [{ key: "entity", type: "entity", targets: ["shot", "asset"] }] },
+    { key: "note", fields: [{ key: "links", type: "multi_entity", targets: ["shot"] }] },
+  ]);
+  const own = { field: "status", op: "is", value: "ip" };
+  /** @type {import("./overview.js").Widget} */
+  const chart = { key: "c", display: "bar", read: "aggregate", type: "task", filter: own, body: { type: "task", filter: own, groupBy: ["status"], aggregates: [{ op: "count" }] } };
+  const linked = withLinks(chart, { follow: { source: "shots", path: "entity:shot" }, context: "entity:shot" }, lookup);
+  const cond = { field: "entity", op: "is", value: { context: "record" } };
+  assert.deepEqual(linked.follow, { source: "shots", path: "entity:shot" });
+  assert.deepEqual(linked.filter, { and: [own, cond] });
+  assert.deepEqual(linked.body.filter, { and: [own, cond] });
+  // Saved again with the same settings: the condition is not doubled.
+  assert.deepEqual(withLinks(linked, { follow: null, context: "entity:shot" }, lookup).body.filter, { and: [own, cond] });
+  assert.equal(withLinks(linked, { follow: null, context: null }, lookup).follow, undefined);
+  // A grid's narrowing is the widget's own filter; a multi-link compares with contains.
+  /** @type {import("./overview.js").Widget} */
+  const grid = { key: "g", display: "grid", read: "view", type: "note", body: { view: 3 } };
+  assert.deepEqual(withLinks(grid, { follow: null, context: "links" }, lookup).filter, { field: "links", op: "contains", value: { context: "record" } });
+  // A note takes neither.
+  const note = withLinks({ key: "n", display: "note", read: "none", body: {} }, { follow: { source: "x", path: "" }, context: "" }, lookup);
+  assert.equal(note.follow, undefined);
+  assert.equal(note.filter, undefined);
 });

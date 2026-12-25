@@ -5,7 +5,8 @@ import { readBodyOf } from "./charts.js";
 
 /**
  * @typedef {{ key: string, display: string, read: string, body: Record<string, unknown>, title?: string, titleKey?: string,
- *   type?: string, filter?: unknown, grid?: { x: number, y: number, w: number, h: number }, options?: Record<string, unknown> }} Widget
+ *   type?: string, filter?: unknown, grid?: { x: number, y: number, w: number, h: number }, options?: Record<string, unknown>,
+ *   follow?: { source: string, path: string } }} Widget
  * @typedef {{ widgets: Widget[], projects: Record<string, { widgets: Widget[] }> }} OverviewSetting
  * @typedef {{ status: number, body: any }} ReadResult
  */
@@ -75,12 +76,13 @@ export function drawable(list) {
  * @param {Widget[]} widgets
  * @param {number | null} projectId
  * @param {string} [timeZone]
+ * @param {Map<string, Record<string, unknown>> | null} [bodies] read bodies composed for the page (linked widgets, ADR-0103), by key
  */
-export function readManyBody(widgets, projectId, timeZone) {
+export function readManyBody(widgets, projectId, timeZone, bodies = null) {
   return {
     ...(projectId !== null ? { project: projectId } : {}),
     ...(timeZone ? { timeZone } : {}),
-    requests: widgets.filter((w) => w.read !== "none").map((w) => ({ key: w.key, read: w.read, body: readBodyOf(w) })),
+    requests: widgets.filter((w) => w.read !== "none").map((w) => ({ key: w.key, read: w.read, body: bodies?.get(w.key) ?? readBodyOf(w) })),
   };
 }
 

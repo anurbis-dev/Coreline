@@ -5,7 +5,8 @@
 import type pg from "pg";
 import type { Access } from "../auth/permissions.ts";
 import { appendEvents, inTransaction, notifyEvents } from "../journal.ts";
-import { isWidget, widgetVisible, type Widget } from "../api/overview.ts";
+import { findField, FOLLOW_READS, isSource, usesContext, validateFilter, walkLinkPath, type FieldLookup } from "@coreline/shared";
+import { isWidget, widgetVisible, withStandIn, type Widget } from "../api/overview.ts";
 import { ViewError } from "./views.ts";
 
 export const SCOPES = ["project", "studio"] as const;
@@ -21,6 +22,22 @@ const MAX_ROLES = 20;
 
 export interface DashboardDefinition {
   widgets: Widget[];
+  /** A page about one record of this type (ADR-0103), shown as a tab of its record page. */
+  context?: { type: string };
+}
+
+const TYPE_KEY = /^[a-z][a-z0-9_]{0,39}$/;
+
+/** The record type a stored definition is about, or null. */
+export function contextTypeOf(d: unknown): string | null {
+  const c = d !== null && typeof d === "object" ? (d as { context?: unknown }).context : undefined;
+  const type = c !== null && typeof c === "object" ? (c as { type?: unknown }).type : undefined;
+  return typeof type === "string" ? type : null;
+}
+
+/** The reader's fields, for link paths (the schema they get is already cut to what they may see). */
+function fieldsOf(access: Access): FieldLookup {
+  return (type, key) => findField(access.schema.schema, type, key);
 }
 
 export interface DashboardSummary {
@@ -37,6 +54,8 @@ export interface DashboardSummary {
   updatedAt: string;
   /** Whether the reader may change it: its owner, or an administrator. */
   editable: boolean;
+  /** The record type it is a page about (ADR-0103), or null. */
+  context: string | null;
 }
 
 export interface Dashboard extends DashboardSummary {
@@ -49,10 +68,13 @@ export interface DashboardContext {
   projectVisible(access: Access, project: number): Promise<boolean>;
 }
 
-/** Checks a definition's shape (widgets as the overview's, with grid places and options), as the author saves it. */
-export function checkDefinition(d: unknown): DashboardDefinition {
+/**
+ * Checks a definition as the author saves it: widgets as the overview's (grid places, options), the record context, and
+ * the follows (ADR-0103) against what the author may see.
+ */
+export function checkDefinition(d: unknown, access: Access): DashboardDefinition {
   if (d === null || typeof d !== "object" || Array.isArray(d)) throw new ViewError(400, "definition must be an object");
-  const extra = Object.keys(d).filter((k) => k !== "widgets");
+  const extra = Object.keys(d).filter((k) => k !== "widgets" && k !== "context");
   if (extra.length) throw new ViewError(400, `unknown definition keys: ${extra.join(", ")}`);
   const widgets = (d as { widgets?: unknown }).widgets;
   if (!Array.isArray(widgets)) throw new ViewError(400, "definition.widgets must be a list");
@@ -65,13 +87,80 @@ export function checkDefinition(d: unknown): DashboardDefinition {
     if (keys.has(w.key)) throw new ViewError(400, `widget key "${w.key}" is used twice`);
     keys.add(w.key);
   });
-  return { widgets: widgets as Widget[] };
+  const raw = (d as { context?: unknown }).context;
+  let context: string | null = null;
+  if (raw !== undefined) {
+    const type = raw !== null && typeof raw === "object" && !Array.isArray(raw) && Object.keys(raw).length === 1 ? (raw as { type?: unknown }).type : undefined;
+    if (typeof type !== "string" || !TYPE_KEY.test(type)) throw new ViewError(400, 'definition.context must be { "type": "<type key>" }');
+    if (!access.schema.types.has(type)) throw new ViewError(400, `definition.context: unknown entity type "${type}"`);
+    context = type;
+  }
+  checkLinks(widgets as Widget[], context, access);
+  return { widgets: widgets as Widget[], ...(context ? { context: { type: context } } : {}) };
 }
 
-/** The widgets of a definition this reader may see (rule 3): one naming a hidden type or field is left out. */
+/**
+ * The record placeholders and follows of a dashboard's widgets (ADR-0103), against what the author may see: a
+ * placeholder only on a dashboard about a type, where it must fit the link it is compared with; a follow names another
+ * widget that can be a source, forms no cycle, comes from a widget with a type and a read that takes a filter, and
+ * walks visible link fields from the follower's type to the source's.
+ */
+function checkLinks(widgets: Widget[], context: string | null, access: Access): void {
+  const byKey = new Map(widgets.map((w) => [w.key, w]));
+  const fieldOf = fieldsOf(access);
+  for (const w of widgets) {
+    if (usesContext(w)) {
+      if (!context) throw new ViewError(400, `widget "${w.key}" reads relative to a record ({ "context": "record" }), but the dashboard is about no type (definition.context)`);
+      const stood = withStandIn(w, context)!;
+      for (const [what, type, filter] of [
+        ["filter", w.type, stood.filter],
+        ["body.filter", typeof w.body.type === "string" ? w.body.type : w.type, stood.body.filter],
+      ] as const) {
+        if (filter === undefined || filter === null || type === undefined) continue;
+        const r = validateFilter(filter, access.schema.schema, type);
+        if (!r.ok) throw new ViewError(400, `widget "${w.key}" ${what}: ${r.errors[0]?.message ?? "invalid"} (the record placeholder stands for a ${context})`);
+      }
+    }
+    const f = w.follow;
+    if (!f) continue;
+    const source = byKey.get(f.source);
+    if (!source) throw new ViewError(400, `widget "${w.key}" follows "${f.source}", which is not a widget of this dashboard`);
+    if (!isSource(source)) throw new ViewError(400, `widget "${w.key}" follows "${f.source}", which cannot be a source (a saved view's grid, or a bar or pie chart with one grouping)`);
+    if (typeof w.type !== "string" || !(FOLLOW_READS as readonly string[]).includes(w.read))
+      throw new ViewError(400, `widget "${w.key}" cannot follow another: it needs a type and a read that takes a filter (${FOLLOW_READS.join(", ")})`);
+    const seen = new Set([w.key]);
+    for (let at: Widget | undefined = source; at?.follow; at = byKey.get(at.follow.source)) {
+      if (seen.has(at.key)) throw new ViewError(400, `widget "${w.key}" follows in a cycle (${[...seen, at.key].join(" → ")})`);
+      seen.add(at.key);
+    }
+    const end = walkLinkPath(fieldOf, w.type, f.path);
+    if (!end.ok) throw new ViewError(400, `widget "${w.key}" follows "${f.source}" through "${f.path}": ${end.error}`);
+    if (end.to !== source.type) throw new ViewError(400, `widget "${w.key}" follows "${f.source}" through "${f.path}", which leads to "${end.to}", not "${source.type}"`);
+    if (end.multi && source.display !== "grid") throw new ViewError(400, `widget "${w.key}" follows the chart "${f.source}" through a link to several records; a chart's segment needs single links`);
+  }
+}
+
+/**
+ * The widgets of a definition this reader may see (rule 3): one naming a hidden type or field is left out, and so is a
+ * follower whose path they cannot walk or whose source is left out (ADR-0103), down a chain.
+ */
 export function readerDefinition(d: unknown, access: Access): DashboardDefinition {
   const widgets = d !== null && typeof d === "object" && Array.isArray((d as { widgets?: unknown }).widgets) ? ((d as { widgets: unknown[] }).widgets as unknown[]) : [];
-  return { widgets: widgets.filter((w): w is Widget => isWidget(w) && widgetVisible(access, w)) };
+  const context = contextTypeOf(d);
+  const fieldOf = fieldsOf(access);
+  let kept = widgets.filter((w): w is Widget => isWidget(w) && widgetVisible(access, w, context));
+  for (;;) {
+    const keys = new Map(kept.map((w) => [w.key, w]));
+    const next = kept.filter((w) => {
+      if (!w.follow) return true;
+      const source = keys.get(w.follow.source);
+      const end = typeof w.type === "string" ? walkLinkPath(fieldOf, w.type, w.follow.path) : null;
+      return source !== undefined && end?.ok === true && end.to === source.type;
+    });
+    if (next.length === kept.length) break;
+    kept = next;
+  }
+  return { widgets: kept, ...(context && access.schema.types.has(context) ? { context: { type: context } } : {}) };
 }
 
 const SELECT = `
@@ -109,6 +198,7 @@ function toSummary(r: Record<string, any>, access: Access): DashboardSummary {
     version: r.version,
     updatedAt: new Date(r.updated_at).toISOString(),
     editable: isAdmin(access) || Number(r.owner_id) === access.user.id,
+    context: contextTypeOf(r.definition),
   };
 }
 
@@ -120,7 +210,7 @@ function toDashboard(r: Record<string, any>, access: Access): Dashboard {
  * The dashboards a reader may see on a page: a project's (its own and those of every project; the project must be
  * visible to them) or the studio's. Shared ones first, then by name.
  */
-export async function listDashboards(ctx: DashboardContext, access: Access, scope: Scope, project: number | null): Promise<DashboardSummary[]> {
+export async function listDashboards(ctx: DashboardContext, access: Access, scope: Scope, project: number | null, context: string | null = null): Promise<DashboardSummary[]> {
   if (scope === "project") {
     if (project === null) throw new ViewError(400, "a project's dashboards need the project");
     if (!(await ctx.projectVisible(access, project))) throw new ViewError(404, `project ${project} does not exist`);
@@ -130,7 +220,8 @@ export async function listDashboards(ctx: DashboardContext, access: Access, scop
      ORDER BY d.visibility = 'private', lower(d.name), d.id`,
     [access.user.id, isAdmin(access), scope === "project" ? project : null, scope],
   );
-  return r.rows.map((row) => toSummary(row, access));
+  // Pages about a record (ADR-0103) are listed for their type's record pages only, and only when the type is visible.
+  return r.rows.filter((row) => contextTypeOf(row.definition) === context && (context === null || access.schema.types.has(context))).map((row) => toSummary(row, access));
 }
 
 async function visibleRow(ctx: DashboardContext, db: pg.Pool | pg.ClientBase, access: Access, id: number, opts: { project?: number | null; lock?: boolean } = {}): Promise<Record<string, any>> {
@@ -219,7 +310,7 @@ export async function createDashboard(ctx: DashboardContext, access: Access, inp
   const project = input.project ?? null;
   checkPlace(input.scope, project);
   const name = checkName(input.name);
-  const definition = checkDefinition(input.definition);
+  const definition = checkDefinition(input.definition, access);
   const visibility = input.visibility ?? (input.roles?.length ? "roles" : "private");
   if (project !== null && !(await ctx.projectVisible(access, project))) throw new ViewError(404, `project ${project} does not exist`);
   return inTransaction(ctx.pool, async (c) => {
@@ -253,7 +344,7 @@ export interface DashboardPatch {
 
 /** Changes a dashboard; only its owner or an administrator may. `version` guards against overwriting a newer save. */
 export async function updateDashboard(ctx: DashboardContext, access: Access, id: number, patch: DashboardPatch): Promise<Dashboard> {
-  const definition = patch.definition === undefined ? undefined : checkDefinition(patch.definition);
+  const definition = patch.definition === undefined ? undefined : checkDefinition(patch.definition, access);
   const name = patch.name === undefined ? undefined : checkName(patch.name);
   if (patch.project !== undefined && patch.project !== null && !(await ctx.projectVisible(access, patch.project))) throw new ViewError(404, `project ${patch.project} does not exist`);
   return inTransaction(ctx.pool, async (c) => {
@@ -273,7 +364,10 @@ export async function updateDashboard(ctx: DashboardContext, access: Access, id:
     // shown, not what is stored), after the widgets sent.
     // A new widget whose key a hidden one already has gets another key: it must not replace what others see.
     let stored = definition;
-    if (definition) {
+    // A context type hidden from the person saving was not sent to them: it stays.
+    const storedContext = contextTypeOf(row.definition);
+    if (definition && !definition.context && storedContext && !access.schema.types.has(storedContext)) stored = { ...definition, context: { type: storedContext } };
+    if (definition && stored) {
       const kept = new Set(readerDefinition(row.definition, access).widgets.map((w) => w.key));
       const hidden = ((row.definition?.widgets ?? []) as Widget[]).filter((w) => !kept.has(w.key));
       const taken = new Set([...hidden.map((w) => w.key), ...definition.widgets.map((w) => w.key)]);
@@ -286,7 +380,7 @@ export async function updateDashboard(ctx: DashboardContext, access: Access, id:
         return { ...w, key };
       });
       if (hidden.length) {
-        stored = { widgets: [...sent, ...hidden] };
+        stored = { ...stored, widgets: [...sent, ...hidden] };
         if (stored.widgets.length > MAX_DASHBOARD_WIDGETS) throw new ViewError(400, `at most ${MAX_DASHBOARD_WIDGETS} widgets per dashboard (${hidden.length} you cannot see are kept)`);
       }
     }
