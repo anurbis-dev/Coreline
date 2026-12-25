@@ -6,7 +6,7 @@ import { setStorageOwner } from "./personal-storage.js";
 
 /**
  * @typedef {{ id: number, login: string, name: string, email: string | null, isAdmin: boolean,
- *   person: { type: string, id: number } | null, mustChangePassword?: boolean }} User
+ *   person: { type: string, id: number } | null, mustChangePassword?: boolean, kind?: "studio" | "client" }} User
  */
 
 /** @type {User | null} */

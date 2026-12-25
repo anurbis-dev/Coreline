@@ -145,7 +145,7 @@ export function keyList(keys, revoke) {
 
 /**
  * New password and its confirmation, with the rule shown; `read` checks them as the server will.
- * @param {string} login the account's login: the password must differ from it
+ * @param {string | null} login the account's login: the password must differ from it (null: not known yet, an invite)
  * @param {string} idPrefix unique ids for the labels
  * @returns {{ elements: HTMLElement[], read: () => string, focus: () => void }}
  */
