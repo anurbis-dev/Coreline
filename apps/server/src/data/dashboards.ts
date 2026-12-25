@@ -5,7 +5,7 @@
 import type pg from "pg";
 import type { Access } from "../auth/permissions.ts";
 import { appendEvents, inTransaction, notifyEvents } from "../journal.ts";
-import { findField, FOLLOW_READS, isInPlaceGrid, isSource, usesContext, validateFilter, walkLinkPath, type FieldLookup } from "@coreline/shared";
+import { findField, FOLLOW_READS, MAX_TAB_WIDGETS, MAX_TABS, tabsOf, tabsProblem, type DashboardTab, isInPlaceGrid, isSource, usesContext, validateFilter, walkLinkPath, type FieldLookup } from "@coreline/shared";
 import { gridProblem, isWidget, widgetVisible, withStandIn, type Widget } from "../api/overview.ts";
 import { ViewError } from "./views.ts";
 
@@ -14,16 +14,21 @@ export type Scope = (typeof SCOPES)[number];
 export const VISIBILITIES = ["private", "shared", "roles"] as const;
 export type Visibility = (typeof VISIBILITIES)[number];
 
-/** One `read-many` loads a dashboard: as many widgets as it takes requests. */
-export const MAX_DASHBOARD_WIDGETS = 20;
+/**
+ * One `read-many` loads a dashboard's open tab (ADR-0103 slice 3): as many widgets as it takes requests, per tab, and
+ * per dashboard without tabs.
+ */
+export const MAX_DASHBOARD_WIDGETS = MAX_TAB_WIDGETS;
 export const MAX_DASHBOARDS_PER_USER = 200;
-const MAX_DEFINITION_BYTES = 64 * 1024;
+const MAX_DEFINITION_BYTES = 256 * 1024;
 const MAX_ROLES = 20;
 
 export interface DashboardDefinition {
   widgets: Widget[];
   /** A page about one record of this type (ADR-0103), shown as a tab of its record page. */
   context?: { type: string };
+  /** Tabs, each its own grid of widgets (ADR-0103 slice 3); every widget in one. */
+  tabs?: DashboardTab[];
 }
 
 const TYPE_KEY = /^[a-z][a-z0-9_]{0,39}$/;
@@ -74,11 +79,14 @@ export interface DashboardContext {
  */
 export function checkDefinition(d: unknown, access: Access): DashboardDefinition {
   if (d === null || typeof d !== "object" || Array.isArray(d)) throw new ViewError(400, "definition must be an object");
-  const extra = Object.keys(d).filter((k) => k !== "widgets" && k !== "context");
+  const extra = Object.keys(d).filter((k) => k !== "widgets" && k !== "context" && k !== "tabs");
   if (extra.length) throw new ViewError(400, `unknown definition keys: ${extra.join(", ")}`);
   const widgets = (d as { widgets?: unknown }).widgets;
   if (!Array.isArray(widgets)) throw new ViewError(400, "definition.widgets must be a list");
-  if (widgets.length > MAX_DASHBOARD_WIDGETS) throw new ViewError(400, `at most ${MAX_DASHBOARD_WIDGETS} widgets per dashboard`);
+  const tabbed = (d as { tabs?: unknown }).tabs !== undefined;
+  // With tabs each holds up to 20 (checked with the tabs below); without, the page does.
+  if (!tabbed && widgets.length > MAX_DASHBOARD_WIDGETS) throw new ViewError(400, `at most ${MAX_DASHBOARD_WIDGETS} widgets per dashboard (or per tab, with tabs)`);
+  if (widgets.length > MAX_TABS * MAX_TAB_WIDGETS) throw new ViewError(400, `at most ${MAX_TABS * MAX_TAB_WIDGETS} widgets per dashboard`);
   if (Buffer.byteLength(JSON.stringify(d)) > MAX_DEFINITION_BYTES) throw new ViewError(400, `a definition is at most ${MAX_DEFINITION_BYTES} bytes`);
   const keys = new Set<string>();
   widgets.forEach((w, i) => {
@@ -95,8 +103,15 @@ export function checkDefinition(d: unknown, access: Access): DashboardDefinition
     if (!access.schema.types.has(type)) throw new ViewError(400, `definition.context: unknown entity type "${type}"`);
     context = type;
   }
+  const tabs = (d as { tabs?: unknown }).tabs;
+  const problem = tabsProblem(tabs, widgets as Widget[]);
+  if (problem) throw new ViewError(400, problem);
   checkLinks(widgets as Widget[], context, access);
-  return { widgets: widgets as Widget[], ...(context ? { context: { type: context } } : {}) };
+  return {
+    widgets: widgets as Widget[],
+    ...(context ? { context: { type: context } } : {}),
+    ...(tabbed ? { tabs: (tabs as DashboardTab[]).map((t) => ({ key: t.key, title: t.title.trim(), widgets: t.widgets })) } : {}),
+  };
 }
 
 /**
@@ -165,7 +180,19 @@ export function readerDefinition(d: unknown, access: Access): DashboardDefinitio
     if (next.length === kept.length) break;
     kept = next;
   }
-  return { widgets: kept, ...(context && access.schema.types.has(context) ? { context: { type: context } } : {}) };
+  // Tabs (ADR-0103 slice 3): each cut to the widgets kept; a tab whose stored widgets are all left out is left out
+  // (its title may name what the reader cannot see), an empty one stays.
+  const shown = new Set(kept.map((w) => w.key));
+  const tabs = tabsOf(d as { tabs?: unknown })
+    .map((t) => ({ key: t.key, title: t.title, widgets: t.widgets.filter((k) => shown.has(k)), stored: t.widgets.length }))
+    .filter((t) => t.widgets.length || !t.stored)
+    .map(({ stored: _stored, ...t }) => t);
+  // A widget the stored tabs do not place (a damaged definition) is not drawn on any tab.
+  if (tabs.length) {
+    const placed = new Set(tabs.flatMap((t) => t.widgets));
+    kept = kept.filter((w) => placed.has(w.key));
+  }
+  return { widgets: kept, ...(context && access.schema.types.has(context) ? { context: { type: context } } : {}), ...(tabs.length ? { tabs } : {}) };
 }
 
 const SELECT = `
@@ -179,7 +206,7 @@ const SELECT = `
  * views, ADR-0065); administrators every one that is not private. For a dashboard of every project, a role held in
  * the project being viewed counts ($3, null outside a project); a studio dashboard counts studio-wide roles only.
  */
-const VISIBLE = `(
+export const VISIBLE = `(
   d.owner_id = $1 OR d.visibility = 'shared' OR ($2 AND d.visibility <> 'private')
   OR (d.visibility = 'roles' AND EXISTS (
     SELECT 1 FROM dashboard_roles dr JOIN role_assignments ra ON ra.role_id = dr.role_id
@@ -187,7 +214,7 @@ const VISIBLE = `(
       AND (ra.user_id = $1 OR ra.group_id IN (SELECT group_id FROM group_members WHERE user_id = $1))
       AND (ra.project_id IS NULL OR ra.project_id = CASE WHEN d.scope = 'project' THEN coalesce(d.project_id, $3::bigint) END))))`;
 
-function isAdmin(access: Access): boolean {
+export function isAdmin(access: Access): boolean {
   return access.admin || access.user.isAdmin;
 }
 
@@ -302,6 +329,26 @@ function checkPlace(scope: Scope, project: number | null): void {
   if (scope === "studio" && project !== null) throw new ViewError(400, "a studio dashboard belongs to no project");
 }
 
+/**
+ * The tabs of a save with the widgets the saver could not see put back (ADR-0103 slice 3): each into its stored tab;
+ * a stored tab the saver removed (or never got) comes back at the end with only those widgets. A save without tabs
+ * over a dashboard with tabs keeps the hidden widgets loose (the page then has no tabs; they count to its 20).
+ */
+function mergeHiddenTabs(sent: DashboardTab[] | undefined, storedTabs: DashboardTab[], hidden: Widget[]): { tabs?: DashboardTab[] } {
+  if (!sent) return {};
+  const tabs = sent.map((t) => ({ ...t, widgets: [...t.widgets] }));
+  for (const w of hidden) {
+    const home = storedTabs.find((t) => t.widgets.includes(w.key));
+    let tab = tabs.find((t) => t.key === (home?.key ?? tabs[tabs.length - 1]?.key));
+    if (!tab) {
+      tab = { key: home!.key, title: home!.title, widgets: [] };
+      tabs.push(tab);
+    }
+    tab.widgets.push(w.key);
+  }
+  return { tabs };
+}
+
 export interface DashboardInput {
   scope: Scope;
   project?: number | null;
@@ -376,17 +423,21 @@ export async function updateDashboard(ctx: DashboardContext, access: Access, id:
       const kept = new Set(readerDefinition(row.definition, access).widgets.map((w) => w.key));
       const hidden = ((row.definition?.widgets ?? []) as Widget[]).filter((w) => !kept.has(w.key));
       const taken = new Set([...hidden.map((w) => w.key), ...definition.widgets.map((w) => w.key)]);
+      const renamed = new Map<string, string>();
       const sent = definition.widgets.map((w) => {
         if (!hidden.some((x) => x.key === w.key)) return w;
         let n = 2;
         while (taken.has(`${w.key.slice(0, 36)}_${n}`)) n++;
         const key = `${w.key.slice(0, 36)}_${n}`;
         taken.add(key);
+        renamed.set(w.key, key);
         return { ...w, key };
       });
       if (hidden.length) {
-        stored = { ...stored, widgets: [...sent, ...hidden] };
-        if (stored.widgets.length > MAX_DASHBOARD_WIDGETS) throw new ViewError(400, `at most ${MAX_DASHBOARD_WIDGETS} widgets per dashboard (${hidden.length} you cannot see are kept)`);
+        const sentTabs = stored.tabs?.map((t) => ({ ...t, widgets: t.widgets.map((k) => renamed.get(k) ?? k) }));
+        stored = { ...stored, widgets: [...sent, ...hidden], ...mergeHiddenTabs(sentTabs, tabsOf(row.definition), hidden) };
+        const problem = stored.tabs ? tabsProblem(stored.tabs, stored.widgets) : stored.widgets.length > MAX_DASHBOARD_WIDGETS ? `at most ${MAX_DASHBOARD_WIDGETS} widgets per dashboard` : null;
+        if (problem) throw new ViewError(400, `${problem} (${hidden.length} widgets you cannot see are kept)`);
       }
     }
     if (patch.roles !== undefined) {

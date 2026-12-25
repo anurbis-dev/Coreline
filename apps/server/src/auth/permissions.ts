@@ -42,9 +42,9 @@ export class PermissionError extends Error {}
 /**
  * Abilities a role grants besides record rules. `project_views`: set default views (ADR-0065); `project_layouts`: set
  * record page and form layouts (ADR-0069); `finance`: see finance fields and edit rates (ADR-0088), counted only from
- * studio-wide assignments.
+ * studio-wide assignments; `project_dashboards`: pin dashboards into the bars and set default dashboards (ADR-0103).
  */
-export const ROLE_ABILITIES = ["project_views", "project_layouts", "finance"] as const;
+export const ROLE_ABILITIES = ["project_views", "project_layouts", "finance", "project_dashboards"] as const;
 export const FINANCE = "finance";
 
 /** A field only finance holders see (ADR-0088). */
