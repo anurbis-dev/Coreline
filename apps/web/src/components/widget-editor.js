@@ -706,7 +706,8 @@ export function openWidgetEditor(page, base) {
         refresh();
       });
       say();
-      return [formRow(t("webWidget.url"), url, { id: url.id, wide: true, hint: t("webWidget.urlHint") }), status, recordRow()];
+      // The tokens are read whole, not cut to one line like a hint.
+      return [formRow(t("webWidget.url"), url, { id: url.id, wide: true }), h("p", { class: "ct-form__hint ct-muted" }, t("webWidget.urlHint")), status, recordRow()];
     }
     if (s.display === "activity") {
       const a = s.activity;

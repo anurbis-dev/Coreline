@@ -1142,7 +1142,12 @@ export class DashboardPage extends HTMLElement {
     }
     if (w.read === "none") {
       card.removeAttribute("aria-busy");
-      this.drawBody(w, card, null);
+      this.drawing = w.key;
+      try {
+        this.drawBody(w, card, null);
+      } finally {
+        this.drawing = null;
+      }
       return;
     }
     const r = this.results.get(w.key);
@@ -1384,7 +1389,12 @@ export class DashboardPage extends HTMLElement {
     // The card already shows this address (a redraw for names, a refresh): the frame keeps its page.
     const editing = this.editPlaces !== null && !this.previewing;
     const key = `${frame.url}|${editing}`;
-    if (!this.previewing && card.dataset.frame === key && card.querySelector("iframe")) return null;
+    if (!this.previewing && card.dataset.frame === key && card.querySelector("iframe")) {
+      // Only the header is drawn again (a name arrived for its chip).
+      const head = card.firstElementChild;
+      if (head && head.tagName !== "IFRAME") head.replaceWith(this.header(w));
+      return null;
+    }
     if (!this.previewing) card.dataset.frame = key;
     document.addEventListener("securitypolicyviolation", /** @type {EventListener} */ (this.onFrameBlocked));
     return [
