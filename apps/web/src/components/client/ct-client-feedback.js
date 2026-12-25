@@ -1,11 +1,15 @@
 // A client's feedback on one shared item (ADR-0099), in the review player's side panel: the decision (Approve /
 // Request changes, with an optional comment) and the client thread (the client group's notes and the studio's replies
 // marked for the client). Everything comes from and goes to /api/client/items/:type/:id/...; nothing else is read.
+// With a drawing on the frame (slice 4b), a note or reply carries the flattened picture and the frame: the player
+// (ct-client-review.js) makes the picture, it is stored through …/pictures, then the note attaches it.
 
 import { t } from "../../i18n/index.js";
 import { api, errorMessageKey } from "../../lib/api.js";
 import { threads } from "../../lib/client-site.js";
 import { h, render } from "../../lib/dom.js";
+import { frameOf } from "../../lib/client-drawing.js";
+import { icon } from "../../ui/icons.js";
 import { waitLabel } from "./ct-client-app.js";
 
 /** Longest note the server takes (MAX_NOTE_TEXT). */
@@ -49,6 +53,18 @@ export class CtClientFeedback extends HTMLElement {
   errorAt = null;
   /** Text kept across draws (a failed send keeps it). */
   drafts = { decision: "", note: "", reply: "" };
+  /** @type {import("./ct-client-review.js").DrawingPlayer | null} the player on screen, for drawings */
+  player = null;
+  /** Whether the server stores drawings with client notes (its feedback answer says). */
+  drawingsOn = false;
+  /** @type {((on: boolean) => void) | null} told when the server's answer says whether drawings are on */
+  onDrawingsKnown = null;
+  /** @type {"note" | "reply" | null} where a send in flight is storing its picture (the button says so) */
+  storingAt = null;
+  /** @type {{ key: string, id: number } | null} the picture stored for the drawing a failed send carried, reused by a retry */
+  storedPicture = null;
+  /** @type {string | null} a note sent without the frame under its drawing (the frame could not be read), said once */
+  notice = null;
 
   connectedCallback() {
     this.classList.add("ct-client-feedback");
@@ -72,6 +88,8 @@ export class CtClientFeedback extends HTMLElement {
       const data = await api("GET", `${this.base}/feedback`);
       if (token !== this.token) return;
       this.data = data;
+      this.drawingsOn = !!data?.drawings && !!data?.notes;
+      this.onDrawingsKnown?.(this.drawingsOn);
       this.draw();
     } catch (e) {
       if (token !== this.token) return;
@@ -100,6 +118,7 @@ export class CtClientFeedback extends HTMLElement {
     this.sendingAt = at;
     this.error = null;
     this.errorAt = null;
+    this.notice = null;
     this.draw();
     const token = this.token;
     try {
@@ -110,18 +129,146 @@ export class CtClientFeedback extends HTMLElement {
     } catch (e) {
       if (token !== this.token) return;
       const key = errorMessageKey(e);
-      this.error = t(key === "error.network" ? "client.feedback.sendNetwork" : /** @type {any} */ (e)?.status === 404 ? "client.feedback.sendGone" : "client.feedback.sendFailed");
+      const status = /** @type {any} */ (e)?.status;
+      this.error = t(
+        key === "error.network"
+          ? "client.feedback.sendNetwork"
+          : status === 404
+            ? "client.feedback.sendGone"
+            : status === 413 || status === 429
+              ? "client.draw.tooLarge"
+              : /** @type {any} */ (e)?.code === "drawing_moved"
+                ? "client.draw.moved"
+                : "client.feedback.sendFailed",
+      );
       this.errorAt = at;
     } finally {
       this.busy = false;
       this.sendingAt = null;
+      this.storingAt = null;
     }
     if (token === this.token) this.draw();
   }
 
+  /**
+   * A note or reply, with the drawing on the frame when there is one: the picture is stored first, then the note
+   * attaches it; once the note is in, the drawing is cleared from the frame. A failure keeps the text and the drawing.
+   * @param {"note" | "reply"} at
+   * @param {{ text: string, replyTo?: number }} body
+   */
+  async sendNote(at, body) {
+    const player = this.drawingsOn ? this.player : null;
+    /** @type {string[]} */
+    let sent = [];
+    let frameMissing = false;
+    await this.send(
+      at,
+      async () => {
+        // The line under the box told the client which drawing goes with the note: that one is sent, or none at all.
+        const expected = player?.pending() ?? null;
+        const drawing = expected && player ? await player.capture() : null;
+        if (expected && !drawing) throw Object.assign(new Error("drawing_moved"), { code: "drawing_moved" });
+        /** @type {Record<string, unknown>} */
+        const extra = {};
+        if (drawing) {
+          // A retry of a failed send stores the same drawing once (an unused picture can be attached later).
+          const key = `${this.base}|${drawing.ids.join(",")}|${drawing.frame.t}|${drawing.blob.size}`;
+          let id = this.storedPicture?.key === key ? this.storedPicture.id : null;
+          if (id === null) {
+            this.storingAt = at;
+            this.draw();
+            const pic = await api("POST", `${this.base}/pictures?name=${encodeURIComponent(drawing.name)}`, drawing.blob);
+            this.storingAt = null;
+            id = Number(pic.id);
+            this.storedPicture = { key, id };
+          }
+          extra.attachment = id;
+          extra.frame = drawing.frame;
+          sent = drawing.ids;
+          frameMissing = drawing.frameMissing;
+        }
+        return api("POST", `${this.base}/notes`, { ...body, ...extra });
+      },
+      () => {
+        this.storedPicture = null;
+        if (frameMissing) this.notice = t("client.draw.frameMissing");
+        if (at === "note") this.drafts.note = "";
+        else {
+          this.replying = null;
+          this.drafts.reply = "";
+        }
+        if (sent.length) void player?.clear(sent);
+      },
+    );
+  }
+
+  /** The player's drawings changed or the playhead moved: the note boxes' drawing line says what goes with a note. */
+  drawingChanged() {
+    for (const el of this.querySelectorAll("[data-drawing-line]")) render(/** @type {HTMLElement} */ (el), ...this.drawingLineContent());
+  }
+
+  /** What a note box says about the drawing: what goes with the note, or an offer to draw. */
+  drawingLineContent() {
+    const p = this.player;
+    if (!this.drawingsOn || !p?.drawable()) return [];
+    const pending = p.pending();
+    if (pending) {
+      return [
+        icon("pencil"),
+        h("span", {}, pending.label ? t("client.draw.goesWithFrame", { frame: pending.label }) : t("client.draw.goesWith")),
+      ];
+    }
+    return [
+      h(
+        "button",
+        { type: "button", class: "ct-link-button", disabled: this.busy, onclick: () => p.startDrawing() },
+        icon("pencil"),
+        " ",
+        t("client.draw.offer"),
+      ),
+    ];
+  }
+
+  /** The line in a note box; filled in place (typing in the box is never redrawn under the client). */
+  drawingLine() {
+    const el = h("p", { class: "ct-client-feedback__drawing", "data-drawing-line": "", "aria-live": "polite" });
+    render(el, ...this.drawingLineContent());
+    return el;
+  }
+
+  /**
+   * A note's drawing or attachment: the picture (opens full size), its frame (moves the player there).
+   * @param {any} n
+   */
+  noteAttachment(n) {
+    const a = n.attachment;
+    if (!a && !n.frame) return null;
+    const frameLabel = n.frame && n.frame.fps ? frameOf(n.frame.t, n.frame.fps).label : "";
+    const jump =
+      n.frame && n.frame.fps
+        ? h(
+            "button",
+            {
+              type: "button",
+              class: "ct-link-button ct-client-feedback__frame",
+              title: t("client.draw.toFrame"),
+              onclick: () => void this.player?.seek(n.frame),
+            },
+            t("client.draw.frame", { frame: frameLabel }),
+          )
+        : null;
+    const pic = a?.preview
+      ? h("a", { class: "ct-client-feedback__pic", href: a.url ?? a.preview, target: "_blank", rel: "noopener noreferrer", title: a.name }, h("img", { src: a.thumb ?? a.preview, alt: t("client.draw.pictureAlt", { name: a.name }), loading: "lazy", decoding: "async" }))
+      : a?.url
+        ? h("a", { class: "ct-client-feedback__file", href: a.url, target: "_blank", rel: "noopener noreferrer", download: a.name }, icon("download"), " ", a.name)
+        : null;
+    return h("div", { class: "ct-client-feedback__attachment" }, pic, jump);
+  }
+
   /** @param {"decision" | "note" | "reply"} at */
   errorLine(at) {
-    return this.errorAt === at && this.error ? h("p", { class: "ct-form__error", role: "alert" }, this.error) : null;
+    if (this.errorAt === at && this.error) return h("p", { class: "ct-form__error", role: "alert" }, this.error);
+    return at === "note" && this.notice ? h("p", { class: "ct-client-feedback__notice", role: "status" }, this.notice) : null;
   }
 
   draw() {
@@ -227,6 +374,7 @@ export class CtClientFeedback extends HTMLElement {
         { class: `ct-client-feedback__note${reply ? " ct-client-feedback__note--reply" : ""}${n.author?.studio ? " ct-client-feedback__note--studio" : ""}` },
         h("p", { class: "ct-client-feedback__by" }, h("strong", {}, whoLabel(n.author)), " · ", h("time", { datetime: n.createdAt }, when(n.createdAt))),
         h("p", { class: "ct-client-feedback__body" }, n.text),
+        this.noteAttachment(n),
       );
     const replyBox = (/** @type {number} */ root) =>
       this.replying === root
@@ -239,19 +387,21 @@ export class CtClientFeedback extends HTMLElement {
                 const text = this.drafts.reply.trim();
                 if (!text) return;
                 const last = list.find((x) => x.root.id === root)?.replies.at(-1)?.id ?? root;
-                void this.send("reply", () => api("POST", `${this.base}/notes`, { text, replyTo: last }), () => {
-                  this.replying = null;
-                  this.drafts.reply = "";
-                });
+                void this.sendNote("reply", { text, replyTo: last });
               },
             },
             h("label", { class: "ct-visually-hidden", for: "ct-client-reply-text" }, t("client.feedback.replyLabel")),
             this.textarea("ct-client-reply-text", "reply", t("client.feedback.replyPlaceholder")),
+            this.drawingLine(),
             this.errorLine("reply"),
             h(
               "div",
               { class: "ct-client-feedback__actions" },
-              h("button", { type: "submit", class: "ct-button ct-button--primary", disabled: this.busy }, this.sendingAt === "reply" ? t("client.feedback.sending") : t("client.feedback.sendReply")),
+              h(
+                "button",
+                { type: "submit", class: "ct-button ct-button--primary", disabled: this.busy },
+                this.storingAt === "reply" ? t("client.draw.storing") : this.sendingAt === "reply" ? t("client.feedback.sending") : t("client.feedback.sendReply"),
+              ),
               h("button", { type: "button", class: "ct-button", disabled: this.busy, onclick: () => ((this.replying = null), (this.error = null), this.draw()) }, t("client.feedback.cancel")),
             ),
           )
@@ -289,14 +439,23 @@ export class CtClientFeedback extends HTMLElement {
             e.preventDefault();
             const text = this.drafts.note.trim();
             if (!text) return;
-            void this.send("note", () => api("POST", `${this.base}/notes`, { text }), () => (this.drafts.note = ""));
+            void this.sendNote("note", { text });
           },
         },
         h("label", { class: "ct-client-feedback__label", for: "ct-client-note-text" }, t("client.feedback.newNote")),
         this.textarea("ct-client-note-text", "note", t("client.feedback.notePlaceholder")),
+        this.drawingLine(),
         h("p", { class: "ct-client-feedback__hint ct-muted" }, t("client.feedback.whoSees")),
         this.errorLine("note"),
-        h("div", { class: "ct-client-feedback__actions" }, h("button", { type: "submit", class: "ct-button ct-button--primary", disabled: this.busy }, this.sendingAt === "note" ? t("client.feedback.sending") : t("client.feedback.addNote"))),
+        h(
+          "div",
+          { class: "ct-client-feedback__actions" },
+          h(
+            "button",
+            { type: "submit", class: "ct-button ct-button--primary", disabled: this.busy },
+            this.storingAt === "note" ? t("client.draw.storing") : this.sendingAt === "note" ? t("client.feedback.sending") : t("client.feedback.addNote"),
+          ),
+        ),
       ),
     );
   }
