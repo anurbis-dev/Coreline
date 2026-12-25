@@ -7,7 +7,7 @@ import type pg from "pg";
 import { passwordProblem } from "@coreline/shared";
 import { appendEvents, inTransaction, notifyEvents, type EventOp } from "../journal.ts";
 import { AuthError, journalUser, rowToUser, TEMPORARY_PASSWORD_HOURS, USER_COLUMNS, type AuthService, type SessionMeta, type SignedIn, type User } from "../auth/auth.ts";
-import { MIN_PASSWORD_LENGTH } from "../auth/password.ts";
+import { hashPassword, MIN_PASSWORD_LENGTH } from "../auth/password.ts";
 import { PROJECT_TYPE, tableFor, type LoadedSchema } from "../meta/meta.ts";
 import type { ResolvedSharing } from "./config.ts";
 
@@ -89,27 +89,22 @@ export class ClientService {
     return r.rows[0] ? rowToUser(r.rows[0]) : null;
   }
 
-  /** Creates a client account without a password and its first invite link. */
+  /** Creates a client account without a password and its first invite link, in one transaction. */
   async createClient(input: { login: string; name: string; email?: string | null }, actorId: number | null): Promise<{ user: User; invite: Invite }> {
-    const user = await this.auth.createUser({ login: input.login, name: input.name, email: input.email ?? null, kind: "client" }, actorId);
-    return { user, invite: await this.invite(user.id, actorId) };
+    let invite: Invite | null = null;
+    const user = await this.auth.createUser({ login: input.login, name: input.name, email: input.email ?? null, kind: "client" }, actorId, async (c, u) => {
+      invite = await writeInvite(c, u.id, actorId);
+    });
+    return { user, invite: invite! };
   }
 
   /** A new one-time invite link for an active client account; it replaces any earlier one. */
   async invite(userId: number, actorId: number | null): Promise<Invite> {
-    const token = `cli_${randomBytes(32).toString("base64url")}`;
     return inTransaction(this.pool, async (c) => {
       const u = await c.query("SELECT active FROM users WHERE id = $1 AND kind = 'client' FOR UPDATE", [userId]);
       if (!u.rowCount) throw new ClientError(404, `no client account ${userId}`);
       if (!u.rows[0].active) throw new ClientError(400, "the account is deactivated; activate it first");
-      const r = await c.query(
-        `INSERT INTO client_invites (user_id, token_hash, created_by, expires_at) VALUES ($1, $2, $3, now() + make_interval(hours => $4))
-         ON CONFLICT (user_id) DO UPDATE SET token_hash = EXCLUDED.token_hash, created_by = EXCLUDED.created_by, created_at = now(), expires_at = EXCLUDED.expires_at
-         RETURNING expires_at`,
-        [userId, sha256(token), actorId, INVITE_HOURS],
-      );
-      await journalUser(c, actorId, userId, "update", { invite: "created" });
-      return { token, expiresAt: iso(r.rows[0].expires_at)! };
+      return writeInvite(c, userId, actorId);
     });
   }
 
@@ -128,12 +123,26 @@ export class ClientService {
     const login = found.rows[0].login as string;
     const problem = passwordProblem(password, login);
     if (problem) throw new AuthError(problem === "too_short" ? `password must have at least ${MIN_PASSWORD_LENGTH} characters` : problem === "same_as_login" ? "password must not be the login" : "password is too long");
-    // Claimed atomically: of two requests with the same link, one wins.
-    const claimed = await this.pool.query("DELETE FROM client_invites WHERE token_hash = $1 AND expires_at > now() RETURNING user_id", [hash]);
-    if (!claimed.rowCount) return null;
-    const userId = Number(claimed.rows[0].user_id);
-    await this.auth.setPassword(userId, password, { actorId: userId, kind: "set", revokeSessions: true });
-    return this.auth.login(login, password, meta);
+    const passwordHash = await hashPassword(password);
+    // The link is claimed, the password set and the change journaled in one transaction: of two requests with the same
+    // link one wins, and a failure leaves the link usable.
+    const claimed = await inTransaction(this.pool, async (c) => {
+      const r = await c.query(
+        `DELETE FROM client_invites i USING users u
+         WHERE i.token_hash = $1 AND i.expires_at > now() AND u.id = i.user_id AND u.active AND u.kind = 'client' RETURNING i.user_id`,
+        [hash],
+      );
+      if (!r.rowCount) return false;
+      const userId = Number(r.rows[0].user_id);
+      await c.query(
+        `UPDATE users SET password_hash = $2, password_changed_at = now(), must_change_password = false, password_expires_at = NULL, updated_at = now() WHERE id = $1`,
+        [userId, passwordHash],
+      );
+      const sessionsRevoked = (await c.query("DELETE FROM sessions WHERE user_id = $1", [userId])).rowCount ?? 0;
+      await journalUser(c, userId, userId, "update", { password: "set", invite: "accepted", ...(sessionsRevoked ? { sessionsRevoked } : {}) });
+      return true;
+    });
+    return claimed ? this.auth.login(login, password, meta) : null;
   }
 
   /** Deactivates a client account, ends its sessions and its invite (the realtime hub closes its sockets). */
@@ -274,6 +283,19 @@ export class ClientService {
       await fn(c, { name: r.rows[0].name, projectId: Number(r.rows[0].project_id) });
     });
   }
+}
+
+/** Writes (or replaces) an account's invite and its journal event in the caller's transaction. */
+async function writeInvite(c: pg.ClientBase, userId: number, actorId: number | null): Promise<Invite> {
+  const token = `cli_${randomBytes(32).toString("base64url")}`;
+  const r = await c.query(
+    `INSERT INTO client_invites (user_id, token_hash, created_by, expires_at) VALUES ($1, $2, $3, now() + make_interval(hours => $4))
+     ON CONFLICT (user_id) DO UPDATE SET token_hash = EXCLUDED.token_hash, created_by = EXCLUDED.created_by, created_at = now(), expires_at = EXCLUDED.expires_at
+     RETURNING expires_at`,
+    [userId, sha256(token), actorId, INVITE_HOURS],
+  );
+  await journalUser(c, actorId, userId, "update", { invite: "created" });
+  return { token, expiresAt: iso(r.rows[0].expires_at)! };
 }
 
 function checkedName(name: string): string {

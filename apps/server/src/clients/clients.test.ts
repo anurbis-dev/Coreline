@@ -268,6 +268,12 @@ describe("client review site", { skip: skipWithoutDb }, () => {
     assert.equal((await call("acme", "GET", `/api/client/containers/playlist/${ids.shared}`)).status, 404);
     assert.deepEqual((await call("acme", "GET", "/api/client/home")).body.projects[0].shared, []);
     await trash("playlist", ids.shared!, "restore");
+    // A project in the Trash shares nothing, even though its records stay live.
+    await trash("project", ids.moon!, "delete");
+    assert.equal((await call("acme", "GET", `/api/client/containers/playlist/${ids.shared}`)).status, 404);
+    assert.deepEqual((await call("acme", "GET", "/api/client/home")).body.projects, []);
+    await trash("project", ids.moon!, "restore");
+    assert.equal((await call("acme", "GET", `/api/client/containers/playlist/${ids.shared}`)).status, 200);
     // A version added to the shared list is visible at the next request.
     const pl = await record("playlist", ids.shared!);
     const w = await call("admin", "POST", "/api/batch", {
@@ -336,6 +342,14 @@ describe("client review site", { skip: skipWithoutDb }, () => {
     assert.deepEqual((await call("acme", "GET", "/api/client/home")).body.projects, []);
     await call("admin", "PUT", `/api/admin/client-groups/${group}/members/${ids.acme}`);
     assert.equal((await call("acme", "GET", "/api/client/home")).body.projects.length, 1);
+  });
+
+  test("deactivating a client on the users screen ends its pending invite too", async () => {
+    const link = (await call("admin", "POST", `/api/admin/clients/${ids.acme}/invite`)).body.invite.token;
+    assert.equal((await call("admin", "PATCH", `/api/admin/users/${ids.acme}`, { active: false })).status, 200);
+    assert.equal((await call("admin", "PATCH", `/api/admin/users/${ids.acme}`, { active: true })).status, 200);
+    assert.equal((await call(null, "POST", "/api/client/invite/accept", { token: link, password: "acme-password-9" })).status, 404);
+    tokens.acme = (await auth.login("acme", "acme-password-1"))!.token;
   });
 
   test("revoking a client ends its sessions and invite at once", async () => {

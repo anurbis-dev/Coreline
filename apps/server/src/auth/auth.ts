@@ -181,7 +181,8 @@ export class AuthService {
     this.pool = pool;
   }
 
-  async createUser(input: NewUser, actorId: number | null = null): Promise<User> {
+  /** `inSameTransaction` writes more in the account's own transaction (a client's first invite, ADR-0098). */
+  async createUser(input: NewUser, actorId: number | null = null, inSameTransaction?: (c: pg.PoolClient, user: User) => Promise<void>): Promise<User> {
     const login = checkedLogin(input.login);
     if (!input.name.trim()) throw new AuthError("name is required");
     const email = checkedEmail(input.email);
@@ -211,6 +212,7 @@ export class AuthService {
           ...(user.mustChangePassword ? { mustChangePassword: [null, true] } : {}),
           ...(kind === "client" ? { kind: [null, kind] } : {}),
         });
+        if (inSameTransaction) await inSameTransaction(client, user);
         return user;
       });
     } catch (e) {

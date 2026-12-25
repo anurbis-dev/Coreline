@@ -4,7 +4,7 @@
 
 import type pg from "pg";
 import { validateFilter, type EntityRef, type EntityTypeDef, type ResolvedFilter } from "@coreline/shared";
-import { PROJECT_TYPE, type EntityTypeMeta, type FieldMeta, type LoadedSchema } from "../meta/meta.ts";
+import { PROJECT_TYPE, tableFor, type EntityTypeMeta, type FieldMeta, type LoadedSchema } from "../meta/meta.ts";
 import type { User } from "../auth/auth.ts";
 import type { Access } from "../auth/permissions.ts";
 import { rowToRecord, selectColumns } from "../data/records.ts";
@@ -42,7 +42,9 @@ const IN_CHUNK = 1000;
 export async function loadClientScope(db: pg.Pool | pg.ClientBase, schema: LoadedSchema, sharing: ResolvedSharing, userId: number): Promise<ClientScope> {
   const groups: ClientGroupRef[] = (
     await db.query(
+      // A group counts only while its project is live: a project in the Trash shares nothing (its records stay live).
       `SELECT g.id, g.project_id, g.name FROM client_group_members m JOIN client_groups g ON g.id = m.group_id
+       JOIN "${tableFor(PROJECT_TYPE)}" p ON p.id = g.project_id AND p.deleted_at IS NULL
        WHERE m.user_id = $1 ORDER BY g.id`,
       [userId],
     )

@@ -6,7 +6,7 @@ import type pg from "pg";
 import { PROJECT_TYPE, type LoadedSchema } from "../meta/meta.ts";
 import type { Authenticated, AuthService } from "../auth/auth.ts";
 import { PermissionError, type PermissionService } from "../auth/permissions.ts";
-import { queryRecords } from "../data/query.ts";
+import { MAX_LIMIT, queryRecords } from "../data/query.ts";
 import { loadSettings } from "../settings.ts";
 import { resolveSharing } from "../clients/config.ts";
 import { clientAccess } from "../clients/access.ts";
@@ -51,9 +51,15 @@ export function registerClientRoutes(api: FastifyInstance, deps: ClientRouteDeps
     return { schema, sharing, scope, access: clientAccess(user, schema, sharing, scope) };
   };
   const read = async (v: Awaited<ReturnType<typeof view>>, type: string, ids: number[]) => {
-    if (!ids.length || !v.access.schema.types.has(type)) return new Map<number, Record<string, unknown>>();
-    const res = await queryRecords(deps.pool, v.schema, { type, filter: { field: "id", op: "in", value: ids }, limit: Math.min(ids.length, 1000) }, v.access);
-    return new Map(res.records.map((r) => [r.id, r.fields]));
+    const out = new Map<number, Record<string, unknown>>();
+    if (!ids.length || !v.access.schema.types.has(type)) return out;
+    // In pages of MAX_LIMIT: a list holds up to 1,000 items, and a client may have more containers of one type.
+    for (let i = 0; i < ids.length; i += MAX_LIMIT) {
+      const page = ids.slice(i, i + MAX_LIMIT);
+      const res = await queryRecords(deps.pool, v.schema, { type, filter: { field: "id", op: "in", value: page }, limit: page.length }, v.access);
+      for (const r of res.records) out.set(r.id, r.fields);
+    }
+    return out;
   };
 
   // --- The client site -----------------------------------------------------------------------

@@ -413,6 +413,8 @@ export function registerAuthRoutes(api: FastifyInstance, deps: ApiDeps, guards: 
           if (b.active === false) {
             const n = (await c.query("DELETE FROM sessions WHERE user_id = $1", [id])).rowCount ?? 0;
             if (n) changes.sessionsRevoked = n;
+            // A client's pending invite ends too, so reactivating the account never revives a leaked link (ADR-0098).
+            if ((await c.query("DELETE FROM client_invites WHERE user_id = $1", [id])).rowCount) changes.invite = "revoked";
           }
           if (Object.keys(changes).length) await journalUser(c, adminId, id, "update", changes);
         });
