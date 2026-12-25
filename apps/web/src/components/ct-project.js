@@ -7,7 +7,7 @@ import { api } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
 import { confirmAction } from "../lib/form.js";
 import { notesOf } from "../lib/notes.js";
-import { copyWidgets, dashboardHref } from "../lib/dashboards.js";
+import { copyWidgets, dashboardHref, withWidgets } from "../lib/dashboards.js";
 import { drawable, editableWidgets, widgetsOf } from "../lib/overview.js";
 import { landingType } from "../lib/project-nav.js";
 import { bannerField, readProject } from "../lib/project-banner.js";
@@ -52,6 +52,11 @@ export class CtProject extends DashboardPage {
 
   get isAdmin() {
     return Boolean(currentUser()?.isAdmin);
+  }
+
+  /** A dashboard about a record opened by its address (ADR-0103): its widgets that need the record say so. @override */
+  get contextType() {
+    return this.dashboard?.definition?.context?.type ?? null;
   }
 
   /** Administrators edit the overview (ADR-0063); a dashboard's owner and administrators edit it. @override */
@@ -135,12 +140,12 @@ export class CtProject extends DashboardPage {
 
   /** A new, empty dashboard in this project. */
   newDashboard() {
-    void openDashboardSettings({ scope: "project", project: this.projectId, roles: this.roles });
+    void openDashboardSettings({ types: this.contextTypes(), scope: "project", project: this.projectId, roles: this.roles });
   }
 
   /** The page as it is now, as a new dashboard of the reader's own (a copy: the page itself does not change). */
   copyPage() {
-    void openDashboardSettings({ scope: "project", project: this.projectId, roles: this.roles, widgets: copyWidgets(this.widgets), title: t("dashboard.copy") });
+    void openDashboardSettings({ types: this.contextTypes(), scope: "project", project: this.projectId, roles: this.roles, widgets: copyWidgets(this.widgets), title: t("dashboard.copy") });
   }
 
   /** @override */
@@ -151,7 +156,7 @@ export class CtProject extends DashboardPage {
       own && this.isAdmin ? h("button", { type: "button", class: "ct-button ct-button--quiet ct-dash__desktop", onclick: () => this.useStudioList() }, t("chart.studio")) : null,
       this.widgets.length ? h("button", { type: "button", class: "ct-button ct-button--quiet ct-dash__desktop", onclick: () => this.copyPage() }, t("dashboard.copy")) : null,
       d?.editable
-        ? h("button", { type: "button", class: "ct-button ct-button--quiet ct-dash__desktop", onclick: () => void openDashboardSettings({ scope: "project", project: this.projectId, roles: this.roles, dashboard: d }) }, t("dashboard.settings"))
+        ? h("button", { type: "button", class: "ct-button ct-button--quiet ct-dash__desktop", onclick: () => void openDashboardSettings({ types: this.contextTypes(), scope: "project", project: this.projectId, roles: this.roles, dashboard: d }) }, t("dashboard.settings"))
         : null,
       d?.editable ? h("button", { type: "button", class: "ct-button ct-button--quiet ct-dash__desktop", onclick: () => deleteDashboard(d, this.projectId) }, t("dashboard.delete")) : null,
     ];
@@ -175,7 +180,7 @@ export class CtProject extends DashboardPage {
    * @override
    */
   async saveWidgets(widgets) {
-    if (this.dashboard) await api("PATCH", `/dashboards/${this.dashboard.id}`, { definition: { widgets: widgets ?? [] }, version: this.dashboard.version });
+    if (this.dashboard) await api("PATCH", `/dashboards/${this.dashboard.id}`, { definition: withWidgets(this.dashboard, widgets ?? []), version: this.dashboard.version });
     else await api("PUT", `/projects/${this.projectId}/overview`, { widgets });
     if (this.isConnected) this.reload();
   }

@@ -46,6 +46,7 @@ import { moveToTrash, trashErrorText } from "./trash-actions.js";
 import { cancelOpen, recordOpen } from "../../lib/personal-marks.js";
 import { starButton } from "../star-button.js";
 import { CtClientFeedbackPanel } from "../client-feedback-panel.js";
+import { recordDashboards } from "../record-dashboard.js";
 
 /**
  * @typedef {import("../../lib/schema.js").Schema} Schema
@@ -82,6 +83,15 @@ export class CtRecordView extends HTMLElement {
   shared = null;
   /** The project the shared layouts were read for. @type {number | null} */
   sharedProject = null;
+  /** Dashboards about this record's type (ADR-0103): a tab each, `dashboard:<id>`. @type {{ tab: string, id: number, name: string }[]} */
+  dashTabs = [];
+  /** The project the dashboard tabs were read for (undefined: not read). @type {number | null | undefined} */
+  dashProject = undefined;
+  /** The open dashboard tab's element, kept across redraws, and what it was made for. @type {HTMLElement | null} */
+  dashEl = null;
+  dashElKey = "";
+  /** The type the dashboard tabs are for. @type {string | null} */
+  dashType = null;
   tab = TAB_ACTIVITY;
   /** The person picked a tab: it stays while records change. Until then the layout's first tab is open (ADR-0095). */
   tabChosen = false;
@@ -319,7 +329,11 @@ export class CtRecordView extends HTMLElement {
     // The activity and tab counts seen last time show at once; fresh ones replace them (ADR-0057).
     if (!props.compact) this.restoreExtras();
     this.thumbs.clear();
-    this.layouts = loadLayouts(type, this.linkTabs().map((x) => x.tab));
+    // Dashboard tabs (ADR-0103) are the type's: kept while records of the same type open, read again for the project.
+    if (this.dashType !== type.key) this.dashTabs = [];
+    this.dashType = type.key;
+    this.dashProject = undefined;
+    this.layouts = loadLayouts(type, this.pageTabs());
     this.shared = null;
     void this.loadShared();
     // The record's thumbnail, and those of the records its latest-record query fields link to (ADR-0097).
@@ -460,6 +474,63 @@ export class CtRecordView extends HTMLElement {
     return { view, stop: release };
   }
 
+  /** Every tab key the page may have besides Activity and Fields: linking types' tabs, then dashboards about the type. */
+  pageTabs() {
+    return [...this.linkTabs().map((x) => x.tab), ...this.dashTabs.map((d) => d.tab)];
+  }
+
+  /** The project a dashboard tab reads in: a project type's record's project; none for a studio-wide type. */
+  dashboardProject() {
+    const props = /** @type {RecordProps} */ (this.props);
+    return props.type.projectScoped ? this.layoutProject() : null;
+  }
+
+  /**
+   * Reads the dashboards about this record's type (ADR-0103) and puts their tabs on the page: at the end of the default
+   * layout, or where a shared or personal layout names them. Without them the page is as before.
+   */
+  async loadDashTabs() {
+    const props = this.props;
+    if (!props || props.compact) return;
+    const project = this.dashboardProject();
+    // A project type's record whose project is not known yet: read once it is (`onChange`).
+    if (this.dashProject === project || (props.type.projectScoped && project === null)) return;
+    this.dashProject = project;
+    try {
+      const list = await recordDashboards(props.type.key, project);
+      if (this.props !== props || this.dashProject !== project) return;
+      const before = this.dashTabs.map((d) => d.tab).join();
+      this.dashTabs = list.map((d) => ({ tab: `dashboard:${d.id}`, id: d.id, name: d.name }));
+      if (before === this.dashTabs.map((d) => d.tab).join()) return this.schedule();
+      const tabs = this.pageTabs();
+      this.layouts = hasOwnLayout(props.type.key) ? loadLayouts(props.type, tabs) : withShared(loadLayouts(props.type, tabs), this.shared?.page?.layout, props.type, tabs);
+      this.openTab(this.visibleTab());
+    } catch {
+      // Without the list the page has its usual tabs.
+    }
+  }
+
+  /**
+   * A dashboard tab: the dashboard drawn about this record, the same element while the record is redrawn.
+   * @param {string} tab
+   * @param {RecordData} record
+   */
+  drawDashboard(tab, record) {
+    const props = /** @type {RecordProps} */ (this.props);
+    const d = this.dashTabs.find((x) => x.tab === tab);
+    if (!d) return h("p", { class: "ct-muted" }, t("app.loading"));
+    const projectId = props.type.projectScoped ? (props.projectId ?? record.projectId ?? null) : null;
+    const key = `${tab}|${props.type.key}|${record.id}|${projectId ?? ""}`;
+    if (!this.dashEl || this.dashElKey !== key) {
+      const el = /** @type {import("../record-dashboard.js").CtRecordDashboard} */ (document.createElement("ct-record-dashboard"));
+      el.className = "ct-record__dashboard";
+      el.config = { id: d.id, record: { type: props.type.key, id: record.id }, projectId };
+      this.dashEl = el;
+      this.dashElKey = key;
+    }
+    return this.dashEl;
+  }
+
   /** The tabs for types that link to this one. */
   linkTabs() {
     const { schema, type } = /** @type {RecordProps} */ (this.props);
@@ -475,12 +546,13 @@ export class CtRecordView extends HTMLElement {
     if (!props) return;
     const project = this.layoutProject();
     this.sharedProject = project;
+    void this.loadDashTabs();
     try {
       const shared = await sharedLayouts(props.type.key, project);
       if (this.props !== props || this.sharedProject !== project) return;
       this.shared = shared;
       if (!hasOwnLayout(props.type.key)) {
-        const tabs = this.linkTabs().map((x) => x.tab);
+        const tabs = this.pageTabs();
         this.layouts = withShared(loadLayouts(props.type, tabs), shared.page?.layout, props.type, tabs);
         this.openTab(this.visibleTab());
       }
@@ -1035,6 +1107,8 @@ export class CtRecordView extends HTMLElement {
   tabLabel(key) {
     if (key === TAB_ACTIVITY) return t("record.activity");
     if (key === TAB_FIELDS) return t("record.fields");
+    const dash = this.dashTabs.find((x) => x.tab === key);
+    if (dash) return dash.name;
     const link = this.linkTabs().find((x) => x.tab === key);
     if (!link) return key;
     // A type linking through two fields needs the field's name to tell the tabs apart.
@@ -1059,6 +1133,7 @@ export class CtRecordView extends HTMLElement {
   drawTab(record, tab, schema) {
     if (tab === TAB_ACTIVITY) return this.drawActivity(record, schema);
     if (tab === TAB_FIELDS) return this.drawFields(record, false);
+    if (tab.startsWith("dashboard:")) return this.drawDashboard(tab, record);
     return this.drawLinked(tab);
   }
 
@@ -1606,7 +1681,7 @@ export class CtRecordView extends HTMLElement {
               saveLayouts(type.key, layouts);
             } else {
               // Only the open view changes: the person keeps following the shared layout (ADR-0069).
-              const tabs = this.linkTabs().map((x) => x.tab);
+              const tabs = this.pageTabs();
               const base = loadLayouts(type, tabs);
               base.active = v.id;
               saveLayouts(type.key, base, { follow: true });
@@ -1630,7 +1705,7 @@ export class CtRecordView extends HTMLElement {
               {
                 label: t("record.useShared"),
                 onSelect: () => {
-                  const tabs = this.linkTabs().map((x) => x.tab);
+                  const tabs = this.pageTabs();
                   this.layouts = withShared(followShared(type, tabs, layouts), this.shared?.page?.layout, type, tabs);
                   this.openTab(this.visibleTab());
                   this.schedule();
@@ -1701,7 +1776,7 @@ export class CtRecordView extends HTMLElement {
       this.schedule();
     };
     const name = this.layoutName;
-    const allTabs = [TAB_ACTIVITY, ...this.linkTabs().map((x) => x.tab), TAB_FIELDS];
+    const allTabs = [TAB_ACTIVITY, ...this.pageTabs(), TAB_FIELDS];
     return h(
       "div",
       { class: "ct-record__editor" },

@@ -4,8 +4,10 @@ import { layoutOf, withPlaces } from "./dashboard-layout.js";
 
 /**
  * @typedef {{ id: number, scope: "project" | "studio", project: number | null, name: string, owner: { id: number, name: string },
- *   visibility: "private" | "shared" | "roles", roles: string[], version: number, updatedAt: string, editable: boolean }} DashboardSummary
- * @typedef {DashboardSummary & { definition: { widgets: import("./overview.js").Widget[] } }} Dashboard
+ *   visibility: "private" | "shared" | "roles", roles: string[], version: number, updatedAt: string, editable: boolean,
+ *   context?: string | null }} DashboardSummary
+ * @typedef {{ widgets: import("./overview.js").Widget[], context?: { type: string } }} DashboardDefinition
+ * @typedef {DashboardSummary & { definition: DashboardDefinition }} Dashboard
  */
 
 /** Widgets one dashboard holds: one `read-many` loads them all. */
@@ -28,4 +30,14 @@ export function dashboardHref(project, id) {
  */
 export function copyWidgets(widgets) {
   return withPlaces(widgets.slice(0, MAX_DASHBOARD_WIDGETS), layoutOf(widgets.slice(0, MAX_DASHBOARD_WIDGETS)));
+}
+
+/**
+ * A dashboard's definition with a new widget list: everything else it holds (its record context, ADR-0103) is kept.
+ * @param {Dashboard} d
+ * @param {import("./overview.js").Widget[]} widgets
+ * @returns {DashboardDefinition}
+ */
+export function withWidgets(d, widgets) {
+  return { ...d.definition, widgets };
 }

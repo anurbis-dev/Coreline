@@ -46,6 +46,9 @@ import { HEAT_PEOPLE, cellLevel, workloadHref } from "../lib/workload.js";
 import { openWorkloadCell } from "./workload-cell.js";
 import { openWidgetEditor } from "./widget-editor.js";
 import { openMenu } from "../ui/popover.js";
+import { linkedReadBody, sourceGrouping } from "/shared/widgets.ts";
+import { choose, fieldLookup, isPageSource, parseSelection, withSelection } from "../lib/linked-widgets.js";
+import { replaceAddress } from "../lib/router.js";
 import { icon } from "../ui/icons.js";
 import { scrubAttrs } from "../ui/scrub.js";
 
@@ -104,6 +107,12 @@ export class DashboardPage extends HTMLElement {
   rowSubs = new Map();
   /** Widget keys waiting for a refresh. */
   stale = new Set();
+  /** The sources' selections (ADR-0103), by source key; kept in the address (`?sel=key:value`). @type {Record<string, unknown>} */
+  selection = {};
+  /** The reader's fields, for followers' conditions. @type {import("/shared/widgets.ts").FieldLookup} */
+  lookup = () => undefined;
+  /** A selection changed while a load ran: the followers load right after it, not after the refresh delay. */
+  loadNext = false;
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   timer = undefined;
   loading = false;
@@ -129,6 +138,11 @@ export class DashboardPage extends HTMLElement {
   /** Whether the reader may change this page's widgets. */
   get canEdit() {
     return false;
+  }
+
+  /** The record the page is about (a record page's dashboard tab, ADR-0103), or null. @returns {{ type: string, id: number } | null} */
+  get pageRecord() {
+    return null;
   }
 
   /** The page's heading. */
@@ -210,6 +224,15 @@ export class DashboardPage extends HTMLElement {
         h("button", { type: "button", class: "ct-button ct-button--quiet", onclick: () => this.isConnected && this.reload() }, t("overview.retry")),
       ),
     );
+  }
+
+  /**
+   * The record types a dashboard of this page may be about (ADR-0103): a project page's project types, the studio's
+   * studio-wide types (their record pages read the studio's dashboards).
+   */
+  contextTypes() {
+    const studio = this.projectId === null;
+    return (this.schema?.entityTypes ?? []).filter((x) => x.enabled !== false && x.projectScoped !== studio && x.key !== "project").map((x) => ({ key: x.key, label: x.label }));
   }
 
   /** The types a chart can count on this page: the project's (or, on the studio's page, every project type). */
@@ -374,6 +397,8 @@ export class DashboardPage extends HTMLElement {
     links.setTypes(schema.entityTypes);
     links.addEventListener(NAMES_EVENT, this.onNames);
     this.notesType = notesOf(schema)?.type.key ?? null;
+    this.lookup = fieldLookup(schema);
+    this.selection = parseSelection(location.search, widgets);
     this.setTitle();
     this.redraw();
     if (widgets.some((w) => w.read !== "none")) void this.load(widgets.map((w) => w.key));
@@ -533,16 +558,32 @@ export class DashboardPage extends HTMLElement {
       return;
     }
     const generation = this.generation;
-    this.loading = true;
     const first = this.results.size === 0;
+    // Followers without the selection they need, and widgets about a record with none, read nothing and say why.
+    /** @type {Map<string, Record<string, unknown>>} */
+    const bodies = new Map();
+    const list = this.widgets.filter((w) => {
+      if (!keys.includes(w.key) || w.read === "none") return false;
+      const r = this.readOf(w);
+      if (r.ok) {
+        bodies.set(w.key, r.body);
+        return true;
+      }
+      const next = { status: -1, body: r };
+      const before = this.results.get(w.key);
+      this.results.set(w.key, next);
+      if (JSON.stringify(before) !== JSON.stringify(next)) this.draw(w);
+      return false;
+    });
+    if (!list.length) return;
+    this.loading = true;
     const quiet = setTimeout(() => {
       if (!first) this.status.textContent = t("overview.updating");
     }, QUIET_MS);
-    const list = this.widgets.filter((w) => keys.includes(w.key));
     const days = new Map(list.map((w) => [w.key, localToday(zoneOf(w))]));
     try {
       const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-      const { results } = await api("POST", "/read-many", readManyBody(list, this.projectId, zone));
+      const { results } = await api("POST", "/read-many", readManyBody(list, this.projectId, zone, bodies));
       if (!this.isConnected || generation !== this.generation) return;
       for (const w of list) {
         const r = results?.[w.key];
@@ -568,7 +609,12 @@ export class DashboardPage extends HTMLElement {
       clearTimeout(quiet);
       if (generation === this.generation) {
         this.loading = false;
-        if (this.isConnected && this.stale.size) this.schedule();
+        if (this.isConnected && this.loadNext && this.stale.size) {
+          this.loadNext = false;
+          const next = [...this.stale];
+          this.stale.clear();
+          void this.load(next);
+        } else if (this.isConnected && this.stale.size) this.schedule();
       }
     }
   }
@@ -602,6 +648,104 @@ export class DashboardPage extends HTMLElement {
       });
       this.unwatch.push(stop);
     }
+  }
+
+  /**
+   * A widget's read on this page (ADR-0103): its source's selection and the page's record composed in by the shared
+   * code, or what it waits for.
+   * @param {Widget} w
+   */
+  readOf(w) {
+    return linkedReadBody(/** @type {any} */ (w), { widgets: /** @type {any} */ (this.widgets), selection: this.selection, record: this.pageRecord, fieldOf: this.lookup });
+  }
+
+  /**
+   * Chooses a value in a source (a row's id, a segment's value; the same again clears it): the address keeps it, the
+   * source shows it, and the widgets following it read again ("Loading…" at once: their old answer was for another
+   * selection).
+   * @param {Widget} source
+   * @param {unknown} value
+   */
+  select(source, value) {
+    if (this.previewing) return;
+    const { selection, changed } = choose(this.selection, this.widgets, source.key, value);
+    this.selection = selection;
+    replaceAddress(`${location.pathname}${withSelection(location.search, selection)}${location.hash}`);
+    this.draw(source);
+    for (const key of changed) this.results.delete(key);
+    for (const w of this.widgets) if (changed.includes(w.key)) this.draw(w);
+    if (!changed.length) return;
+    if (this.loading) {
+      for (const k of changed) this.stale.add(k);
+      this.loadNext = true;
+    } else void this.load(changed);
+  }
+
+  /**
+   * Whether a value is the one chosen in a source.
+   * @param {Widget} source
+   * @param {unknown} value
+   */
+  picked(source, value) {
+    return source.key in this.selection && JSON.stringify(this.selection[source.key]) === JSON.stringify(value);
+  }
+
+  /**
+   * The words for a source's chosen value: a row's record name, a segment's label.
+   * @param {Widget} source
+   * @param {unknown} value
+   */
+  pickedText(source, value) {
+    if (source.display === "grid") {
+      const name = source.type && typeof value === "number" ? links.name({ type: source.type, id: value }) : undefined;
+      if (name === undefined && this.drawing) this.waitingNames.add(this.drawing);
+      return name ?? `#${String(value)}`;
+    }
+    const g = sourceGrouping(/** @type {any} */ (source));
+    if (g?.bucket && typeof value === "string") return formatDay(value);
+    return this.label(this.fieldOf(/** @type {string | undefined} */ (source.body.type) ?? source.type, g?.field), value).text;
+  }
+
+  /**
+   * A follower's chip in its header: what it is narrowed to, with a button that clears the selection.
+   * @param {Widget} w
+   */
+  followChip(w) {
+    const key = w.follow?.source;
+    const source = key ? this.widgets.find((x) => x.key === key) : undefined;
+    if (!source || !(source.key in this.selection) || this.previewing) return null;
+    const text = this.pickedText(source, this.selection[source.key]);
+    const typeLabel = (this.schema && source.type && entityType(this.schema, source.type)?.label) ?? source.type ?? "";
+    return h(
+      "span",
+      { class: "ct-dash__follow ct-muted" },
+      h("span", { class: "ct-dash__follow-text", title: t("linked.narrowed", { type: typeLabel, value: text }) }, t("linked.narrowed", { type: typeLabel, value: text })),
+      h("button", { type: "button", class: "ct-tool ct-dash__follow-clear", title: t("linked.clear"), "aria-label": t("linked.clearNamed", { value: text }), onclick: () => this.select(source, undefined) }, icon("x")),
+    );
+  }
+
+  /**
+   * A widget that reads nothing yet: what it waits for (a selection in its source, the page's record).
+   * @param {Widget} w
+   * @param {{ wait: string, source?: string }} r
+   */
+  drawWaiting(w, r) {
+    const card = this.cards.get(w.key);
+    if (!card) return;
+    card.removeAttribute("aria-busy");
+    const source = r.source ? this.widgets.find((x) => x.key === r.source) : undefined;
+    let text;
+    if (r.wait === "record") {
+      const type = /** @type {string | undefined} */ (this.contextType);
+      text = t("linked.needsRecord", { type: (this.schema && type && entityType(this.schema, type)?.label) ?? type ?? "" });
+    } else if (!source) text = t("linked.sourceGone");
+    else text = t(source.display === "grid" ? "linked.chooseRow" : "linked.choosePart", { source: this.titleOf(source) });
+    render(card, this.header(w), h("p", { class: "ct-muted ct-overview__state", role: "status" }, text));
+  }
+
+  /** The record type the page is about (a dashboard's `context`, ADR-0103), or null. @returns {string | null} */
+  get contextType() {
+    return null;
   }
 
   /** @param {string[]} keys */
@@ -665,6 +809,7 @@ export class DashboardPage extends HTMLElement {
       { class: `ct-overview__head${editing ? " ct-dash__handle" : ""}`, ...(editing ? { onpointerdown: /** @type {EventListener} */ ((e) => this.dragStart(/** @type {PointerEvent} */ (e), w, "move")) } : {}) },
       h("h2", { class: "ct-overview__title" }, href && !editing && !preview ? h("a", { href, class: "ct-overview__link" }, title) : title),
       count !== null ? h("span", { class: "ct-count ct-num" }, String(count)) : null,
+      editing ? null : this.followChip(w),
       this.canEdit && !editing && !preview
         ? h(
             "button",
@@ -719,6 +864,11 @@ export class DashboardPage extends HTMLElement {
       return;
     }
     card.removeAttribute("aria-busy");
+    if (r.status === -1) {
+      this.drawWaiting(w, r.body);
+      this.syncRows(w, null);
+      return;
+    }
     if (r.status !== 200) {
       // A grid widget's view: gone or no longer shared (404), or filtering by a field hidden from this reader (403).
       const view = w.read === "view" ? (r.status === 404 ? t("viewWidget.gone") : r.status === 403 ? t("viewWidget.forbidden") : null) : null;
@@ -1304,6 +1454,7 @@ export class DashboardPage extends HTMLElement {
     const total = kept.reduce((s, p) => s + Math.max(0, p.n ?? 0), 0);
     const max = o.percent ? total : Math.max(0, ...kept.map((p) => p.n ?? 0));
     const valueText = (/** @type {number | null} */ n) => (o.percent ? `${total > 0 ? Math.round((100 * Math.max(0, n ?? 0)) / total) : 0}%` : show(n));
+    const source = !this.previewing && isPageSource(w, this.widgets);
     return [
       this.header(w, this.recordCount(spec, body)),
       h(
@@ -1316,12 +1467,20 @@ export class DashboardPage extends HTMLElement {
           fill.style.background = this.barColor(w, field, p.value);
           const href = p.value === undefined ? null : this.partsHref(w, [{ field, value: p.value, bucket }]);
           const name = t("chart.point", { label: text, value: valueText(p.n) });
+          // A source (ADR-0103): a bar chooses its value for the widgets following it; "Others" chooses nothing.
+          const pick = source && p.value !== undefined;
+          const on = pick && this.picked(w, p.value);
           return h(
             "li",
             { class: "ct-chart__bar-row" },
             h(
-              href ? "a" : "span",
-              { class: "ct-chart__bar", title: name, "aria-label": name, ...(href ? { href } : {}) },
+              pick ? "button" : href ? "a" : "span",
+              {
+                class: `ct-chart__bar${on ? " ct-chart__bar--picked" : ""}`,
+                title: name,
+                "aria-label": name,
+                ...(pick ? { type: "button", "aria-pressed": String(on), onclick: () => this.select(w, p.value) } : href ? { href } : {}),
+              },
               h("span", { class: "ct-chart__bar-label" }, bucket && typeof p.value === "string" ? formatDay(p.value) : text),
               h("span", { class: "ct-chart__track" }, fill),
               o.labels === false ? h("span") : h("span", { class: "ct-num ct-chart__value" }, valueText(p.n)),
@@ -1418,14 +1577,19 @@ export class DashboardPage extends HTMLElement {
     const legend = h("ul", { class: "ct-overview__legend ct-chart__legend" });
     const inner = o.donut ? 0.6 : 0;
     let angle = -Math.PI / 2;
+    const source = !this.previewing && isPageSource(w, this.widgets);
     for (const [i, p] of slices.entries()) {
       const share = (p.n ?? 0) / total;
       const { text, color } = this.paint(w, field, p.value, i);
-      const href = p.value === undefined ? null : this.pointHref(w, field, p.value);
+      // A source (ADR-0103): a slice and its legend entry choose the value for the widgets following it.
+      const pick = source && p.value !== undefined;
+      const on = pick && this.picked(w, p.value);
+      const href = pick || p.value === undefined ? null : this.pointHref(w, field, p.value);
       const name = t("chart.slice", { label: text, value: show(p.n), percent: Math.round(share * 100) });
       const shape = slicePath(ns, angle, angle + share * 2 * Math.PI, inner);
       shape.setAttribute("fill", color);
-      shape.setAttribute("class", "ct-chart__slice");
+      shape.setAttribute("class", `ct-chart__slice${on ? " ct-chart__slice--picked" : ""}${pick && source && Object.keys(this.selection).includes(w.key) && !on ? " ct-chart__slice--dim" : ""}`);
+      if (pick) shape.addEventListener("click", () => this.select(w, p.value));
       const tip = document.createElementNS(ns, "title");
       tip.textContent = name;
       shape.append(tip);
@@ -1439,7 +1603,17 @@ export class DashboardPage extends HTMLElement {
       const dot = h("span", { class: "ct-overview__dot", "aria-hidden": "true" });
       dot.style.background = color;
       const label = [dot, text, " ", o.labels === false ? null : h("span", { class: "ct-num ct-muted" }, `${show(p.n)} · ${Math.round(share * 100)}%`)];
-      legend.append(h("li", {}, href ? h("a", { href, class: "ct-chart__legend-link", "aria-label": name }, ...label) : h("span", { "aria-label": name }, ...label)));
+      legend.append(
+        h(
+          "li",
+          {},
+          pick
+            ? h("button", { type: "button", class: `ct-chart__legend-link ct-chart__legend-pick${on ? " ct-chart__legend-pick--on" : ""}`, "aria-label": name, "aria-pressed": String(on), onclick: () => this.select(w, p.value) }, ...label)
+            : href
+              ? h("a", { href, class: "ct-chart__legend-link", "aria-label": name }, ...label)
+              : h("span", { "aria-label": name }, ...label),
+        ),
+      );
     }
     if (o.donut && o.labels !== false) {
       const mid = document.createElementNS(ns, "text");
@@ -1732,6 +1906,18 @@ export class DashboardPage extends HTMLElement {
     /** @param {any} r */
     const href = (r) => recordHref({ type: type.key, id: r.id }, this.projectId, type, this.notesType);
     const name = (/** @type {any} */ r) => (type.displayField ? String(r.fields[type.displayField] ?? "") : "") || `#${r.id}`;
+    // A source (ADR-0103): a row is chosen for the widgets following it (its button, or a tap on the row); its first
+    // cell still opens the record.
+    const source = !this.previewing && isPageSource(w, this.widgets);
+    /** @param {any} r */
+    const pickCell = (r) => {
+      const on = this.picked(w, r.id);
+      return h(
+        "td",
+        { class: "ct-viewgrid__pick" },
+        h("button", { type: "button", class: "ct-viewgrid__pick-button", "aria-pressed": String(on), "aria-label": t("linked.choose", { name: name(r) }), title: t("linked.choose", { name: name(r) }), onclick: () => this.select(w, r.id) }),
+      );
+    };
     return [
       this.header(w, more),
       h(
@@ -1741,7 +1927,7 @@ export class DashboardPage extends HTMLElement {
           "table",
           { class: "ct-viewgrid__table" },
           h("caption", { class: "ct-visually-hidden" }, this.titleOf(w)),
-          h("thead", {}, h("tr", {}, columns.map((c) => h("th", { scope: "col", class: NUMERIC.has(c.field.type) ? "ct-num" : "" }, c.label)))),
+          h("thead", {}, h("tr", {}, source ? h("th", { scope: "col", class: "ct-viewgrid__pick" }, h("span", { class: "ct-visually-hidden" }, t("linked.chosen"))) : null, columns.map((c) => h("th", { scope: "col", class: NUMERIC.has(c.field.type) ? "ct-num" : "" }, c.label)))),
           h(
             "tbody",
             {},
@@ -1749,19 +1935,24 @@ export class DashboardPage extends HTMLElement {
               const first = columns[0];
               const link = h("a", { href: href(r), class: "ct-viewgrid__link" }, first ? cell(first.field, cellValue(r, first.column)) : name(r));
               // Without any column the row is its name alone.
-              if (!first) return h("tr", { class: "ct-viewgrid__row" }, h("td", {}, link));
+              const on = source && this.picked(w, r.id);
+              const rowClass = `ct-viewgrid__row${on ? " ct-viewgrid__row--picked" : ""}`;
+              if (!first) return h("tr", { class: rowClass }, source ? pickCell(r) : null, h("td", {}, link));
               return h(
                 "tr",
                 {
-                  class: "ct-viewgrid__row",
-                  // The whole row opens the record; the link in its first cell is what keys and screen readers use.
+                  class: rowClass,
+                  // The whole row opens the record (or, in a source, chooses it); the link in its first cell and the
+                  // row's button are what keys and screen readers use.
                   onclick: /** @type {EventListener} */ (
                     (e) => {
-                      if (this.previewing || /** @type {Element} */ (e.target).closest("a")) return;
-                      link.click();
+                      if (this.previewing || /** @type {Element} */ (e.target).closest("a, button")) return;
+                      if (source) this.select(w, r.id);
+                      else link.click();
                     }
                   ),
                 },
+                source ? pickCell(r) : null,
                 columns.map((c, i) => h("td", { class: NUMERIC.has(c.field.type) ? "ct-num" : "" }, i === 0 ? link : cell(c.field, cellValue(r, c.column)))),
               );
             }),

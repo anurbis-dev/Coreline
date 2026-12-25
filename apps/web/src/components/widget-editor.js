@@ -24,6 +24,7 @@ import {
   problemOf,
   stateOf,
   widgetOf,
+  withLinks,
 } from "../lib/widget-editor.js";
 import { measureFields, newKey, valueKey } from "../lib/charts.js";
 import { h, render } from "../lib/dom.js";
@@ -31,6 +32,7 @@ import { FormError, formRow, formSection, hintLine, openForm } from "../lib/form
 import { countConditions } from "../lib/grid-state.js";
 import { NAMES_EVENT, links } from "../lib/links.js";
 import { MAX_WIDGETS, readManyBody } from "../lib/overview.js";
+import { followCandidates, followPaths, splitContext, stripHint } from "../lib/linked-widgets.js";
 import { choicesOf } from "../lib/schema.js";
 import { loadUiSettings, workloadModelOf } from "../lib/ui-settings.js";
 import { editFilter } from "./ct-filter-dialog.js";
@@ -93,6 +95,13 @@ export function openWidgetEditor(page, base) {
   // A widget of a type this page would not offer now (switched off for new charts) keeps it in the list.
   const own = typeOf(s.type);
   if (own && !types.includes(own)) types.push(own);
+  // Linked settings (ADR-0103): kept beside the choices; "this record through" is split off the filter, which the
+  // filter dialog shows without it.
+  const split = splitContext(s.filter);
+  s = { ...s, filter: split.rest };
+  /** @type {{ follow: { source: string, path: string } | null, context: string | null }} */
+  const linked = { follow: base?.follow ? { ...base.follow } : null, context: split.path ?? (base?.read === "view" ? splitContext(base.filter ?? null).path : null) };
+  const contextType = page.contextType;
   const uid = ++ids;
   const idOf = (/** @type {string} */ name) => `ct-we-${uid}-${name}`;
 
@@ -114,8 +123,14 @@ export function openWidgetEditor(page, base) {
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   let quiet;
 
-  const previewWidget = () => widgetOf(s, PREVIEW_KEY, base);
-  const requestOf = (/** @type {Widget} */ w) => JSON.stringify(readManyBody([w], page.projectId, Intl.DateTimeFormat().resolvedOptions().timeZone));
+  /** The widget the settings make, linked settings included. @param {string} key @param {Widget | null} from */
+  const build = (key, from) => withLinks(widgetOf(s, key, from), linked, page.lookup);
+  const previewWidget = () => build(PREVIEW_KEY, base);
+  /** The read the preview sends: composed as the page composes it (a follower narrowed by the page's selection). */
+  const requestOf = (/** @type {Widget} */ w) => {
+    const r = page.readOf(w);
+    return r.ok ? JSON.stringify(readManyBody([w], page.projectId, Intl.DateTimeFormat().resolvedOptions().timeZone, new Map([[w.key, r.body]]))) : "";
+  };
 
   /** Draws the last answer with the settings as they are now. */
   const drawAnswer = () => {
@@ -184,6 +199,16 @@ export function openWidgetEditor(page, base) {
       say("");
       page.drawPreview(card, previewWidget(), null);
       card.hidden = false;
+      drawColors();
+      return;
+    }
+    // A follower without its source's selection, or a widget about a record off a record page, has nothing to read.
+    const linkedRead = page.readOf(previewWidget());
+    if (!linkedRead.ok) {
+      seq++;
+      answer = null;
+      card.hidden = true;
+      say(linkedRead.wait === "record" ? t("linked.previewRecord") : t("linked.previewChoose", { source: sourceTitle(linkedRead.source) }));
       drawColors();
       return;
     }
@@ -473,6 +498,84 @@ export function openWidgetEditor(page, base) {
     ];
   }
 
+  /** @param {string} key */
+  const sourceTitle = (key) => {
+    const w = page.widgets.find((x) => x.key === key);
+    return w ? page.titleOf(w) : key;
+  };
+
+  /** The link paths a follower may take to its source, and the widgets it may follow. */
+  const followChoices = () => {
+    const sources = s.type ? followCandidates(page.widgets, base?.key ?? PREVIEW_KEY) : [];
+    const source = linked.follow ? sources.find((x) => x.key === linked.follow?.source) : undefined;
+    const paths = source?.type ? followPaths(schema, s.type, source.type, source.display === "grid") : [];
+    return { sources, source, paths };
+  };
+
+  /** What stops the linked settings from saving, as a translation key, or null. */
+  const linkProblem = () => {
+    if (!linked.follow || s.display === "note" || s.display === "workload") return null;
+    const { source, paths } = followChoices();
+    if (!source) return "linked.noSource";
+    return paths.some((p) => p.path === linked.follow?.path) ? null : "linked.noPath";
+  };
+
+  /**
+   * The linked settings (ADR-0103): the widget this one follows and through which link, and on a dashboard about a
+   * record, the link to that record.
+   */
+  function linkedRows() {
+    if (!s.type || s.display === "note" || s.display === "workload") return null;
+    const { sources, source, paths } = followChoices();
+    // A source no longer on the page, or a path that no longer fits, is fixed here rather than saved broken.
+    if (linked.follow && source && !paths.some((p) => p.path === linked.follow?.path) && paths[0]) linked.follow = { source: source.key, path: paths[0].path };
+    const pathLabel = (/** @type {{ path: string, labels: string[] }} */ p) => (p.path === "" ? t("linked.same") : p.labels.join(" → "));
+    const follows = select(
+      "follow",
+      [{ value: "", label: t("widgetEditor.none") }, ...(linked.follow && !source ? [{ value: linked.follow.source, label: linked.follow.source }] : []), ...sources.map((x) => ({ value: x.key, label: page.titleOf(x) }))],
+      linked.follow?.source ?? "",
+      (v) => {
+        const next = sources.find((x) => x.key === v);
+        const first = next?.type ? followPaths(schema, s.type, next.type, next.display === "grid")[0] : undefined;
+        linked.follow = v ? { source: v, path: first?.path ?? "" } : null;
+      },
+    );
+    /** @type {HTMLElement | null} */
+    let through = null;
+    if (linked.follow && source) {
+      through = paths.length
+        ? select("through", paths.map((p) => ({ value: p.path, label: pathLabel(p) })), linked.follow.path, (v) => {
+            if (linked.follow) linked.follow = { ...linked.follow, path: v };
+          })
+        : h("span", { class: "ct-form__error", role: "alert" }, t("linked.noPath"));
+    }
+    /** @type {HTMLElement | null} */
+    let record = null;
+    if (contextType) {
+      const recordPaths = followPaths(schema, s.type, contextType, true);
+      const match = recordPaths.find((p) => p.path === linked.context || stripHint(p.path) === linked.context);
+      const known = linked.context === null || match !== undefined;
+      record = select(
+        "record",
+        [
+          { value: "#none", label: t("widgetEditor.none") },
+          ...(known ? [] : [{ value: String(linked.context), label: String(linked.context) }]),
+          ...recordPaths.map((p) => ({ value: p.path, label: p.path === "" ? t("linked.recordItself") : pathLabel(p) })),
+        ],
+        linked.context === null ? "#none" : (match?.path ?? linked.context),
+        (v) => {
+          linked.context = v === "#none" ? null : v;
+        },
+      );
+    }
+    const typeLabel = contextType ? (typeOf(contextType)?.label ?? contextType) : "";
+    return formSection(t("linked.section"), [
+      formRow(t("linked.follows"), follows, { id: follows.id, hint: t("linked.followsHint") }),
+      through ? formRow(t("linked.through"), through, { id: idOf("through") }) : null,
+      record ? formRow(t("linked.record", { type: typeLabel }), record, { id: record.id, hint: t("linked.recordHint", { type: typeLabel }) }) : null,
+    ].filter(Boolean));
+  }
+
   /** Draws the settings for the choices as they are now; focus returns to the control that changed. @param {string} [focus] */
   function draw(focus) {
     if (!isChartDisplay(s.display)) {
@@ -485,6 +588,7 @@ export function openWidgetEditor(page, base) {
           { id: idOf("display") },
         ),
         ...otherRows(),
+        linkedRows(),
       );
       if (focus) /** @type {HTMLElement | null} */ (element.querySelector(`#${focus}`))?.focus();
       refresh();
@@ -630,6 +734,7 @@ export function openWidgetEditor(page, base) {
       formRow(t("widgetEditor.measure"), h("span", { class: "ct-widget-editor__inline" }, op, measure), { id: op.id }),
       doneRows,
       formRow(t("widgetEditor.filter"), h("span", { class: "ct-widget-editor__inline" }, filterButton, clearFilter), { id: filterButton.id }),
+      linkedRows(),
       optionRows.length ? formSection(t("widgetEditor.options"), optionRows) : null,
       keys.includes("colors") ? formSection(t("widgetEditor.colors"), [colorsBox]) : null,
       hintLine(s.display === "kpi" && groupCount ? t("widgetEditor.kpiHint") : null),
@@ -647,7 +752,7 @@ export function openWidgetEditor(page, base) {
     aside: preview,
     fields: [{ key: "widget", label: t("widgetEditor.title"), type: "rows", element, read: () => s }],
     submit: async () => {
-      const problem = problemOf(s, fieldsOf(s.type));
+      const problem = problemOf(s, fieldsOf(s.type)) ?? linkProblem();
       if (problem) throw new FormError(t(problem));
       const widgets = await page.freshWidgets();
       if (base) {
@@ -655,11 +760,11 @@ export function openWidgetEditor(page, base) {
         // Removed by someone else meanwhile: saving would bring it back unasked.
         if (at < 0) throw new FormError(t("widgetEditor.gone"));
         const next = [...widgets];
-        next[at] = widgetOf(s, base.key, /** @type {Widget} */ (widgets[at]));
+        next[at] = build(base.key, /** @type {Widget} */ (widgets[at]));
         await page.saveWidgets(next);
       } else {
         if (widgets.length >= MAX_WIDGETS) throw new FormError(t("dashboard.tooMany"));
-        await page.saveWidgets([...widgets, widgetOf(s, newKey(widgets, s.title || s.display))]);
+        await page.saveWidgets([...widgets, build(newKey(widgets, s.title || s.display), null)]);
       }
     },
   }).finally(() => {

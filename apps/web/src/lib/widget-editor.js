@@ -3,6 +3,8 @@
 // shapes the server checks (`isChart`), so a saved widget always loads.
 
 import { chartShape, groupFields, measureFields } from "./charts.js";
+import { joinContext, splitContext } from "./linked-widgets.js";
+import { walkLinkPath } from "/shared/widgets.ts";
 
 /**
  * @typedef {import("./overview.js").Widget} Widget
@@ -388,3 +390,32 @@ export function fitsEditor(w, fields) {
   if (aggs.length > ((s.display === "burnup" || s.display === "burndown") ? 2 : 1)) return false;
   return s.done.field === null || keys.has(s.done.field);
 }
+
+/**
+ * The widget with the editor's linked settings (ADR-0103): what it follows and through which link, and the "this
+ * record through" condition in its filters. A display that cannot narrow (a note, a heatmap) takes neither.
+ * @param {Widget} w the widget the other settings make
+ * @param {{ follow: { source: string, path: string } | null, context: string | null }} linked
+ * @param {import("/shared/widgets.ts").FieldLookup} lookup the reader's fields, to tell a multi-link's last step
+ * @returns {Widget}
+ */
+export function withLinks(w, linked, lookup) {
+  /** @type {Widget} */
+  const out = { ...w };
+  delete out.follow;
+  if (!w.type || !(FOLLOW_READS).includes(w.read)) return out;
+  if (linked.follow) out.follow = { ...linked.follow };
+  if (linked.context !== null) {
+    const end = walkLinkPath(lookup, w.type, linked.context);
+    const multi = end.ok && end.multi;
+    if (w.read === "view") out.filter = joinContext(splitContext(w.filter ?? null).rest, linked.context, multi);
+    else {
+      out.filter = joinContext(splitContext(w.filter ?? null).rest, linked.context, multi);
+      out.body = { ...w.body, filter: joinContext(splitContext(w.body.filter ?? null).rest, linked.context, multi) };
+    }
+  }
+  return out;
+}
+
+/** Reads a follower may narrow (the shared list): those with a filter, and a saved view's grid. */
+const FOLLOW_READS = ["aggregate", "query", "count", "group-counts", "view"];
