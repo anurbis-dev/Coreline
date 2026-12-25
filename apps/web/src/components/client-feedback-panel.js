@@ -2,11 +2,44 @@
 // and the client threads (notes from clients, marked "From client", and the studio's client-visible replies), with a
 // reply box that always writes a client-visible note. Hidden for records no client feedback applies to. The record
 // page tells it when the record or the notes about it changed (live views, rule 5), and it reads the feedback again.
+// A client's drawing (slice 4b) shows as its picture with "Open at f…", which opens the review screen on that frame;
+// a reply can carry a picture of the studio's own (the note's attachment, read by the clients of that thread).
 
 import { t } from "../i18n/index.js";
 import { api, errorMessageKey } from "../lib/api.js";
 import { threads } from "../lib/client-site.js";
 import { h, render } from "../lib/dom.js";
+import { uploadFile } from "../lib/thumbnails.js";
+
+/** @type {WeakMap<File, any>} the upload made for a picked picture, so a retried reply does not upload it again */
+const uploaded = new WeakMap();
+import { icon } from "../ui/icons.js";
+
+/**
+ * "f128 / 0:05+3" for a time and frame rate (Sight's frame label).
+ * @param {number} time
+ * @param {number} fps
+ */
+function frameLabel(time, fps) {
+  const r = Math.max(1, Math.round(fps));
+  const f = Math.max(0, Math.round(time * fps));
+  const sec = Math.floor(f / r);
+  const fr = f % r;
+  const two = (/** @type {number} */ n) => String(n).padStart(2, "0");
+  const hours = Math.floor(sec / 3600);
+  const clock = `${hours ? `${hours}:${two(Math.floor(sec / 60) % 60)}` : Math.floor(sec / 60) % 60}:${two(sec % 60)}`;
+  return `f${f} / ${clock}${fr ? `+${fr}` : ""}`;
+}
+
+/**
+ * The review screen of the item's media field at a drawing's frame (`?t=` seconds; a picture opens as it is).
+ * @param {{ type: string, id: number }} item
+ * @param {{ field: string, t: number, fps: number | null }} frame
+ */
+export function frameHref(item, frame) {
+  const path = `/review/${encodeURIComponent(item.type)}/${item.id}/${encodeURIComponent(frame.field)}`;
+  return frame.fps ? `${path}?t=${Math.round(frame.t * 1e6) / 1e6}` : path;
+}
 
 /** @param {string} iso */
 const when = (iso) => new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(iso));
@@ -30,6 +63,10 @@ export class CtClientFeedbackPanel extends HTMLElement {
   sending = false;
   /** @type {string | null} */
   sendError = null;
+  /** @type {File | null} a picture chosen to go with the reply */
+  picture = null;
+  /** Whether the chosen picture is being uploaded (the send button says so). */
+  uploading = false;
 
   connectedCallback() {
     this.classList.add("ct-client-feedback-panel");
@@ -48,6 +85,7 @@ export class CtClientFeedbackPanel extends HTMLElement {
     this.draft = "";
     this.group = null;
     this.sendError = null;
+    this.picture = null;
     this.signature = "";
     this.hidden = true;
     void this.load();
@@ -157,6 +195,7 @@ export class CtClientFeedbackPanel extends HTMLElement {
           !reply && n.group === null ? h("span", { class: "ct-muted" }, ` · ${t("clientFeedback.allGroups")}`) : null,
         ),
         h("p", { class: "ct-client-feedback-panel__body" }, n.text),
+        this.attachment(n),
       );
     const list = threads(notes);
     return h(
@@ -178,6 +217,33 @@ export class CtClientFeedbackPanel extends HTMLElement {
         : h("p", { class: "ct-muted" }, t("clientFeedback.noNotes")),
       d.canReply && d.sharedWith.length ? this.replyBox(0, null) : null,
     );
+  }
+
+  /**
+   * A note's picture (a client's drawing, or a picture sent to the client) and the frame it was drawn on.
+   * @param {any} n
+   */
+  attachment(n) {
+    const a = n.attachment;
+    const item = this.item;
+    if ((!a && !n.frame) || !item) return null;
+    const open = n.frame
+      ? h(
+          "a",
+          { class: "ct-link-button ct-client-feedback-panel__frame", href: frameHref(item, n.frame) },
+          n.frame.fps ? t("clientFeedback.openAtFrame", { frame: frameLabel(n.frame.t, n.frame.fps) }) : t("clientFeedback.openInReview"),
+        )
+      : null;
+    const pic = a?.preview
+      ? h(
+          "a",
+          { class: "ct-client-feedback-panel__pic", href: a.url ?? a.preview, target: "_blank", rel: "noopener noreferrer", title: a.name },
+          h("img", { src: a.thumb ?? a.preview, alt: t("clientFeedback.pictureAlt", { name: a.name }), loading: "lazy", decoding: "async" }),
+        )
+      : a?.url
+        ? h("a", { class: "ct-client-feedback-panel__file", href: a.url, target: "_blank", rel: "noopener noreferrer", download: a.name }, icon("download"), " ", a.name)
+        : null;
+    return h("div", { class: "ct-client-feedback-panel__attachment" }, pic, open);
   }
 
   /**
@@ -236,13 +302,42 @@ export class CtClientFeedbackPanel extends HTMLElement {
       // The audience is explicit: this box only writes notes the client reads.
       h("p", { class: "ct-client-feedback-panel__audience" }, t("clientFeedback.visibleToClient")),
       groupPick,
+      d.canAttach ? this.picturePick() : null,
       this.sendError ? h("p", { class: "ct-form__error", role: "alert" }, this.sendError) : null,
       h(
         "div",
         { class: "ct-client-feedback-panel__actions" },
-        h("button", { type: "submit", class: "ct-button ct-button--primary", disabled: this.sending }, this.sending ? t("clientFeedback.sending") : t("clientFeedback.sendToClient")),
-        h("button", { type: "button", class: "ct-button", disabled: this.sending, onclick: () => ((this.replying = null), (this.sendError = null), this.draw()) }, t("clientFeedback.cancel")),
+        h(
+          "button",
+          { type: "submit", class: "ct-button ct-button--primary", disabled: this.sending },
+          this.uploading ? t("clientFeedback.uploading") : this.sending ? t("clientFeedback.sending") : t("clientFeedback.sendToClient"),
+        ),
+        h("button", { type: "button", class: "ct-button", disabled: this.sending, onclick: () => ((this.replying = null), (this.sendError = null), (this.picture = null), this.draw()) }, t("clientFeedback.cancel")),
       ),
+    );
+  }
+
+  /** Choosing a picture for the reply, or the one chosen with a way to take it off. */
+  picturePick() {
+    if (this.picture) {
+      return h(
+        "p",
+        { class: "ct-client-feedback-panel__picked" },
+        t("clientFeedback.attached", { name: this.picture.name }),
+        " ",
+        h("button", { type: "button", class: "ct-link-button", disabled: this.sending, onclick: () => ((this.picture = null), this.draw()) }, t("clientFeedback.removeAttachment")),
+      );
+    }
+    const input = /** @type {HTMLInputElement} */ (h("input", { type: "file", accept: "image/*", class: "ct-visually-hidden", tabindex: "-1" }));
+    input.addEventListener("change", () => {
+      this.picture = input.files?.[0] ?? null;
+      this.draw();
+    });
+    return h(
+      "p",
+      { class: "ct-client-feedback-panel__picked" },
+      input,
+      h("button", { type: "button", class: "ct-link-button", disabled: this.sending, onclick: () => input.click() }, icon("plus"), " ", t("clientFeedback.attach")),
     );
   }
 
@@ -259,16 +354,29 @@ export class CtClientFeedbackPanel extends HTMLElement {
     this.draw();
     const token = this.token;
     try {
-      const data = await api("POST", `/client-feedback/${encodeURIComponent(item.type)}/${item.id}/replies`, { text, replyTo, group });
+      // The picture goes up first (the studio's own upload), then rides along as the note's attachment.
+      let attachment = null;
+      if (this.picture) {
+        this.uploading = true;
+        this.draw();
+        // A retry after a failed send attaches the file already uploaded for this pick.
+        const picked = this.picture;
+        attachment = uploaded.get(picked) ?? (await uploadFile(picked));
+        uploaded.set(picked, attachment);
+        this.uploading = false;
+      }
+      const data = await api("POST", `/client-feedback/${encodeURIComponent(item.type)}/${item.id}/replies`, { text, replyTo, group, attachment });
       if (token === this.token) {
         this.data = data;
         this.draft = "";
         this.replying = null;
+        this.picture = null;
       }
     } catch (e) {
       if (token === this.token) this.sendError = t(errorMessageKey(e) === "error.network" ? "clientFeedback.sendNetwork" : "clientFeedback.sendFailed");
     } finally {
       this.sending = false;
+      this.uploading = false;
     }
     this.draw();
   }

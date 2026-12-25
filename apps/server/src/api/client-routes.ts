@@ -12,7 +12,8 @@ import { loadSettings } from "../settings.ts";
 import { resolveSharing } from "../clients/config.ts";
 import { clientAccess, containersOnSite } from "../clients/access.ts";
 import { ClientService, type Invite } from "../clients/service.ts";
-import { FeedbackError, FeedbackService, MAX_NOTE_TEXT, type Decision } from "../clients/feedback.ts";
+import { CLIENT_PICTURE_TYPES, FeedbackError, FeedbackService, MAX_CLIENT_PICTURE, MAX_NOTE_TEXT, type Decision, type FeedbackFiles, type NoteFrame } from "../clients/feedback.ts";
+import { FileError } from "../files/files.ts";
 import { LoginLimiter, sessionCookieHeaders, signedInBody } from "./auth-routes.ts";
 import { SESSION_DAYS } from "../auth/auth.ts";
 
@@ -24,8 +25,8 @@ interface ClientRouteDeps {
   signedIn(req: FastifyRequest): Authenticated;
   requireAdmin(req: FastifyRequest): number;
   schema(): Promise<LoadedSchema>;
-  /** Signs thumbnail URLs; without it items carry no thumbnail. */
-  files?: PictureSource;
+  /** Signs thumbnail and attachment URLs and stores client drawings; without it items carry no thumbnail and clients cannot draw. */
+  files?: PictureSource & FeedbackFiles;
 }
 
 /** How many leading items of a shared container are tried for its cover picture on the client's home. */
@@ -42,7 +43,7 @@ const inviteBody = (invite: Invite) => ({ ...invite, path: `${INVITE_PATH}#${inv
 
 export function registerClientRoutes(api: FastifyInstance, deps: ClientRouteDeps): void {
   const clients = new ClientService(deps.pool, deps.auth);
-  const feedback = new FeedbackService(deps.pool);
+  const feedback = new FeedbackService(deps.pool, deps.files ?? null);
   // Invite links are 256-bit, so this only brakes a runaway client: 10 failures per address in 15 minutes.
   const inviteLimiter = new LoginLimiter(10);
 
@@ -192,9 +193,27 @@ export function registerClientRoutes(api: FastifyInstance, deps: ClientRouteDeps
       return await fn();
     } catch (e) {
       if (e instanceof FeedbackError) return reply.code(e.status).send({ error: { code: e.code, message: e.message } });
+      // Upload limits (size, per day, unfinished uploads) refuse a picture as they refuse any upload.
+      if (e instanceof FileError) return reply.code(e.status).send({ error: { code: e.status === 429 ? "upload_limit" : "file_refused", message: e.message } });
       throw e;
     }
   };
+  /** Where a drawing was made (slice 4b): the item's file field, seconds from the start and the frame rate. */
+  const FRAME = {
+    anyOf: [
+      {
+        type: "object",
+        required: ["field", "t"],
+        additionalProperties: false,
+        properties: { field: KEY, t: { type: "number", minimum: 0, maximum: 1e7 }, fps: { anyOf: [{ type: "number", exclusiveMinimum: 0, maximum: 1000 }, { type: "null" }] } },
+      },
+      { type: "null" },
+    ],
+  } as const;
+  const frameOf = (f: { field: string; t: number; fps?: number | null } | null | undefined): NoteFrame | null => (f ? { field: f.field, t: f.t, fps: f.fps ?? null } : null);
+
+  // A client's flattened drawing arrives as the picture's own bytes (PNG or JPEG), never buffered past the limit.
+  api.addContentTypeParser(CLIENT_PICTURE_TYPES, { parseAs: "buffer", bodyLimit: MAX_CLIENT_PICTURE }, (_req, body, done) => done(null, body));
 
   // The decision and the client thread on one shared item.
   api.get("/client/items/:type/:id/feedback", { schema: { params: itemParams } }, async (req, reply) => {
@@ -223,16 +242,37 @@ export function registerClientRoutes(api: FastifyInstance, deps: ClientRouteDeps
     },
   );
 
-  // A client note on a shared item, or a reply in a thread the client sees.
+  // A client's drawing (slice 4b): the flattened picture, stored for a note on this shared item. The note attaches it.
   api.post(
-    "/client/items/:type/:id/notes",
-    { schema: { params: itemParams, body: { type: "object", required: ["text"], additionalProperties: false, properties: { text: TEXT, replyTo: { anyOf: [ID, { type: "null" }] } } } } },
+    "/client/items/:type/:id/pictures",
+    { bodyLimit: MAX_CLIENT_PICTURE, schema: { params: itemParams, querystring: { type: "object", additionalProperties: false, properties: { name: { type: "string", maxLength: 200 } } } } },
     async (req, reply) => {
       const { type, id } = req.params as { type: string; id: number };
-      const b = req.body as { text: string; replyTo?: number | null };
+      const mime = String(req.headers["content-type"] ?? "").split(";")[0]!.trim().toLowerCase();
       const v = await view(req);
       return answer(reply, async () => {
-        await feedback.addClientNote(v.schema, v.sharing, v.scope, v.access, type, id, b.text, b.replyTo ?? null);
+        if (!Buffer.isBuffer(req.body)) throw new FeedbackError(415, "invalid_picture", "send a PNG or JPEG picture as the request body");
+        const picture = await feedback.storeClientPicture(v.schema, v.sharing, v.scope, v.access.user, type, id, mime, req.body, (req.query as { name?: string }).name);
+        return reply.code(201).send(picture);
+      });
+    },
+  );
+
+  // A client note on a shared item, or a reply in a thread the client sees; with a drawing, the picture and its frame.
+  api.post(
+    "/client/items/:type/:id/notes",
+    {
+      schema: {
+        params: itemParams,
+        body: { type: "object", required: ["text"], additionalProperties: false, properties: { text: TEXT, replyTo: { anyOf: [ID, { type: "null" }] }, attachment: { anyOf: [ID, { type: "null" }] }, frame: FRAME } },
+      },
+    },
+    async (req, reply) => {
+      const { type, id } = req.params as { type: string; id: number };
+      const b = req.body as { text: string; replyTo?: number | null; attachment?: number | null; frame?: { field: string; t: number; fps?: number | null } | null };
+      const v = await view(req);
+      return answer(reply, async () => {
+        await feedback.addClientNote(v.schema, v.sharing, v.scope, v.access, type, id, b.text, b.replyTo ?? null, { attachment: b.attachment ?? null, frame: frameOf(b.frame) });
         return reply.code(201).send(await feedback.clientFeedback(v.schema, v.sharing, v.scope, v.access.user, type, id));
       });
     },
@@ -259,15 +299,20 @@ export function registerClientRoutes(api: FastifyInstance, deps: ClientRouteDeps
     {
       schema: {
         params: itemParams,
-        body: { type: "object", required: ["text"], additionalProperties: false, properties: { text: TEXT, replyTo: { anyOf: [ID, { type: "null" }] }, group: { anyOf: [ID, { type: "null" }] } } },
+        body: {
+          type: "object",
+          required: ["text"],
+          additionalProperties: false,
+          properties: { text: TEXT, replyTo: { anyOf: [ID, { type: "null" }] }, group: { anyOf: [ID, { type: "null" }] }, attachment: { anyOf: [ID, { type: "null" }] } },
+        },
       },
     },
     async (req, reply) => {
       const { type, id } = req.params as { type: string; id: number };
-      const b = req.body as { text: string; replyTo?: number | null; group?: number | null };
+      const b = req.body as { text: string; replyTo?: number | null; group?: number | null; attachment?: number | null };
       const s = await studio(req);
       return answer(reply, async () => {
-        await feedback.studioReply(s.schema, s.sharing, s.access, type, id, b.text, b.replyTo ?? null, b.group ?? null);
+        await feedback.studioReply(s.schema, s.sharing, s.access, type, id, b.text, b.replyTo ?? null, b.group ?? null, b.attachment ?? null);
         return reply.code(201).send(await feedback.studioFeedback(s.schema, s.sharing, s.access, type, id));
       });
     },

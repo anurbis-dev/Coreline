@@ -20,6 +20,11 @@ export interface ClientNotesSetting {
   replyTo: string | null;
   audience: string;
   client: string;
+  /**
+   * The file field a client's drawing is stored in (ADR-0099 amendment, slice 4b): a flattened picture of the frame
+   * and the drawing. Missing or null: clients cannot attach drawings.
+   */
+  attachment?: string | null;
 }
 
 export interface ClientSharing {
@@ -42,7 +47,7 @@ export const DEFAULT_CLIENT_SHARING: ClientSharing = {
     },
   },
   project: { fields: ["name"] },
-  notes: { type: "note", anchor: "about", body: "body", subject: "subject", replyTo: "reply_to", audience: "note_type", client: "client" },
+  notes: { type: "note", anchor: "about", body: "body", subject: "subject", replyTo: "reply_to", audience: "note_type", client: "client", attachment: "attachment" },
 };
 
 const KEY = /^[a-z][a-z0-9_]{0,39}$/;
@@ -74,7 +79,7 @@ export function checkSharingShape(v: unknown): string | null {
   if (!isObj(v.project) || Object.keys(v.project).some((k) => k !== "fields") || !keyList(v.project.fields)) return "project must be { fields: [field keys] }";
   const n = v.notes;
   if (n !== undefined && n !== null) {
-    const keys = ["type", "anchor", "body", "subject", "replyTo", "audience", "client"];
+    const keys = ["type", "anchor", "body", "subject", "replyTo", "audience", "client", "attachment"];
     const ok =
       isObj(n) &&
       Object.keys(n).every((k) => keys.includes(k)) &&
@@ -84,8 +89,9 @@ export function checkSharingShape(v: unknown): string | null {
       isKey(n.audience) &&
       isValue(n.client) &&
       (n.subject === null || isKey(n.subject)) &&
-      (n.replyTo === null || isKey(n.replyTo));
-    if (!ok) return "notes must be { type, anchor, body, subject, replyTo, audience, client } (subject and replyTo may be null)";
+      (n.replyTo === null || isKey(n.replyTo)) &&
+      (n.attachment === undefined || n.attachment === null || isKey(n.attachment));
+    if (!ok) return "notes must be { type, anchor, body, subject, replyTo, audience, client, attachment? } (subject, replyTo and attachment may be null)";
   }
   return null;
 }

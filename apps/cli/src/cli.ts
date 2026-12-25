@@ -196,7 +196,7 @@ Clients      clients list | clients create LOGIN --name N [--email E]   (ADR-009
              client-groups list [--project ID] | show ID | create PROJECT_ID --name N | rename ID --name N | delete ID
              client-groups add ID LOGIN|ID | remove ID LOGIN|ID   (client accounts only)
              client-feedback list TYPE ID   (ADR-0099; per item of a shared container: the client decision and client notes)
-             client-feedback show TYPE ID | reply TYPE ID --text T [--reply-to NOTE_ID] [--group GROUP_ID]   (a client-visible reply)
+             client-feedback show TYPE ID | reply TYPE ID --text T [--reply-to NOTE_ID] [--group GROUP_ID] [--attach FILE]   (a client-visible reply; show lists client drawings with their frame)
              roles list | roles set KEY --name N --rules JSON|@FILE [--abilities project_views,project_layouts|none]
              roles assign KEY (--user ID | --group KEY) [--project ID] [--remove]
              roles import FILE|-                       (templates/roles.json: { "format": "coreline-roles", "roles": { KEY: { name, rules, abilities? } } })
@@ -3302,16 +3302,19 @@ async function clientFeedback(rest: string[], io: Io): Promise<unknown> {
     return api.call("GET", `/api/client-feedback/${sub === "list" ? "containers/" : ""}${enc(type)}/${int(id, "ID")}`);
   }
   if (sub === "reply") {
-    const { values, positionals } = parse(more, { text: { type: "string" }, "reply-to": { type: "string" }, group: { type: "string" } });
-    const [type, id] = need(positionals, 2, "client-feedback reply TYPE ID --text T [--reply-to NOTE_ID] [--group GROUP_ID]");
+    const { values, positionals } = parse(more, { text: { type: "string" }, "reply-to": { type: "string" }, group: { type: "string" }, attach: { type: "string" } });
+    const [type, id] = need(positionals, 2, "client-feedback reply TYPE ID --text T [--reply-to NOTE_ID] [--group GROUP_ID] [--attach FILE]");
     if (!values.text) throw new CliError(EXIT.usage, "--text is required");
+    // A picture (or any file) goes with the reply as the note's attachment, readable by the clients of that thread.
+    const file = values.attach ? await uploadPath(api, values.attach, guessMime(values.attach)) : null;
     return api.call("POST", `/api/client-feedback/${enc(type)}/${int(id, "ID")}/replies`, {
       text: values.text,
       ...(values["reply-to"] ? { replyTo: int(values["reply-to"], "--reply-to") } : {}),
       ...(values.group ? { group: int(values.group, "--group") } : {}),
+      ...(file ? { attachment: file.id } : {}),
     });
   }
-  throw new CliError(EXIT.usage, "client-feedback list TYPE ID | show TYPE ID | reply TYPE ID --text T [--reply-to NOTE_ID] [--group GROUP_ID]");
+  throw new CliError(EXIT.usage, "client-feedback list TYPE ID | show TYPE ID | reply TYPE ID --text T [--reply-to NOTE_ID] [--group GROUP_ID] [--attach FILE]");
 }
 
 async function roles(rest: string[], io: Io): Promise<unknown> {
