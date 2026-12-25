@@ -1,0 +1,67 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import type { FieldMeta, LoadedSchema } from "../meta/meta.ts";
+import { checkSharingShape, clientReadable, DEFAULT_CLIENT_SHARING, resolveSharing } from "./config.ts";
+
+const field = (key: string, type: string, extra: Partial<FieldMeta> = {}): FieldMeta =>
+  ({
+    def: { key, type, ...(type === "multi_entity" || type === "entity" ? { targets: ["version"] } : {}) },
+    label: key,
+    required: false,
+    filterable: true,
+    storage: { kind: "json" },
+    builtin: false,
+    description: "",
+    unique: false,
+    settings: {},
+    projectDefault: true,
+    alwaysOn: null,
+    ...extra,
+  }) as unknown as FieldMeta;
+
+const schemaOf = (types: Record<string, FieldMeta[]>): LoadedSchema =>
+  ({
+    version: 1,
+    types: new Map(Object.entries(types).map(([key, fields]) => [key, { key, projectScoped: key !== "project", fields: new Map(fields.map((f) => [f.def.key, f])) }])),
+    schema: {},
+  }) as unknown as LoadedSchema;
+
+test("only stored, unlinked, non-finance fields are readable by clients", () => {
+  assert.equal(clientReadable(field("code", "text")), true);
+  assert.equal(clientReadable(field("media", "file", { storage: { kind: "column", column: "c_media" } } as Partial<FieldMeta>)), true);
+  assert.equal(clientReadable(field("artist", "entity")), false);
+  assert.equal(clientReadable(field("links", "multi_entity")), false);
+  assert.equal(clientReadable(field("cost", "currency", { settings: { finance: true } })), false);
+  assert.equal(clientReadable(field("n", "number", { storage: { kind: "query" } } as unknown as Partial<FieldMeta>)), false);
+  assert.equal(clientReadable(field("f", "text", { storage: { kind: "formula" } } as unknown as Partial<FieldMeta>)), false);
+  assert.equal(clientReadable(field("id", "number", { builtin: true })), false, "built-ins are always shown and never listed");
+});
+
+test("the setting's shape is checked", () => {
+  assert.equal(checkSharingShape(DEFAULT_CLIENT_SHARING), null);
+  assert.match(checkSharingShape({ ...DEFAULT_CLIENT_SHARING, extra: 1 })!, /unknown key/);
+  assert.match(checkSharingShape({ ...DEFAULT_CLIENT_SHARING, containers: [{ type: "playlist" }] })!, /containers\[0\]/);
+  assert.match(checkSharingShape({ ...DEFAULT_CLIENT_SHARING, items: { version: { fields: ["Bad Key"] } } })!, /items\.version/);
+});
+
+test("resolving leaves out what no longer qualifies, never widening", () => {
+  const schema = schemaOf({
+    project: [field("name", "text"), field("budget", "currency", { settings: { finance: true } })],
+    playlist: [field("code", "text"), field("owner", "entity"), field("versions", "multi_entity")],
+    version: [field("code", "text"), field("total", "number", { storage: { kind: "formula" }, def: { key: "total", type: "number", computed: true } } as unknown as Partial<FieldMeta>)],
+  });
+  const r = resolveSharing(schema, {
+    containers: [{ type: "playlist", items: "versions", fields: ["code", "owner", "gone"] }, { type: "missing", items: "x", fields: [] }],
+    items: { version: { fields: ["code", "total"] } },
+    project: { fields: ["name", "budget"] },
+  });
+  assert.deepEqual([...r.containers.get("playlist")!.fields], ["code"]);
+  assert.equal(r.containers.get("playlist")!.itemType, "version");
+  assert.deepEqual([...r.items.get("version")!], ["code"]);
+  assert.deepEqual([...r.project], ["name"]);
+  assert.equal(r.containers.has("missing"), false);
+  assert.equal(r.problems.length, 5, r.problems.join("\n"));
+  // A list whose item type is not configured shares nothing.
+  const none = resolveSharing(schema, { containers: [{ type: "playlist", items: "versions", fields: [] }], items: {}, project: { fields: [] } });
+  assert.equal(none.containers.size, 0);
+});

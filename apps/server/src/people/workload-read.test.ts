@@ -15,7 +15,7 @@ import type { TasksModel } from "../tasks/model.ts";
 describe("workload read", { skip: skipWithoutDb }, () => {
   let db: TestDb;
   let schema: LoadedSchema;
-  const admin = () => adminAccess({ id: 1, login: "a", name: "A", email: null, isAdmin: true, active: true, person: null, mustChangePassword: false }, schema);
+  const admin = () => adminAccess({ id: 1, login: "a", name: "A", email: null, isAdmin: true, active: true, person: null, mustChangePassword: false, kind: "studio" as const }, schema);
 
   before(async () => {
     db = await createTestDb();
@@ -97,7 +97,7 @@ describe("workload read", { skip: skipWithoutDb }, () => {
   test("the cell reads as the reader: a hidden name is null, rows the reader cannot see do not count", async () => {
     const tasks: TasksModel = { type: "task_c", link: null, step: null, name: "name", status: null, start: "start", end: "due", dependencies: null, templates: null };
     const model: WorkloadModel = { person: "person", group: null, tasks: { assignees: "owner", bid: "bid", closed: [] }, bookings: null, hoursPerDay: 8 };
-    const user = { id: 2, login: "r", name: "R", email: null, isAdmin: false, active: true, person: null, mustChangePassword: false };
+    const user = { id: 2, login: "r", name: "R", email: null, isAdmin: false, active: true, person: null, mustChangePassword: false, kind: "studio" as const };
     const noName = compileAccess(user, schema, [
       { projectId: null, rules: [{ entityType: "person", ops: ["view"] }, { entityType: "project", ops: ["view"] }, { entityType: "task_c", ops: ["view"], fields: { view: ["owner", "bid", "start", "due", "project"] } }] },
     ]);

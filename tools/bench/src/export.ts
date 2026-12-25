@@ -88,7 +88,7 @@ await step(`bulk load ${TASKS.toLocaleString("en")} tasks`, async () => {
 });
 await step("vacuum analyze", () => pool.query("VACUUM ANALYZE"));
 const schema = await meta.load();
-const admin = adminAccess({ id: 1, login: "bench", name: "Bench", email: null, isAdmin: true, active: true, person: null, mustChangePassword: false }, schema);
+const admin = adminAccess({ id: 1, login: "bench", name: "Bench", email: null, isAdmin: true, active: true, person: null, mustChangePassword: false, kind: "studio" as const }, schema);
 // A reader with a row condition on tasks (5 of 7 statuses) and on shots (half the projects): permissions in every query.
 const auth = new AuthService(pool);
 const perms = new PermissionService(pool);

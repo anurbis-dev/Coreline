@@ -262,7 +262,7 @@ export async function setLayout(pool: pg.Pool, access: Access, slot: LayoutSlot,
  * layout is left as it is. Returns whether it wrote.
  */
 export async function seedLayout(pool: pg.Pool, schema: LoadedSchema, slot: LayoutSlot, layout: unknown): Promise<boolean> {
-  const system = adminAccess({ id: 0, login: "system", name: "system", email: null, isAdmin: true, active: true, person: null, mustChangePassword: false }, schema);
+  const system = adminAccess({ id: 0, login: "system", name: "system", email: null, isAdmin: true, active: true, person: null, mustChangePassword: false, kind: "studio" }, schema);
   const next = checkLayout(system, slot.entityType, slot.kind, layout);
   return inTransaction(pool, async (c) => (await writeSlot(c, system, null, slot, next, { onlyIfEmpty: true })).written);
 }

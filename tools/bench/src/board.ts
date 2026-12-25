@@ -101,7 +101,7 @@ await step(`bulk load ${TASKS.toLocaleString("en")} tasks`, async () => {
 });
 await step("vacuum analyze", () => pool.query("VACUUM ANALYZE"));
 const schema = await meta.load();
-const admin = adminAccess({ id: 1, login: "bench", name: "Bench", email: null, isAdmin: true, active: true, person: null, mustChangePassword: false }, schema);
+const admin = adminAccess({ id: 1, login: "bench", name: "Bench", email: null, isAdmin: true, active: true, person: null, mustChangePassword: false, kind: "studio" as const }, schema);
 const filter = { field: "project", op: "is", value: { type: "project", id: 1 } };
 
 const WARMUP = 3;

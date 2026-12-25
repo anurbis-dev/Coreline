@@ -99,7 +99,13 @@ export class LoginLimiter {
 }
 
 /** The answer to a sign-in; the token only on request (scripts, Decks), browsers rely on the HttpOnly cookie. */
-function signedInBody(session: SignedIn, returnToken: boolean | undefined) {
+/** Set-Cookie values for a session; each also expires the cookie of the old name, so a browser keeps one. */
+export function sessionCookieHeaders(value: string, maxAgeSeconds: number, secure: boolean): string[] {
+  const attributes = (age: number) => `Path=/; HttpOnly; SameSite=Lax; Max-Age=${age}${secure ? "; Secure" : ""}`;
+  return [`${SESSION_COOKIE}=${encodeURIComponent(value)}; ${attributes(maxAgeSeconds)}`, `${LEGACY_SESSION_COOKIE}=; ${attributes(0)}`];
+}
+
+export function signedInBody(session: SignedIn, returnToken: boolean | undefined) {
   return {
     user: session.user,
     expiresAt: session.expiresAt,
@@ -149,12 +155,7 @@ export function registerAuthRoutes(api: FastifyInstance, deps: ApiDeps, guards: 
   const passwordLimiter = new LoginLimiter(10);
   // Password and session actions per administrator: generous for real work, a brake on a runaway script.
   const adminLimiter = new LoginLimiter(60);
-  const attributes = (maxAgeSeconds: number) => `Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}${deps.secureCookies ? "; Secure" : ""}`;
-  // Every Set-Cookie also expires the cookie of the old name, so a browser keeps one session cookie.
-  const cookie = (value: string, maxAgeSeconds: number) => [
-    `${SESSION_COOKIE}=${encodeURIComponent(value)}; ${attributes(maxAgeSeconds)}`,
-    `${LEGACY_SESSION_COOKIE}=; ${attributes(0)}`,
-  ];
+  const cookie = (value: string, maxAgeSeconds: number) => sessionCookieHeaders(value, maxAgeSeconds, deps.secureCookies);
 
   api.post(
     "/auth/login",
@@ -375,6 +376,10 @@ export function registerAuthRoutes(api: FastifyInstance, deps: ApiDeps, guards: 
       }
       const user = await deps.auth.getUser(id);
       if (!user) return reply.code(404).send({ error: { code: "not_found", message: `user ${id} does not exist` } });
+      // A client account is never an administrator and never stands for a production record (ADR-0098).
+      if (user.kind === "client" && (b.isAdmin === true || (b.person !== undefined && b.person !== null))) {
+        return reply.code(400).send({ error: { code: "invalid", message: "a client account cannot be an administrator or be linked to a person" } });
+      }
       const login = b.login === undefined ? undefined : checkedLogin(b.login);
       // Local sign-in names this account in .env (ADR-0029): renaming it would lock the machine's owner out.
       if (login !== undefined && login !== user.login && deps.localSignIn && normalizeLogin(deps.localSignIn) === user.login) {
@@ -408,6 +413,8 @@ export function registerAuthRoutes(api: FastifyInstance, deps: ApiDeps, guards: 
           if (b.active === false) {
             const n = (await c.query("DELETE FROM sessions WHERE user_id = $1", [id])).rowCount ?? 0;
             if (n) changes.sessionsRevoked = n;
+            // A client's pending invite ends too, so reactivating the account never revives a leaked link (ADR-0098).
+            if ((await c.query("DELETE FROM client_invites WHERE user_id = $1", [id])).rowCount) changes.invite = "revoked";
           }
           if (Object.keys(changes).length) await journalUser(c, adminId, id, "update", changes);
         });

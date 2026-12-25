@@ -42,6 +42,20 @@ A rule: `{ "entityType": "task", "ops": ["view", "edit"], "where": { "field": "a
 
 `GET /api/admin/users/:id/access?project=ID` (administrators) answers "why can X see this?": the user's compiled access as `{ user: { id, login, name }, admin, project, types: [{ key, ops: { view, create, edit, delete }, fields: { view, edit } }] }`. Each op is `"all"`, `"filtered"` (a row condition applies) or `"none"`; `fields.view` and `fields.edit` are `"all"` or lists of field keys; only types the user may see are listed, and an administrator gets `"all"` everywhere. With `project`, rows are counted inside that project: a project role without a condition is `"all"` there, and roles for other projects do not count. The CLI has it as `coreline users access LOGIN|ID [--project ID]`.
 
+## Client review site (ADR-0098)
+
+**Client accounts** (`user.kind: "client"`) see only what is shared with their client groups. A client session reaches only `GET /api/auth/me`, `POST /api/auth/login|logout|password`, `/api/client/*`, `GET /api/records/:type/:id/files/:field` and signed `/api/media/...`; every other route answers `403 { error: { code: "client_account" } }`, and `/api/ws` answers 403. A client is never an administrator, has no API keys, roles, studio groups or project membership (refused with 400), and cannot use local sign-in. Its reads on every path run with an access built from its scope: rows are the shared containers, their live items in the same project, and the groups' projects; fields are the `client.sharing` setting's lists plus the built-ins.
+
+| Method and path | Body | Returns |
+|---|---|---|
+| `POST /api/client/invite/accept` | `{ token, password, returnToken? }` | like `/auth/login`; no session needed; 404 `invite_invalid` for an unknown, used, replaced or expired link (72 hours); a password that breaks the rule (400) leaves the link usable |
+| `GET /api/client/home` | | `{ user, projects: [{ id, fields, shared: [{ type, id, fields, items, sharedAt }] }] }` (client accounts only) |
+| `GET /api/client/containers/:type/:id` | | `{ container: { type, id, fields, sharedAt }, project, items: [{ type, id, fields }] }` in list order; 404 alike for a record that is not shared and one that does not exist |
+
+Administrators: `GET /api/admin/clients` (`{ clients: [{ user, createdAt, lastSignInAt, invite: { expiresAt } | null, groups }] }`), `POST /api/admin/clients` (`{ login, name, email? }` → 201 `{ user, invite: { token, path, expiresAt } }`; `path` is `/client/invite#<token>`, shown once), `POST /api/admin/clients/:id/invite` (a new link; the earlier one stops working), `POST /api/admin/clients/:id/revoke` (deactivates, ends sessions and the invite: `{ sessionsRevoked }`), `GET /api/admin/client-sharing` (the setting as it resolves now, with `problems`), `GET /api/admin/client-groups?project=`, `POST /api/admin/client-groups` (`{ project, name }`), `GET|PATCH|DELETE /api/admin/client-groups/:id`, `PUT|DELETE /api/admin/client-groups/:id/members/:user`, `PUT|DELETE /api/admin/client-groups/:id/shares/:type/:record` (a configured container type, live, in the group's project). Group, member and share changes write `_client_group` events; invites and revocations write `_user` events (never a token).
+
+The setting `client.sharing`: `{ containers: [{ type, items, fields }], items: { TYPE: { fields } }, project: { fields } }`. `items` names an ordered `multi_entity` of one type listed in `items`. Listed fields must be stored, non-link, non-finance fields (no query or formula fields); `PATCH /api/settings` refuses others, and a field that later stops qualifying is left out. CLI: `coreline clients list|create|invite|revoke|sharing`, `coreline client-groups list|show|create|rename|delete|add|remove|share|unshare`.
+
 ## Data
 
 | Method and path | Body | Returns |

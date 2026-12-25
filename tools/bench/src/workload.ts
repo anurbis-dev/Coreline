@@ -105,7 +105,7 @@ const workloadModel: WorkloadModel = {
   bookings: { type: "booking", person: "person", project: "on_project", kind: "kind", leave: ["leave"], from: "from", to: "to", percent: "percent" },
   hoursPerDay: 8,
 };
-const admin = adminAccess({ id: 1, login: "bench", name: "Bench", email: null, isAdmin: true, active: true, person: null, mustChangePassword: false }, schema);
+const admin = adminAccess({ id: 1, login: "bench", name: "Bench", email: null, isAdmin: true, active: true, person: null, mustChangePassword: false, kind: "studio" as const }, schema);
 const models = { model: workloadModel, tasks: tasksModel };
 
 const WARMUP = 3;

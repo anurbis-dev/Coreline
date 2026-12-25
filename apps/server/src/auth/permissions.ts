@@ -6,6 +6,9 @@ import { PROJECT_TYPE, type EntityTypeMeta, type FieldMeta, type LoadedSchema } 
 import { ADMIN_ROLE, type User } from "./auth.ts";
 import { queryReferences } from "../data/query-fields.ts";
 import { appendEvents, inTransaction, notifyEvents } from "../journal.ts";
+import { loadSettings } from "../settings.ts";
+import { resolveSharing, type ResolvedSharing } from "../clients/config.ts";
+import { clientAccess, loadClientScope, type ClientScope } from "../clients/access.ts";
 
 /** Serializes changes that could remove the last administrator (ADR-0044). */
 const ADMIN_LOCK = 7_007_044;
@@ -402,6 +405,8 @@ export class PermissionService {
   }
 
   private async compiled(user: User, schema: LoadedSchema, projectId: number | null): Promise<Access> {
+    // A client account's access comes only from what is shared with it, read fresh (ADR-0098); roles never count.
+    if (user.kind === "client") return this.clientAccess(user, schema);
     const version = Number((await this.pool.query("SELECT version FROM permissions_version")).rows[0].version);
     const key = `${user.id}:${version}:${schema.version}:${user.person?.type ?? ""}:${user.person?.id ?? ""}:${projectId ?? ""}`;
     const cache = projectId === null ? this.cache : this.projectCache;
@@ -417,9 +422,22 @@ export class PermissionService {
 
   /** What a user may do, as a matrix; inside one project when `projectId` is given. Not cached: an admin's question. */
   async report(user: User, schema: LoadedSchema, projectId: number | null): Promise<AccessReport> {
+    if (user.kind === "client") return describeAccess(await this.clientAccess(user, schema), schema, projectId);
     const { assignments, myProjects, finance } = await this.load(user);
     const access = compileAccess(user, schema, projectId === null ? assignments : assignmentsInProject(schema, assignments, projectId), myProjects, { finance });
     return describeAccess(access, schema, projectId);
+  }
+
+  /** A client account's access over its current scope (ADR-0098). */
+  async clientAccess(user: User, schema: LoadedSchema): Promise<Access> {
+    const { sharing, scope } = await this.clientScope(user, schema);
+    return clientAccess(user, schema, sharing, scope);
+  }
+
+  /** What is shared with a client account now, and the sharing setting it was read with. */
+  async clientScope(user: User, schema: LoadedSchema): Promise<{ sharing: ResolvedSharing; scope: ClientScope }> {
+    const sharing = resolveSharing(schema, (await loadSettings(this.pool))["client.sharing"]);
+    return { sharing, scope: await loadClientScope(this.pool, schema, sharing, user.id) };
   }
 
   /** A user's memberships and role assignments (none for an admin, who bypasses rules). */

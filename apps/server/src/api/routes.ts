@@ -31,10 +31,13 @@ import { addHoliday, removeHoliday } from "../calendar.ts";
 import { checkFeeds, readFeeds, setFeedRule } from "../data/feeds.ts";
 import { holidaysOf, loadSettings, PUBLIC_SETTINGS, SETTINGS, SettingsError, updateSettings } from "../settings.ts";
 import { checkMirrorShape, resolveMirror, type NoteMirrorConfig } from "../review/mirror-config.ts";
+import { checkSharingShape, resolveSharing, type ClientSharing } from "../clients/config.ts";
 import { AuthError, rowToUser, USER_COLUMNS, type Authenticated, type AuthService } from "../auth/auth.ts";
 import { PermissionError, type Access, type PermissionService } from "../auth/permissions.ts";
 import { registerAuthRoutes, sessionCookie } from "./auth-routes.ts";
 import { registerFileRoutes } from "./file-routes.ts";
+import { registerClientRoutes } from "./client-routes.ts";
+import { ClientError } from "../clients/service.ts";
 import { registerReviewRoutes } from "./review-routes.ts";
 import { ReviewError } from "../review/review.ts";
 import { computeColumns, MAX_COLUMN_IDS, type ColumnSpec } from "../data/columns.ts";
@@ -127,6 +130,29 @@ const PASSWORD_CHANGE_ROUTES = new Set([
   "POST /api/auth/local",
 ]);
 
+/** Error code of a studio route called by a client account (ADR-0098). */
+export const CLIENT_ACCOUNT = "client_account";
+/**
+ * The routes a client session reaches (ADR-0098), as declared (matched route patterns, so no spelling of a path can slip
+ * past): who am I, sign in and out, a new password, the client API, signed media, and signed URLs of a visible file
+ * field (through the client's own Access). Everything else answers 403.
+ */
+const CLIENT_ROUTES = new Set([
+  "GET /api/auth/me",
+  "POST /api/auth/login",
+  "POST /api/auth/logout",
+  "POST /api/auth/password",
+  "GET /api/records/:type/:id/files/:field",
+  "GET /api/media/:id/:kind",
+  "HEAD /api/media/:id/:kind",
+  "GET /api/media/:id/zip/:exp/:sig/*",
+  "HEAD /api/media/:id/zip/:exp/:sig/*",
+]);
+export function clientMayCall(method: string, route: string | undefined): boolean {
+  if (!route) return false;
+  return CLIENT_ROUTES.has(`${method} ${route}`) || route.startsWith("/api/client/");
+}
+
 function signedIn(req: FastifyRequest): Authenticated {
   if (!req.authenticated) throw new UnauthorizedError("sign in first");
   return req.authenticated;
@@ -169,12 +195,17 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
         if (req.authenticated?.passwordChangeRequired && !PASSWORD_CHANGE_ROUTES.has(`${req.method} ${req.url.split("?")[0]}`)) {
           return reply.code(403).send({ error: { code: PASSWORD_CHANGE_REQUIRED, message: "set a new password first (POST /api/auth/password)" } });
         }
+        // A client account reaches only its own short list of routes; every studio route is closed to it (ADR-0098).
+        if (req.authenticated?.user.kind === "client" && !clientMayCall(req.method, req.routeOptions.url)) {
+          return reply.code(403).send({ error: { code: CLIENT_ACCOUNT, message: "client accounts use the client site" } });
+        }
       });
       api.setErrorHandler((err, _req, reply) => sendError(reply, err));
 
       registerAuthRoutes(api, deps, { signedIn, requireAdmin, schema: () => schemas.get() });
       registerFileRoutes(api, { files: deps.files, signedIn, accessOf, schema: () => schemas.get(), pool: deps.pool, requireAdmin });
       registerReviewRoutes(api, { pool: deps.pool, files: deps.files, signedIn, accessOf, schema: () => schemas.get(), reloadSchema: () => schemas.reload(), version: deps.version ?? "dev" });
+      registerClientRoutes(api, { pool: deps.pool, auth: deps.auth, perms: deps.perms, secureCookies: deps.secureCookies, signedIn, requireAdmin, schema: () => schemas.get() });
       registerPipelineRoutes(api, { pool: deps.pool, pipeline: deps.pipeline ?? new PipelineService(deps.pool), accessOf, requireAdmin, schema: () => schemas.get() });
 
       api.get("/schema", { schema: { querystring: { type: "object", properties: { project: { type: "integer", minimum: 1 } } } } }, async (req) => {
@@ -262,6 +293,13 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
         if (mirror !== undefined && mirror !== null && checkMirrorShape(mirror) === null) {
           const r = resolveMirror(await schemas.get(), mirror as NoteMirrorConfig);
           if ("problem" in r && r.problem) throw new SettingsError(`review.noteMirror: ${r.problem}`);
+        }
+        // Client sharing names schema keys: a saved setting must resolve without problems (ADR-0098). A later schema edit
+        // only ever narrows it (resolveSharing leaves out what no longer qualifies).
+        const sharing = body["client.sharing"];
+        if (sharing !== undefined && sharing !== null && checkSharingShape(sharing) === null) {
+          const r = resolveSharing(await schemas.get(), sharing as ClientSharing);
+          if (r.problems.length) throw new SettingsError(`client.sharing: ${r.problems.join("; ")}`);
         }
         // The task model names schema keys: checked against the schema it will run on (ADR-0058).
         const model = body["tasks.model"];
@@ -1326,6 +1364,7 @@ function sendError(reply: FastifyReply, err: unknown): FastifyReply {
     const code = { 400: "invalid", 404: "not_found" }[err.status] ?? "invalid";
     return reply.code(err.status).send({ error: { code, message: err.message } });
   }
+  if (err instanceof ClientError) return reply.code(err.status).send({ error: { code: { 400: "invalid", 404: "not_found", 409: "conflict" }[err.status], message: err.message } });
   if (err instanceof RateError) return reply.code(err.status).send({ error: { code: err.status === 403 ? "forbidden" : err.status === 404 ? "not_found" : err.status === 409 ? "conflict" : "invalid", message: err.message } });
   if (err instanceof ExportBusyError) return reply.code(429).send({ error: { code: "busy", message: err.message } });
   if (err instanceof ViewError) {
@@ -1355,7 +1394,9 @@ function sendError(reply: FastifyReply, err: unknown): FastifyReply {
   if (err instanceof WriteError) return reply.code(400).send({ error: { code: "invalid", message: err.message, index: err.index, field: err.field ?? null } });
   if (err instanceof FormulaCheckError) return reply.code(400).send({ error: { code: "invalid", message: err.message, formulaErrors: err.errors } });
   if (err instanceof QueryError || err instanceof MetaError || err instanceof SettingsError || err instanceof JournalError) return reply.code(400).send({ error: { code: "invalid", message: err.message } });
-  const e = err as { validation?: unknown; statusCode?: number; message?: string };
+  const e = err as { validation?: unknown; statusCode?: number; message?: string; code?: unknown };
+  // A client account given a role, a studio group or a project membership (ADR-0098): refused by the database.
+  if (e.code === "CL001") return reply.code(400).send({ error: { code: "invalid", message: e.message } });
   if (e.validation) return reply.code(400).send({ error: { code: "invalid", message: e.message } });
   if (e.statusCode && e.statusCode < 500) return reply.code(e.statusCode).send({ error: { code: "bad_request", message: e.message } });
   reply.log.error(err);
