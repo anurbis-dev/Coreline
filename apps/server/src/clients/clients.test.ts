@@ -599,7 +599,10 @@ describe("client review migration", { skip: skipWithoutDb }, () => {
 
       const c2 = await db.pool.connect();
       try {
-        assert.deepEqual(await migrate(c2), ["0045_client_site_flag.sql"]);
+        // 0045 first; later migrations (0046 client notifications) run on top of it, without client_shares.
+        const applied = await migrate(c2);
+        assert.equal(applied[0], "0045_client_site_flag.sql");
+        assert.ok(applied.every((f) => f >= "0045"), applied.join(", "));
       } finally {
         c2.release();
       }

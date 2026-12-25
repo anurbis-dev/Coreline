@@ -1,6 +1,8 @@
 // A client's feedback on one shared item (ADR-0099), in the review player's side panel: the decision (Approve /
 // Request changes, with an optional comment) and the client thread (the client group's notes and the studio's replies
 // marked for the client). Everything comes from and goes to /api/client/items/:type/:id/...; nothing else is read.
+// The thread and the decision stay live over the client channel (slice 5): a studio reply or a colleague's decision
+// is applied by key as it happens.
 // With a drawing on the frame (slice 4b), a note or reply carries the flattened picture and the frame: the player
 // (ct-client-review.js) makes the picture, it is stored through …/pictures, then the note attaches it.
 
@@ -11,6 +13,7 @@ import { h, render } from "../../lib/dom.js";
 import { frameOf } from "../../lib/client-drawing.js";
 import { icon } from "../../ui/icons.js";
 import { waitLabel } from "./ct-client-app.js";
+import { clientLive } from "../../lib/client-live.js";
 
 /** Longest note the server takes (MAX_NOTE_TEXT). */
 const MAX_TEXT = 10_000;
@@ -53,6 +56,13 @@ export class CtClientFeedback extends HTMLElement {
   errorAt = null;
   /** Text kept across draws (a failed send keeps it). */
   drafts = { decision: "", note: "", reply: "" };
+  /** The live view of this item's feedback. @type {{ stop: () => void, replace: (body: any) => void } | null} */
+  live = null;
+
+  /** A live change arrived while the client was typing: drawn once the text box is left. */
+  pending = false;
+  /** A press is under way in the panel (its click must reach the button it started on before a redraw). */
+  pressing = false;
   /** @type {import("./ct-client-review.js").DrawingPlayer | null} the player on screen, for drawings */
   player = null;
   /** Whether the server stores drawings with client notes (its feedback answer says). */
@@ -68,11 +78,50 @@ export class CtClientFeedback extends HTMLElement {
 
   connectedCallback() {
     this.classList.add("ct-client-feedback");
+    if (!this.dataset.liveWired) {
+      this.dataset.liveWired = "1";
+      this.addEventListener(
+        "pointerdown",
+        () => {
+          this.pressing = true;
+          window.addEventListener("pointerup", () => setTimeout(() => (this.pressing = false), 0), { once: true });
+        },
+        true,
+      );
+      this.addEventListener("focusout", () => {
+        if (!this.pending) return;
+        // After the press that moved focus has clicked (a Send or Cancel button redraws by itself).
+        const flush = () => setTimeout(() => this.pending && !this.typing() && this.draw(), 0);
+        if (this.pressing) window.addEventListener("pointerup", flush, { once: true });
+        else flush();
+      });
+    }
     void this.load();
+  }
+
+  /** Whether the client is typing in one of the panel's text boxes (a redraw would replace it and close a phone's keyboard). */
+  typing() {
+    const el = document.activeElement;
+    return el instanceof HTMLTextAreaElement && this.contains(el);
   }
 
   disconnectedCallback() {
     this.token++;
+    this.live?.stop();
+    this.live = null;
+  }
+
+  /** Keeps the feedback live from the body just read; each change is drawn (drafts, open boxes and focus stay). @param {any} data */
+  follow(data) {
+    this.live?.stop();
+    const token = this.token;
+    const it = /** @type {{ type: string, id: number }} */ (this.item);
+    this.live = clientLive.subscribe({ view: "feedback", type: it.type, id: it.id }, data, (fresh) => {
+      if (token !== this.token) return;
+      this.data = fresh;
+      if (this.typing()) this.pending = true;
+      else this.draw();
+    });
   }
 
   get base() {
@@ -91,6 +140,7 @@ export class CtClientFeedback extends HTMLElement {
       this.drawingsOn = !!data?.drawings && !!data?.notes;
       this.onDrawingsKnown?.(this.drawingsOn);
       this.draw();
+      this.follow(data);
     } catch (e) {
       if (token !== this.token) return;
       render(
@@ -125,6 +175,7 @@ export class CtClientFeedback extends HTMLElement {
       const data = await send();
       if (token !== this.token) return;
       this.data = data;
+      this.live?.replace(data);
       done();
     } catch (e) {
       if (token !== this.token) return;
@@ -272,6 +323,7 @@ export class CtClientFeedback extends HTMLElement {
   }
 
   draw() {
+    this.pending = false;
     const d = this.data;
     if (!d || (!d.decision && !d.notes)) {
       render(this);

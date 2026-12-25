@@ -22,7 +22,8 @@ import { createAnnotator } from "../../vendor/sight/annotate.js";
 import { createClientDrawStore, drawingsAt, flattenDrawing, frameOf, pictureFileName } from "../../lib/client-drawing.js";
 import { currentClient } from "./client-session.js";
 import { stateCard, waitLabel } from "./ct-client-app.js";
-import { readContainer, recentContainer } from "./ct-client-container.js";
+import { forgetContainer, readContainer, recentContainer, rememberContainer } from "./ct-client-container.js";
+import { clientLive } from "../../lib/client-live.js";
 import { pictureBox } from "./ct-client-home.js";
 
 /** Sight's strings through Coreline's i18n (rule 7): `sight.<key>`, else Sight's own English. */
@@ -194,14 +195,19 @@ export class CtClientReview extends HTMLElement {
       if (!data) return this.showPage(t("client.notSharedTitle"), t("client.notSharedText"));
     }
     const items = /** @type {any[]} */ (data.items ?? []);
-    const at = neighbours(items, item);
+    let at = neighbours(items, item);
     const current = items[at.index];
     // An item that is not in the shared list (any more) is not the client's to see, whatever its id.
     if (!current) return this.showPage(t("client.itemGoneTitle"), t("client.itemGoneText"), false, clientHref.container(type, id));
 
-    const listName = recordName(data.types, type, data.container);
-    const fields = shownFields(data.types, current.type, current.fields);
-    const itemName = data.types?.[current.type]?.displayField ? recordName(data.types, current.type, current) : (fields.find((f) => f.type === "text")?.text ?? recordName(data.types, current.type, current));
+    /** The names the page shows for the list and the current item, from a (fresh) container body. @param {any} d */
+    const namesOf = (d) => {
+      const it = (d.items ?? []).find((/** @type {any} */ i) => i.id === item) ?? current;
+      const f = shownFields(d.types, it.type, it.fields);
+      const itemName = d.types?.[it.type]?.displayField ? recordName(d.types, it.type, it) : (f.find((x) => x.type === "text")?.text ?? recordName(d.types, it.type, it));
+      return { listName: recordName(d.types, type, d.container), itemName, fields: f };
+    };
+    let { listName, itemName, fields } = namesOf(data);
     document.title = `${itemName} · ${listName} · ${t("client.siteName")}`;
     // Links to other items carry "play through" as it is when they are followed (the toggle rewrites them).
     const hrefOf = (/** @type {any} */ other) => `${clientHref.review(type, id, other.id)}${this.playThrough ? "?all=1" : ""}`;
@@ -224,17 +230,12 @@ export class CtClientReview extends HTMLElement {
       thru.setAttribute("aria-pressed", String(this.playThrough));
       for (const a of this.querySelectorAll("a[data-item]")) a.setAttribute("href", hrefOf({ id: Number(a.getAttribute("data-item")) }));
     });
-    const bar = h(
-      "div",
-      { class: "light-bar ct-review__bar" },
-      back,
-      stepLink(at.prev, t("client.previous"), "chevron-left"),
-      h("span", { class: "ct-client-review__pos ct-num", "aria-label": t("client.position", { n: at.index + 1, total: items.length }) }, `${at.index + 1} / ${items.length}`),
-      stepLink(at.next, t("client.next"), "chevron-right"),
-      h("h1", { class: "ct-review__title", tabindex: "-1", title: `${listName} · ${itemName}` }, itemName),
-      h("span", { class: "ct-review__spacer" }),
-      thru,
-    );
+    const posOf = (/** @type {number} */ total) => h("span", { class: "ct-client-review__pos ct-num", "aria-label": t("client.position", { n: at.index + 1, total }) }, `${at.index + 1} / ${total}`);
+    let prevEl = stepLink(at.prev, t("client.previous"), "chevron-left");
+    let posEl = posOf(items.length);
+    let nextEl = stepLink(at.next, t("client.next"), "chevron-right");
+    const titleEl = h("h1", { class: "ct-review__title", tabindex: "-1", title: `${listName} · ${itemName}` }, itemName);
+    const bar = h("div", { class: "light-bar ct-review__bar" }, back, prevEl, posEl, nextEl, titleEl, h("span", { class: "ct-review__spacer" }), thru);
     const stage = h("div", { class: "ct-review__stage" }, waitLabel(t("client.loadingMedia")));
     const user = currentClient();
     const sh = user ? sharedFor(user.id) : null;
@@ -251,23 +252,15 @@ export class CtClientReview extends HTMLElement {
     const frame = sh?.light ?? h("div", { class: "light ct-review__light ct-client-review__frame" });
     render(frame, bar, stage);
 
-    const side = h(
-      "aside",
-      { class: "ct-client-review__side", "aria-label": t("client.details") },
-      h("p", { class: "ct-client-review__list-name" }, listName),
-      h("h2", { class: "ct-client-review__item-name" }, itemName),
-      fields.length
-        ? h("dl", { class: "ct-client-review__fields" }, ...fields.filter((f) => f.text !== itemName).flatMap((f) => [h("dt", {}, f.label), h("dd", { class: f.type === "longtext" ? "ct-client-review__long" : "" }, f.text)]))
-        : null,
-      // The client's decision and notes on this item (ADR-0099).
-      this.feedbackFor(current.type, current.id),
-      h("h3", { class: "ct-client-review__items-title" }, t("client.inThisList", { count: items.length })),
+    const detailsOf = (/** @type {typeof fields} */ f, /** @type {string} */ name) =>
+      f.length ? h("dl", { class: "ct-client-review__fields" }, ...f.filter((x) => x.text !== name).flatMap((x) => [h("dt", {}, x.label), h("dd", { class: x.type === "longtext" ? "ct-client-review__long" : "" }, x.text)])) : h("span", { hidden: true });
+    const listOf = (/** @type {any} */ d) =>
       h(
         "ol",
         { class: "ct-client-review__items" },
-        ...items.map((other, i) => {
-          const f = shownFields(data.types, other.type, other.fields);
-          const name = data.types?.[other.type]?.displayField ? recordName(data.types, other.type, other) : (f.find((x) => x.type === "text")?.text ?? recordName(data.types, other.type, other));
+        ...(d.items ?? []).map((/** @type {any} */ other, /** @type {number} */ i) => {
+          const f = shownFields(d.types, other.type, other.fields);
+          const name = d.types?.[other.type]?.displayField ? recordName(d.types, other.type, other) : (f.find((x) => x.type === "text")?.text ?? recordName(d.types, other.type, other));
           return h(
             "li",
             {},
@@ -280,10 +273,66 @@ export class CtClientReview extends HTMLElement {
             ),
           );
         }),
-      ),
+      );
+    const listNameEl = h("p", { class: "ct-client-review__list-name" }, listName);
+    const itemNameEl = h("h2", { class: "ct-client-review__item-name" }, itemName);
+    let detailsEl = detailsOf(fields, itemName);
+    /** @type {HTMLElement} */
+    let itemsTitleEl = h("h3", { class: "ct-client-review__items-title" }, t("client.inThisList", { count: items.length }));
+    /** @type {HTMLElement} */
+    let itemsEl = listOf(data);
+    const side = h(
+      "aside",
+      { class: "ct-client-review__side", "aria-label": t("client.details") },
+      listNameEl,
+      itemNameEl,
+      detailsEl,
+      // The client's decision and notes on this item (ADR-0099).
+      this.feedbackFor(current.type, current.id),
+      itemsTitleEl,
+      itemsEl,
     );
+
+    /**
+     * A change of the list from the client channel: the bar, the details and the list are drawn again in place; the
+     * player and the feedback panel stay. An item no longer in the list ends the page with that said.
+     * @param {any} fresh
+     */
+    const refresh = (fresh) => {
+      if (token !== this.token) return;
+      const list = /** @type {any[]} */ (fresh.items ?? []);
+      at = neighbours(list, item);
+      if (!list[at.index]) return this.showPage(t("client.itemGoneTitle"), t("client.itemGoneText"), false, clientHref.container(type, id));
+      ({ listName, itemName, fields } = namesOf(fresh));
+      document.title = `${itemName} · ${listName} · ${t("client.siteName")}`;
+      titleEl.textContent = itemName;
+      titleEl.title = `${listName} · ${itemName}`;
+      listNameEl.textContent = listName;
+      itemNameEl.textContent = itemName;
+      const swap = (/** @type {HTMLElement} */ el, /** @type {HTMLElement} */ next) => (el.replaceWith(next), next);
+      prevEl = swap(prevEl, stepLink(at.prev, t("client.previous"), "chevron-left"));
+      posEl = swap(posEl, posOf(list.length));
+      nextEl = swap(nextEl, stepLink(at.next, t("client.next"), "chevron-right"));
+      detailsEl = swap(detailsEl, detailsOf(fields, itemName));
+      itemsTitleEl = swap(itemsTitleEl, h("h3", { class: "ct-client-review__items-title" }, t("client.inThisList", { count: list.length })));
+      itemsEl = swap(itemsEl, listOf(fresh));
+    };
     this.teardown();
     render(this, h("div", { class: "ct-client-review" }, frame, side));
+    // The list stays live (slice 5): from the body it was drawn from, so changes made since the read are applied too.
+    const live = clientLive.subscribe(
+      { view: "container", type, id },
+      data,
+      (fresh) => {
+        rememberContainer(type, id, fresh);
+        refresh(fresh);
+      },
+      () => {
+        forgetContainer(type, id);
+        if (token === this.token) this.showPage(t("client.notSharedTitle"), t("client.notSharedText"));
+      },
+    );
+    this.cleanups.push(() => live.stop());
     side.querySelector(".ct-client-review__item--current")?.scrollIntoView({ block: "nearest" });
 
     let fileFps = 0;
@@ -543,6 +592,8 @@ export class CtClientReview extends HTMLElement {
    * @param {string} [backHref]
    */
   showPage(title, text, retry = false, backHref = clientHref.home()) {
+    // Work still in flight for the page being replaced (a file read) must not mount a player behind this one.
+    this.token++;
     this.teardown();
     document.title = `${title} · ${t("client.siteName")}`;
     render(

@@ -3,15 +3,16 @@
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type pg from "pg";
-import { PROJECT_TYPE, type LoadedSchema } from "../meta/meta.ts";
+import type { LoadedSchema } from "../meta/meta.ts";
 import type { Authenticated, AuthService } from "../auth/auth.ts";
 import { PermissionError, type PermissionService } from "../auth/permissions.ts";
-import { MAX_LIMIT, queryRecords } from "../data/query.ts";
-import { computeColumns, MAX_COLUMN_IDS, THUMBNAIL_KEY, type PictureSource } from "../data/columns.ts";
+import type { PictureSource } from "../data/columns.ts";
 import { loadSettings } from "../settings.ts";
 import { resolveSharing } from "../clients/config.ts";
 import { clientAccess, containersOnSite } from "../clients/access.ts";
 import { ClientService, type Invite } from "../clients/service.ts";
+import { ClientViews, journalHead } from "../clients/views.ts";
+import { listNotices, markNoticesRead } from "../clients/notifications.ts";
 import { CLIENT_PICTURE_TYPES, FeedbackError, FeedbackService, MAX_CLIENT_PICTURE, MAX_NOTE_TEXT, type Decision, type FeedbackFiles, type NoteFrame } from "../clients/feedback.ts";
 import { FileError } from "../files/files.ts";
 import { LoginLimiter, sessionCookieHeaders, signedInBody } from "./auth-routes.ts";
@@ -29,9 +30,6 @@ interface ClientRouteDeps {
   files?: PictureSource & FeedbackFiles;
 }
 
-/** How many leading items of a shared container are tried for its cover picture on the client's home. */
-const COVER_TRIES = 4;
-
 const ID = { type: "integer", minimum: 1 } as const;
 const KEY = { type: "string", pattern: "^[a-z][a-z0-9_]{0,39}$" } as const;
 const LOGIN = { type: "string", minLength: 1, maxLength: 64 } as const;
@@ -44,6 +42,7 @@ const inviteBody = (invite: Invite) => ({ ...invite, path: `${INVITE_PATH}#${inv
 export function registerClientRoutes(api: FastifyInstance, deps: ClientRouteDeps): void {
   const clients = new ClientService(deps.pool, deps.auth);
   const feedback = new FeedbackService(deps.pool, deps.files ?? null);
+  const views = new ClientViews(deps.pool, deps.files);
   // Invite links are 256-bit, so this only brakes a runaway client: 10 failures per address in 15 minutes.
   const inviteLimiter = new LoginLimiter(10);
 
@@ -59,45 +58,6 @@ export function registerClientRoutes(api: FastifyInstance, deps: ClientRouteDeps
     const { sharing, scope } = await deps.perms.clientScope(user, schema);
     return { schema, sharing, scope, access: clientAccess(user, schema, sharing, scope) };
   };
-  const read = async (v: Awaited<ReturnType<typeof view>>, type: string, ids: number[]) => {
-    const out = new Map<number, Record<string, unknown>>();
-    if (!ids.length || !v.access.schema.types.has(type)) return out;
-    // In pages of MAX_LIMIT: a list holds up to 1,000 items, and a client may have more containers of one type.
-    for (let i = 0; i < ids.length; i += MAX_LIMIT) {
-      const page = ids.slice(i, i + MAX_LIMIT);
-      const res = await queryRecords(deps.pool, v.schema, { type, filter: { field: "id", op: "in", value: page }, limit: page.length }, v.access);
-      for (const r of res.records) out.set(r.id, r.fields);
-    }
-    return out;
-  };
-
-  /**
-   * Thumbnails (ADR-0028) of records of one type through the client's own Access: a source the client may not see is
-   * skipped, and the URLs are signed for this response only.
-   */
-  const thumbnails = async (v: Awaited<ReturnType<typeof view>>, type: string, ids: number[]) => {
-    const out = new Map<number, unknown>();
-    if (!ids.length || !deps.files || !v.access.schema.types.has(type)) return out;
-    for (let i = 0; i < ids.length; i += MAX_COLUMN_IDS) {
-      const values = await computeColumns(deps.pool, v.schema, v.access, type, ids.slice(i, i + MAX_COLUMN_IDS), [{ thumbnail: true }], undefined, deps.files);
-      for (const [id, cols] of values) if (cols[THUMBNAIL_KEY]) out.set(id, cols[THUMBNAIL_KEY]);
-    }
-    return out;
-  };
-  /**
-   * How the client site names and labels what it shows: per type, its labels, its display field when the client may
-   * see it, and the visible non-built-in fields in schema order (key, label, type). Nothing the client cannot read.
-   */
-  const describeTypes = (v: Awaited<ReturnType<typeof view>>, types: string[]) =>
-    Object.fromEntries(
-      types.flatMap((key) => {
-        const t = v.access.schema.types.get(key);
-        if (!t) return [];
-        const fields = [...t.fields].filter(([, f]) => !f.builtin).map(([k, f]) => ({ key: k, label: f.label, type: f.def.type }));
-        return [[key, { label: t.label, labelPlural: t.labelPlural, displayField: t.displayField && t.fields.has(t.displayField) ? t.displayField : null, fields }]];
-      }),
-    );
-
   // --- The client site -----------------------------------------------------------------------
 
   api.post(
@@ -126,61 +86,21 @@ export function registerClientRoutes(api: FastifyInstance, deps: ClientRouteDeps
     },
   );
 
-  // The client's projects and what is shared in each.
+  // The client's projects and what is shared in each. `seq`: the journal position the body reflects, the `since` with
+  // which the page subscribes to the client channel (slice 5). Read first, so no change after it is missed.
   api.get("/client/home", async (req) => {
+    const seq = await journalHead(deps.pool);
     const v = await view(req);
-    const projects = await read(v, PROJECT_TYPE, v.scope.projects);
-    const byType = new Map<string, number[]>();
-    for (const c of v.scope.containers) byType.set(c.type, [...(byType.get(c.type) ?? []), c.id]);
-    const records = new Map<string, Map<number, Record<string, unknown>>>();
-    for (const [type, ids] of byType) records.set(type, await read(v, type, ids));
-    // A cover per container: the first of its leading items that has a thumbnail.
-    const covers = new Map<string, unknown>();
-    const leadByType = new Map<string, number[]>();
-    for (const c of v.scope.containers) {
-      const itemType = v.sharing.containers.get(c.type)?.itemType;
-      if (itemType) leadByType.set(itemType, [...(leadByType.get(itemType) ?? []), ...c.items.slice(0, COVER_TRIES)]);
-    }
-    for (const [itemType, ids] of leadByType) {
-      const pics = await thumbnails(v, itemType, [...new Set(ids)]);
-      for (const c of v.scope.containers) {
-        if (v.sharing.containers.get(c.type)?.itemType !== itemType) continue;
-        const first = c.items.slice(0, COVER_TRIES).find((i) => pics.has(i));
-        if (first !== undefined) covers.set(`${c.type}:${c.id}`, pics.get(first));
-      }
-    }
-    return {
-      user: { id: v.access.user.id, name: v.access.user.name, login: v.access.user.login },
-      types: describeTypes(v, [PROJECT_TYPE, ...byType.keys()]),
-      projects: v.scope.projects
-        .filter((p) => projects.has(p))
-        .map((p) => ({
-          id: p,
-          fields: projects.get(p),
-          shared: v.scope.containers
-            .filter((c) => c.projectId === p && records.get(c.type)?.has(c.id))
-            .map((c) => ({ type: c.type, id: c.id, fields: records.get(c.type)!.get(c.id), items: c.items.length, sharedAt: c.sharedAt, cover: covers.get(`${c.type}:${c.id}`) ?? null })),
-        })),
-    };
+    return { seq, ...(await views.home(v)) };
   });
 
   // One shared container and its items in list order. 404 alike for a record that is not shared and one that does not exist.
   api.get("/client/containers/:type/:id", { schema: { params: { type: "object", properties: { type: KEY, id: ID } } } }, async (req, reply) => {
     const { type, id } = req.params as { type: string; id: number };
-    const v = await view(req);
-    const c = v.scope.containers.find((x) => x.type === type && x.id === id);
-    const container = c ? (await read(v, type, [id])).get(id) : undefined;
-    if (!c || !container) return reply.code(404).send({ error: { code: "not_found", message: "not shared with you" } });
-    const itemType = v.sharing.containers.get(type)!.itemType;
-    const items = await read(v, itemType, c.items);
-    const pics = await thumbnails(v, itemType, c.items.filter((i) => items.has(i)));
-    const project = (await read(v, PROJECT_TYPE, [c.projectId])).get(c.projectId) ?? null;
-    return {
-      types: describeTypes(v, [PROJECT_TYPE, type, itemType]),
-      container: { type, id, fields: container, sharedAt: c.sharedAt },
-      project: project && { id: c.projectId, fields: project },
-      items: c.items.filter((i) => items.has(i)).map((i) => ({ type: itemType, id: i, fields: items.get(i), thumbnail: pics.get(i) ?? null })),
-    };
+    const seq = await journalHead(deps.pool);
+    const body = await views.container(await view(req), type, id);
+    if (!body) return reply.code(404).send({ error: { code: "not_found", message: "not shared with you" } });
+    return { seq, ...body };
   });
 
   // --- Client feedback (ADR-0099) ------------------------------------------------------------
@@ -218,8 +138,9 @@ export function registerClientRoutes(api: FastifyInstance, deps: ClientRouteDeps
   // The decision and the client thread on one shared item.
   api.get("/client/items/:type/:id/feedback", { schema: { params: itemParams } }, async (req, reply) => {
     const { type, id } = req.params as { type: string; id: number };
+    const seq = await journalHead(deps.pool);
     const v = await view(req);
-    return answer(reply, () => feedback.clientFeedback(v.schema, v.sharing, v.scope, v.access.user, type, id));
+    return answer(reply, async () => ({ seq, ...(await feedback.clientFeedback(v.schema, v.sharing, v.scope, v.access.user, type, id)) }));
   });
 
   // Approve or request changes, with an optional comment; the latest decision counts, and it can be changed.
@@ -275,6 +196,24 @@ export function registerClientRoutes(api: FastifyInstance, deps: ClientRouteDeps
         await feedback.addClientNote(v.schema, v.sharing, v.scope, v.access, type, id, b.text, b.replyTo ?? null, { attachment: b.attachment ?? null, frame: frameOf(b.frame) });
         return reply.code(201).send(await feedback.clientFeedback(v.schema, v.sharing, v.scope, v.access.user, type, id));
       });
+    },
+  );
+
+  // --- Client notifications (ADR-0100) -------------------------------------------------------
+
+  // The latest notices, each checked against what the client may see now; the header badge counts `unread`.
+  api.get("/client/notifications", async (req) => listNotices(deps.pool, feedback, views, await view(req)));
+
+  // Marks notices read: the given ids (only the client's own), or all.
+  api.post(
+    "/client/notifications/read",
+    { schema: { body: { type: "object", additionalProperties: false, properties: { ids: { type: "array", maxItems: 200, items: ID }, all: { type: "boolean" } } } } },
+    async (req, reply) => {
+      const user = clientOf(req);
+      const b = req.body as { ids?: number[]; all?: boolean };
+      if (!b.all && !b.ids?.length) return reply.code(400).send({ error: { code: "invalid", message: "give ids or all: true" } });
+      await markNoticesRead(deps.pool, user.id, b.all ? "all" : b.ids!);
+      return { ok: true };
     },
   );
 
