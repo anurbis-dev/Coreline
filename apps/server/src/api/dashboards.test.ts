@@ -314,4 +314,80 @@ describe("dashboards (ADR-0074)", { skip: skipWithoutDb }, () => {
     const bad = await call("admin", "PUT", `/api/projects/${ids.p1}/overview`, { widgets: [{ ...statusBars, grid: { x: 0, y: 0, w: 0, h: 1 } }] });
     assert.equal(bad.status, 400);
   });
+
+  test("a grid set up in place: checked as the saver, cut per reader, read and paged as the reader (ADR-0103 slice 2)", async () => {
+    const grid = (body: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({ key: "open", display: "grid", read: "query", type: "task", body: { type: "task", ...body }, ...extra });
+    const post = (who: string, widgets: unknown[], extra: Record<string, unknown> = {}) => call(who, "POST", "/api/dashboards", { scope: "project", project: ids.p1, name: "Grid", definition: { widgets }, ...extra });
+    const refused = async (w: unknown, re: RegExp, who = "ann") => {
+      const r = await post(who, [w]);
+      assert.equal(r.status, 400, JSON.stringify(r.body));
+      assert.match(r.body.error?.message ?? "", re);
+    };
+    // Shape: columns, their count, sort and group keys, page size, the type in step with the widget's.
+    await refused(grid({ columns: [] }), /not a valid widget/);
+    await refused(grid({ columns: Array.from({ length: 13 }, (_, i) => `f${i}`) }), /not a valid widget/);
+    await refused(grid({ columns: ["name", "name"] }), /not a valid widget/);
+    await refused(grid({ columns: ["name"], limit: 51 }), /not a valid widget/);
+    await refused(grid({ columns: ["name"], groupBy: [{ field: "status" }, { field: "due" }] }), /not a valid widget/);
+    await refused(grid({ columns: ["name"] }, { type: "shot" }), /not a valid widget/);
+    await refused(grid({ columns: ["name"], extra: 1 }), /not a valid widget/);
+    // What the paths name, as the saver: unknown, hidden from them, through a multi-link, not sortable.
+    await refused(grid({ columns: ["name", "nope"] }), /column "nope"/);
+    await refused(grid({ columns: ["name", "assignees.name"] }), /column "assignees.name"/);
+    await refused(grid({ columns: ["name"], sort: [{ field: "entity" }] }), /cannot sort/);
+    await refused(grid({ columns: ["name"], groupBy: [{ field: "tags" }] }), /group "tags"/);
+    await refused(grid({ columns: ["name"], filter: { field: "nope", op: "is", value: 1 } }), /filter/);
+    await refused(grid({ columns: ["name", "bid"] }), /column "bid"/, "bob");
+    await refused(grid({ columns: ["name"], filter: { field: "entity", op: "is", value: { context: "record" } } }), /about no type/);
+
+    // Tasks of Moon to page through: 7 of them, two statuses.
+    const shot = await call("admin", "POST", "/api/batch", { ops: [{ op: "create", type: "shot", fields: { code: "SH010", project: { type: "project", id: ids.p1 } } }] });
+    const shotId = shot.body.records[0].id as number;
+    const created = await call("admin", "POST", "/api/batch", {
+      ops: [
+        ...Array.from({ length: 7 }, (_, i) => ({
+          op: "create",
+          type: "task",
+          fields: { name: `T${i}`, status: i < 3 ? "ip" : "wtg", bid: i, project: { type: "project", id: ids.p1 }, entity: { type: "shot", id: shotId } },
+        })),
+      ],
+    });
+    assert.equal(created.status, 200, JSON.stringify(created.body));
+    const ok = await post("ann", [grid({ columns: ["name", "status", "entity:shot.code", "bid"], groupBy: [{ field: "status" }], sort: [{ field: "name", dir: "desc" }], limit: 3 })], { visibility: "shared" });
+    assert.equal(ok.status, 201, JSON.stringify(ok.body));
+    const id = ok.body.id as number;
+    // Bob may not see the bid: the grid is not on his page, so the hidden field is never named to him.
+    assert.deepEqual((await call("bob", "GET", `/api/dashboards/${id}`)).body.definition.widgets, []);
+    const mine = (await call("ann", "GET", `/api/dashboards/${id}`)).body.definition.widgets[0];
+    // The read the client composes (the shared gridReadBody), through read-many in the project.
+    const { gridReadBody } = await import("@coreline/shared");
+    const page = async (more: { cursor?: string | null; limit?: number } = {}) => {
+      const r = await call("ann", "POST", "/api/read-many", { project: ids.p1, requests: [{ key: "g", read: "query", body: gridReadBody(mine.body, more) }] });
+      assert.equal(r.body.results.g.status, 200, JSON.stringify(r.body.results.g.body));
+      return r.body.results.g.body as { records: Array<{ fields: Record<string, unknown>; columns?: Record<string, unknown> }>; nextCursor: string | null };
+    };
+    const first = await page();
+    // Grouped by status in its choices' order (ip before wtg), then by name, descending.
+    assert.deepEqual(first.records.map((r) => r.fields.name), ["T2", "T1", "T0"]);
+    assert.equal(first.records[0]!.fields.status, "ip");
+    assert.equal(first.records[0]!.columns?.["entity:shot.code"], "SH010");
+    assert.ok(first.nextCursor);
+    const second = await page({ cursor: first.nextCursor });
+    assert.deepEqual(second.records.map((r) => r.fields.name), ["T6", "T5", "T4"]);
+    // A refresh keeps the rows held in one read.
+    assert.deepEqual((await page({ limit: 6 })).records.map((r) => r.fields.name), ["T2", "T1", "T0", "T6", "T5", "T4"]);
+    // The same read by Bob of a body naming the bid is refused by the route as the reader.
+    const bobRead = await call("bob", "POST", "/api/read-many", { project: ids.p1, requests: [{ key: "g", read: "query", body: gridReadBody({ ...mine.body, sort: [{ field: "bid" }] }) }] });
+    assert.equal(bobRead.body.results.g.status, 400);
+    // On a page about a shot, the record placeholder is checked with a stand-in shot.
+    const onShot = grid({ columns: ["name"], filter: { field: "entity", op: "is", value: { context: "record" } } });
+    const shotPage = await call("ann", "POST", "/api/dashboards", { scope: "project", project: ids.p1, name: "Shot grid", definition: { widgets: [onShot], context: { type: "shot" } } });
+    assert.equal(shotPage.status, 201, JSON.stringify(shotPage.body));
+    // A follower of an in-place grid of shots: the grid is a source of rows.
+    const shots = { key: "shots", display: "grid", read: "query", type: "shot", body: { type: "shot", columns: ["code"] } };
+    const follower = { ...grid({ columns: ["name"] }), follow: { source: "shots", path: "entity:shot" } };
+    assert.equal((await post("ann", [shots, follower])).status, 201);
+    // Studio-wide types too.
+    assert.equal((await post("ann", [{ key: "people", display: "grid", read: "query", type: "person", body: { type: "person", columns: ["name", "department.name"] } }])).status, 201);
+  });
 });

@@ -5,8 +5,8 @@
 import type pg from "pg";
 import type { Access } from "../auth/permissions.ts";
 import { appendEvents, inTransaction, notifyEvents } from "../journal.ts";
-import { findField, FOLLOW_READS, isSource, usesContext, validateFilter, walkLinkPath, type FieldLookup } from "@coreline/shared";
-import { isWidget, widgetVisible, withStandIn, type Widget } from "../api/overview.ts";
+import { findField, FOLLOW_READS, isInPlaceGrid, isSource, usesContext, validateFilter, walkLinkPath, type FieldLookup } from "@coreline/shared";
+import { gridProblem, isWidget, widgetVisible, withStandIn, type Widget } from "../api/overview.ts";
 import { ViewError } from "./views.ts";
 
 export const SCOPES = ["project", "studio"] as const;
@@ -121,11 +121,16 @@ function checkLinks(widgets: Widget[], context: string | null, access: Access): 
         if (!r.ok) throw new ViewError(400, `widget "${w.key}" ${what}: ${r.errors[0]?.message ?? "invalid"} (the record placeholder stands for a ${context})`);
       }
     }
+    // A grid set up in place (ADR-0103 slice 2) names only what the saver may see, with the record stood in for.
+    if (isInPlaceGrid(w)) {
+      const problem = gridProblem(access.schema, (withStandIn(w, context) ?? w).body);
+      if (problem) throw new ViewError(400, `widget "${w.key}": ${problem}`);
+    }
     const f = w.follow;
     if (!f) continue;
     const source = byKey.get(f.source);
     if (!source) throw new ViewError(400, `widget "${w.key}" follows "${f.source}", which is not a widget of this dashboard`);
-    if (!isSource(source)) throw new ViewError(400, `widget "${w.key}" follows "${f.source}", which cannot be a source (a saved view's grid, or a bar or pie chart with one grouping)`);
+    if (!isSource(source)) throw new ViewError(400, `widget "${w.key}" follows "${f.source}", which cannot be a source (a grid, or a bar or pie chart with one grouping)`);
     if (typeof w.type !== "string" || !(FOLLOW_READS as readonly string[]).includes(w.read))
       throw new ViewError(400, `widget "${w.key}" cannot follow another: it needs a type and a read that takes a filter (${FOLLOW_READS.join(", ")})`);
     const seen = new Set([w.key]);

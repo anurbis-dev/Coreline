@@ -1378,6 +1378,17 @@ describe("coreline tasks on the starter setup (ADR-0059)", { skip: skipWithoutDb
     assert.equal(picked.data.picked.status, 200, JSON.stringify(picked.data.picked));
     assert.equal(picked.data.picked.body.count, count);
     assert.equal((await cli(["dashboards", "delete", String(linked.id)])).deleted, linked.id);
+    // A grid set up in place (ADR-0103 slice 2), paged one row at a time with --widget and --cursor.
+    const grid = { key: "tasks", display: "grid", read: "query", type: "task", body: { type: "task", columns: ["name", "status"], sort: [{ field: "name" }], limit: 1 } };
+    await writeFile(file, JSON.stringify({ widgets: [grid] }));
+    const inPlace = await cli(["dashboards", "create", "--name", "Grid", "--project", String(ids.project), file]);
+    const one = await cli(["dashboards", "show", String(inPlace.id), "--data", "--widget", "tasks"]);
+    assert.equal(one.data.tasks.status, 200, JSON.stringify(one.data.tasks));
+    assert.equal(one.data.tasks.body.records.length, 1);
+    const next = await cli(["dashboards", "show", String(inPlace.id), "--data", "--widget", "tasks", "--cursor", one.data.tasks.body.nextCursor]);
+    assert.equal(next.data.tasks.body.records.length, 1);
+    assert.notEqual(next.data.tasks.body.records[0].id, one.data.tasks.body.records[0].id);
+    assert.equal((await cli(["dashboards", "delete", String(inPlace.id)])).deleted, inPlace.id);
     const u = await cli(["dashboards", "update", String(d.id), "--name", "Delivery 2", "--private", "--version", String(d.version)]);
     assert.deepEqual([u.name, u.visibility], ["Delivery 2", "private"]);
     assert.equal((await cli(["dashboards", "delete", String(d.id)])).deleted, d.id);
