@@ -5628,6 +5628,128 @@ ct-review {
   opacity: 0;
 }
 
+/* Drawing on a phone (ADR-0042 amendment): below the annotator's breakpoint (.an-narrow, the frame's own width) Sight's
+   two drawing toolbars (tools, then the colour and size of the tool) leave the picture. They are docked under the
+   frame's bar, each one row that scrolls sideways, every control a finger wide, so the whole picture takes strokes.
+   Sight's own floating toolbars stay as they are on wider frames. The selectors carry .an-host to outweigh Sight's
+   narrow rules, which load after this stylesheet. */
+.ct-review__light {
+  --ct-an-tool: max(2.5rem, var(--ct-touch));
+}
+
+.ct-review__light.an-narrow > .ct-review__bar {
+  order: -2;
+}
+
+.ct-review__light.an-host.an-narrow > .an-top {
+  position: static;
+  order: -1;
+  flex: none;
+  align-items: stretch;
+  gap: 0;
+  max-width: none;
+  transform: none;
+  pointer-events: auto;
+  background: var(--ct-bg-header);
+  border-bottom: 1px solid var(--ct-border);
+}
+
+.ct-review__light.an-host.an-narrow > .an-top[hidden] {
+  display: none;
+}
+
+.ct-review__light.an-host.an-narrow > .an-top > :is(.an-bar, .an-props) {
+  flex-wrap: nowrap;
+  justify-content: flex-start;
+  gap: 2px;
+  box-sizing: border-box;
+  min-height: calc(var(--ct-an-tool) + 4px);
+  padding: 2px var(--ct-space-2);
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+.ct-review__light.an-host.an-narrow > .an-top > .an-props {
+  border-top: 1px solid var(--ct-border);
+}
+
+.ct-review__light.an-host.an-narrow > .an-top > .an-props[hidden] {
+  display: none;
+}
+
+.ct-review__light.an-host.an-narrow > .an-top > :is(.an-bar, .an-props)::-webkit-scrollbar {
+  display: none;
+}
+
+.ct-review__light.an-host.an-narrow > .an-top :is(.an-bar, .an-props) > * {
+  flex: none;
+}
+
+.ct-review__light.an-host.an-narrow > .an-top .an-tool {
+  width: var(--ct-an-tool);
+  height: var(--ct-an-tool);
+}
+
+.ct-review__light.an-host.an-narrow > .an-top .an-tool.an-chev {
+  width: calc(var(--ct-an-tool) * 0.75);
+}
+
+.ct-review__light.an-host.an-narrow > .an-top :is(.an-num, .an-tg, .an-psel select, .an-seg button) {
+  min-height: var(--ct-an-tool);
+  box-sizing: border-box;
+}
+
+.ct-review__light.an-host.an-narrow > .an-top .an-num {
+  align-items: center;
+}
+
+.ct-review__light.an-host.an-narrow > .an-top .an-tg {
+  min-width: var(--ct-an-tool);
+}
+
+.ct-review__light.an-host.an-narrow > .an-top .an-seg button {
+  min-width: var(--ct-an-tool);
+}
+
+.ct-review__light.an-host.an-narrow > .an-top .an-pc {
+  width: var(--ct-an-tool);
+  height: var(--ct-an-tool);
+  align-items: center;
+  justify-content: center;
+}
+
+.ct-review__light.an-host.an-narrow > .an-top .an-pc input[type="color"] {
+  width: 1.75rem;
+  height: 1.75rem;
+}
+
+/* A swatch is a finger wide too: the dot keeps its size inside (Sight sets its colour inline, hence !important). */
+.ct-review__light.an-host.an-narrow > .an-top .an-sw {
+  gap: 0;
+}
+
+.ct-review__light.an-host.an-narrow > .an-top .an-sw i {
+  width: var(--ct-an-tool);
+  height: var(--ct-an-tool);
+  padding: calc((var(--ct-an-tool) - 1.125rem) / 2);
+  box-sizing: border-box;
+  background-clip: content-box !important;
+  box-shadow: none;
+  outline: 1px solid rgb(255 255 255 / 0.25);
+  outline-offset: calc((var(--ct-an-tool) - 1.125rem) / -2);
+}
+
+.ct-review__light.an-host.an-narrow > .an-top .an-sw i:hover {
+  transform: none;
+}
+
 /* The zoom readout of the viewer, quiet in a corner. */
 .ct-review__stage .view-hud {
   position: absolute;

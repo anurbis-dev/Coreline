@@ -52,3 +52,54 @@ test("app.css: on a phone the toolbar wraps and its search can shrink", () => {
   }
   assert.match(rulesOf(".ct-toolbar__search"), /min-width:\s*0/, "the search may shrink below its own width");
 });
+
+// On a phone Sight's two drawing toolbars once covered two-thirds of the frame, so a first stroke in the middle landed
+// on a toolbar (ADR-0042 amendment). Below the annotator's breakpoint (.an-narrow) they are docked above the picture,
+// one row each that scrolls sideways, every control at least 40 px; wider frames keep Sight's floating toolbars.
+test("app.css: on a narrow frame the drawing toolbars dock above the picture in scrolling rows", () => {
+  const text = readFileSync(new URL("./app.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  // Selectors split at top-level commas only (`:is(a, b)` stays one selector).
+  /** @param {string} list */
+  const split = (list) => {
+    const out = [""];
+    let depth = 0;
+    for (const ch of list) {
+      if (ch === "(") depth++;
+      else if (ch === ")") depth--;
+      if (ch === "," && depth === 0) out.push("");
+      else out[out.length - 1] += ch;
+    }
+    return out.map((s) => s.trim());
+  };
+  const rules = [...text.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({ selectors: split(m[1]), body: m[2] }));
+  /** @param {string} selector */
+  const rulesOf = (selector) => rules.filter((r) => r.selectors.includes(selector)).map((r) => r.body).join(";");
+  const top = ".ct-review__light.an-host.an-narrow > .an-top";
+  // Only under .an-narrow: no rule outside it touches Sight's toolbars, so the desktop layout is Sight's own.
+  for (const r of rules) {
+    for (const s of r.selectors) if (/\.an-(top|bar|props|tool)\b/.test(s) && !s.startsWith(".ct-review__bar")) assert.match(s, /\.an-narrow\b/, `${s} applies on narrow frames only`);
+  }
+  assert.match(rulesOf(top), /position:\s*static/, "the toolbars leave the picture (a flex row of the frame)");
+  assert.match(rulesOf(top), /order:\s*-1/, "above the stage");
+  assert.match(rulesOf(".ct-review__light.an-narrow > .ct-review__bar"), /order:\s*-2/, "under the frame's own bar");
+  assert.match(rulesOf(`${top}[hidden]`), /display:\s*none/, "hidden while not drawing");
+  const row = rulesOf(`${top} > :is(.an-bar, .an-props)`);
+  assert.match(row, /flex-wrap:\s*nowrap/, "each toolbar is one row");
+  assert.match(row, /overflow-x:\s*auto/, "that scrolls sideways");
+  assert.match(rulesOf(".ct-review__light"), /--ct-an-tool:\s*max\(2\.5rem,\s*var\(--ct-touch\)\)/, "a control is at least 40 px");
+  for (const part of [".an-tool", ".an-pc", ".an-sw i"]) {
+    const body = rulesOf(`${top} ${part}`);
+    assert.match(body, /width:\s*var\(--ct-an-tool\)/, `${part} is a finger wide`);
+    assert.match(body, /height:\s*var\(--ct-an-tool\)/, `${part} is a finger tall`);
+  }
+  for (const part of [".an-num", ".an-tg", ".an-psel select", ".an-seg button"]) {
+    assert.match(rulesOf(`${top} :is(.an-num, .an-tg, .an-psel select, .an-seg button)`), /min-height:\s*var\(--ct-an-tool\)/, `${part} is a finger tall`);
+  }
+});
+
+test("client.css: the client's phone frame grows by the docked toolbars while drawing", () => {
+  const text = readFileSync(new URL("./client.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const m = text.match(/\.ct-client-review__frame\.an-narrow:has\(> \.an-top:not\(\[hidden\]\)\)\s*\{([^}]*)\}/);
+  assert.ok(m, "the rule exists");
+  assert.match(m[1], /height:\s*calc\(56\.25vw \+ 2 \* var\(--ct-touch\) \+ 2 \* \(var\(--ct-an-tool\) \+ 5px\)\)/, "the picture keeps its 16:9 size");
+});
