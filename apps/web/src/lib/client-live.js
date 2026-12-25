@@ -14,6 +14,8 @@ import { PASSWORD_CHANGE_EVENT, UNAUTHORIZED_EVENT } from "./api.js";
 export const NOTICES_EVENT = "notices";
 /** Fired on `clientLive` when the state changes; the state is in `clientLive.state`. */
 export const LIVE_STATE_EVENT = "state";
+/** Fired (a CustomEvent, the body in `detail`) when the server sends the branding (ADR-0101): with hello, and on change. */
+export const LIVE_BRANDING_EVENT = "branding";
 /** The server closes with this code when the session behind the socket ended. */
 export const CLOSE_SESSION_ENDED = 4401;
 /** How long a dropped connection counts as "reconnecting" before the site says it is offline. */
@@ -203,6 +205,7 @@ export class ClientLive extends EventTarget {
   receive(msg) {
     switch (msg?.t) {
       case "hello":
+        if (msg.branding) this.dispatchEvent(new CustomEvent(LIVE_BRANDING_EVENT, { detail: msg.branding }));
         this.retry = 0;
         this.droppedAt = null;
         clearTimeout(this.graceTimer);
@@ -231,6 +234,9 @@ export class ClientLive extends EventTarget {
         entry.onChange(joinView(entry.spec.view, live), { changed, whole: false });
         return;
       }
+      case "branding":
+        this.dispatchEvent(new CustomEvent(LIVE_BRANDING_EVENT, { detail: msg.branding }));
+        return;
       case "notifications":
         if (typeof msg.unread === "number") this.setUnread(msg.unread);
         return;

@@ -193,6 +193,9 @@ Clients      clients list | clients create LOGIN --name N [--email E]   (ADR-009
              clients site TYPE ID [--off]   (administrators: ticks or unticks a container's client site flag, e.g. a playlist's "Show on client
                                              site"; every client group of its project sees it and its versions. Anyone else: update TYPE ID --set)
              clients site --project ID   (administrators: what every client group of the project sees now)
+             branding show | branding set [--name N] [--color #RRGGBB]   (ADR-0101; the client site's studio name and accent colour;
+                                             an empty value clears one) | branding logo FILE   (PNG, JPEG, WebP or SVG up to 1 MiB)
+             branding clear [--name] [--color] [--logo]   (no option: everything, back to Coreline's own look)
              client-groups list [--project ID] | show ID | create PROJECT_ID --name N | rename ID --name N | delete ID
              client-groups add ID LOGIN|ID | remove ID LOGIN|ID   (client accounts only)
              client-feedback list TYPE ID   (ADR-0099; per item of a shared container: the client decision and client notes)
@@ -496,6 +499,8 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
       return clients(rest, io);
     case "client-groups":
       return clientGroups(rest, io);
+    case "branding":
+      return branding(rest, io);
     case "client-feedback":
       return clientFeedback(rest, io);
     case "roles":
@@ -3256,6 +3261,39 @@ async function clients(rest: string[], io: Io): Promise<unknown> {
     return api.call("POST", "/api/batch", { ops: [{ op: "update", type, id, version: rec.version, fields: { [spec.flag]: !values.off } }] });
   }
   throw new CliError(EXIT.usage, "clients list | create LOGIN --name N [--email E] | invite LOGIN|ID | revoke LOGIN|ID | sharing | site TYPE ID [--off] | site --project ID");
+}
+
+/** The client site's branding (ADR-0101): studio name, accent colour and logo. Administrators only. */
+async function branding(rest: string[], io: Io): Promise<unknown> {
+  const [sub, ...more] = rest;
+  const usage = "branding show | set [--name N] [--color #RRGGBB] | logo FILE | clear [--name] [--color] [--logo]";
+  const api = await client(io);
+  if (sub === "show") return api.call("GET", "/api/admin/branding");
+  if (sub === "set") {
+    const { values } = parse(more, { name: { type: "string" }, color: { type: "string" } });
+    if (values.name === undefined && values.color === undefined) throw new CliError(EXIT.usage, `usage: coreline ${usage}`);
+    const body: Record<string, string | null> = {};
+    if (values.name !== undefined) body.name = values.name.trim() || null;
+    if (values.color !== undefined) body.color = values.color.trim() || null;
+    return api.call("PUT", "/api/admin/branding", body);
+  }
+  if (sub === "logo") {
+    const [file] = positional(more, 1, "branding logo FILE");
+    let bytes: Buffer;
+    try {
+      bytes = await readFile(file!);
+    } catch (e) {
+      throw new CliError(EXIT.usage, `cannot read ${file}: ${(e as Error).message}`);
+    }
+    // The server reads the type from the bytes; the header is only a hint.
+    return api.send("PUT", "/api/admin/branding/logo", bytes, { "content-type": /\.svg$/i.test(file!) ? "image/svg+xml" : guessMime(file!) });
+  }
+  if (sub === "clear") {
+    const { values } = parse(more, { name: { type: "boolean" }, color: { type: "boolean" }, logo: { type: "boolean" } });
+    const parts = (["name", "color", "logo"] as const).filter((k) => values[k]);
+    return api.call("DELETE", `/api/admin/branding${parts.length ? `?${parts.map((k) => `${k}=true`).join("&")}` : ""}`);
+  }
+  throw new CliError(EXIT.usage, `usage: coreline ${usage}`);
 }
 
 /** Client groups and their members (ADR-0098). What they see is the client site flag of their project's containers. */

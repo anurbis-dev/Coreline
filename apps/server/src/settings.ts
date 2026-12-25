@@ -4,6 +4,7 @@ import type pg from "pg";
 import { appendEvents, inTransaction, notifyEvents, type NewEvent } from "./journal.ts";
 import { DEFAULT_NOTE_MIRROR, checkMirrorShape } from "./review/mirror-config.ts";
 import { checkSharingShape, DEFAULT_CLIENT_SHARING } from "./clients/sharing-setting.ts";
+import { DEFAULT_BRANDING, isBrandingSetting, type BrandingSetting } from "./clients/branding-setting.ts";
 import { isWorkloadModel, type WorkloadModel } from "./people/workload-model.ts";
 import { isTasksModel, type TasksModel } from "./tasks/model.ts";
 import { isMoneyModel, type MoneyModel } from "./money/model.ts";
@@ -115,6 +116,9 @@ export const SETTINGS = {
   // What client accounts see (ADR-0098): shareable containers, their items and the fields clients read. Resolved
   // against the schema on read; anything that no longer qualifies is left out.
   "client.sharing": { default: DEFAULT_CLIENT_SHARING, check: (v) => checkSharingShape(v) === null, hint: "a client sharing configuration (ADR-0098)" },
+  // The client site's branding (ADR-0101): studio name, accent colour and the logo's storage reference. Changed only
+  // through /api/admin/branding (a logo reference must come from an upload); the public part is /api/client/branding.
+  "client.branding": { default: DEFAULT_BRANDING as BrandingSetting, check: isBrandingSetting, hint: "a client branding setting (ADR-0101), set through /api/admin/branding" },
   // An empty list shows every enabled type as a tab, by name: a server with a schema of its own works without it.
   "ui.projectNav": { default: { tabs: [] } as ProjectNav, check: isProjectNav, hint: `{ "tabs": [up to ${MAX_NAV_TABS} distinct entity type keys] }` },
   // A type without an entry gets the client's ranking of its fields (status, links, choices, people, tags).

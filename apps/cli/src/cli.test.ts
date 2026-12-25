@@ -380,6 +380,26 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal((await cli("admin", ["review", "mirror-config", "x"])).code, EXIT.usage);
   });
 
+  test("client site branding (ADR-0101)", async () => {
+    assert.deepEqual((await ok("admin", ["branding", "show"])).branding, { name: null, color: null, colorText: null, logo: null });
+    const set = await ok("admin", ["branding", "set", "--name", "Acme Studio", "--color", "#E4572E"]);
+    assert.deepEqual([set.branding.name, set.branding.color, set.branding.colorText], ["Acme Studio", "#e4572e", "#000000"]);
+    assert.equal((await cli("admin", ["branding", "set", "--color", "orange"])).code, EXIT.invalid);
+    assert.equal((await cli("admin", ["branding", "set"])).code, EXIT.usage);
+    const svg = join(dir, "logo.svg");
+    await writeFile(svg, '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="#e4572e"/></svg>');
+    const logo = await ok("admin", ["branding", "logo", svg]);
+    assert.match(logo.branding.logo, /^\/api\/client\/branding\/logo\/logo-[0-9a-f]{32}\.svg$/);
+    const evil = join(dir, "evil.svg");
+    await writeFile(evil, '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
+    assert.equal((await cli("admin", ["branding", "logo", evil])).code, EXIT.invalid);
+    assert.equal((await cli("admin", ["branding", "logo", join(dir, "missing.png")])).code, EXIT.usage);
+    assert.equal((await cli("ann", ["branding", "set", "--name", "Hacked"])).code, EXIT.auth);
+    assert.equal((await ok("admin", ["branding", "clear", "--logo"])).branding.logo, null);
+    assert.equal((await ok("admin", ["branding", "show"])).branding.name, "Acme Studio");
+    assert.deepEqual((await ok("admin", ["branding", "clear"])).branding, { name: null, color: null, colorText: null, logo: null });
+  });
+
   test("settings and upload limits", async () => {
     const set = await ok("admin", ["settings", "set", "media.originals=delete", "uploads.maxActivePerUser=5"]);
     assert.equal(set.settings["media.originals"], "delete");

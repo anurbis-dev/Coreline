@@ -25,6 +25,7 @@ import { stateCard, waitLabel } from "./ct-client-app.js";
 import { forgetContainer, readContainer, recentContainer, rememberContainer } from "./ct-client-container.js";
 import { clientLive } from "../../lib/client-live.js";
 import { pictureBox } from "./ct-client-home.js";
+import { setTitle } from "../../lib/client-branding.js";
 
 /** Sight's strings through Coreline's i18n (rule 7): `sight.<key>`, else Sight's own English. */
 const sightT = (/** @type {string} */ key, /** @type {Record<string, unknown> | undefined} */ vars) => tOptional(`sight.${key}`, /** @type {any} */ (vars)) ?? undefined;
@@ -208,7 +209,7 @@ export class CtClientReview extends HTMLElement {
       return { listName: recordName(d.types, type, d.container), itemName, fields: f };
     };
     let { listName, itemName, fields } = namesOf(data);
-    document.title = `${itemName} · ${listName} · ${t("client.siteName")}`;
+    setTitle(itemName, listName);
     // Links to other items carry "play through" as it is when they are followed (the toggle rewrites them).
     const hrefOf = (/** @type {any} */ other) => `${clientHref.review(type, id, other.id)}${this.playThrough ? "?all=1" : ""}`;
 
@@ -304,7 +305,7 @@ export class CtClientReview extends HTMLElement {
       at = neighbours(list, item);
       if (!list[at.index]) return this.showPage(t("client.itemGoneTitle"), t("client.itemGoneText"), false, clientHref.container(type, id));
       ({ listName, itemName, fields } = namesOf(fresh));
-      document.title = `${itemName} · ${listName} · ${t("client.siteName")}`;
+      setTitle(itemName, listName);
       titleEl.textContent = itemName;
       titleEl.title = `${listName} · ${itemName}`;
       listNameEl.textContent = listName;
@@ -595,7 +596,7 @@ export class CtClientReview extends HTMLElement {
     // Work still in flight for the page being replaced (a file read) must not mount a player behind this one.
     this.token++;
     this.teardown();
-    document.title = `${title} · ${t("client.siteName")}`;
+    setTitle(title);
     render(
       this,
       h(

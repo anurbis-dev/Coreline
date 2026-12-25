@@ -28,6 +28,7 @@ ct-client-app {
 
 .ct-client__brand {
   display: inline-flex;
+  min-width: 0;
   align-items: baseline;
   gap: var(--ct-space-2);
   color: var(--ct-text);
@@ -36,8 +37,56 @@ ct-client-app {
 }
 
 .ct-client__brand-name {
+  overflow: hidden;
+  min-width: 0;
   font-weight: 700;
   letter-spacing: 0.01em;
+  text-overflow: ellipsis;
+}
+
+/* The studio's logo (ADR-0101): a fixed height, the width from its shape (an SVG with only a viewBox has no size of
+   its own, so a max-height alone would count it as zero wide), letterboxed when wider than the limit. */
+.ct-client__brand-logo {
+  display: block;
+  flex: none;
+  width: auto;
+  max-width: 10rem;
+  height: 1.75rem;
+  object-fit: contain;
+}
+
+/* With a logo: the logo, then the name and "Client review" on one baseline, centred on it. */
+.ct-client__brand:has(.ct-client__brand-logo) {
+  align-items: center;
+}
+
+.ct-client__brand-text {
+  display: inline-flex;
+  min-width: 0;
+  align-items: baseline;
+  gap: var(--ct-space-2);
+}
+
+/* On a bare page (sign-in, invite) the logo stands above the name. */
+.ct-client__brand--bare:has(.ct-client__brand-logo) {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-space-3);
+}
+
+.ct-client__brand--bare .ct-client__brand-logo {
+  max-width: min(15rem, 70vw);
+  height: 4rem;
+}
+
+/* An accent about as dark as the page: primary buttons keep a visible edge. */
+.ct-client-body--accent-faint .ct-button--primary {
+  border-color: var(--ct-text-muted);
+}
+
+/* Branded with an accent: a thin line in it under the header. */
+.ct-client-body--branded .ct-client__header {
+  box-shadow: inset 0 -2px 0 var(--ct-accent);
 }
 
 .ct-client__brand-sub {
@@ -76,7 +125,7 @@ ct-client-app {
   padding: 0 6px;
   border-radius: 999px;
   background: var(--ct-accent);
-  color: #fff;
+  color: var(--ct-accent-text);
   font-size: var(--ct-text-sm);
   line-height: 1.25rem;
   text-align: center;
@@ -759,6 +808,10 @@ ct-client-app {
 
   .ct-client__header .ct-client__brand-sub {
     display: none;
+  }
+
+  .ct-client__header .ct-client__brand-logo {
+    max-width: 6rem;
   }
 
   .ct-client__main {

@@ -11,6 +11,7 @@ import { stateCard, waitLabel } from "./ct-client-app.js";
 import { currentClient, onClientChange } from "./client-session.js";
 import { pictureBox } from "./ct-client-home.js";
 import { clientLive } from "../../lib/client-live.js";
+import { setTitle } from "../../lib/client-branding.js";
 
 /** A container read this recently is reused when stepping between its items (its thumbnails' URLs last hours). */
 const CONTAINER_REUSE_MS = 60_000;
@@ -155,7 +156,7 @@ export class CtClientContainer extends HTMLElement {
    */
   drawPage(type, id, data) {
     const name = recordName(data.types, type, data.container);
-    document.title = `${name} · ${t("client.siteName")}`;
+    setTitle(name);
     const items = /** @type {any[]} */ (data.items ?? []);
     const itemType = items[0]?.type ?? null;
     const playable = itemType ? mediaFieldOf(data.types, itemType) : null;
@@ -211,7 +212,7 @@ export class CtClientContainer extends HTMLElement {
   }
 
   showNotShared() {
-    document.title = `${t("client.notSharedTitle")} · ${t("client.siteName")}`;
+    setTitle(t("client.notSharedTitle"));
     render(this, stateCard({ title: t("client.notSharedTitle"), text: t("client.notSharedText"), actions: [h("a", { class: "ct-button", href: clientHref.home() }, t("client.toHome"))] }));
   }
 }

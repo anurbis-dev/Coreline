@@ -37,6 +37,8 @@ import { PermissionError, type Access, type PermissionService } from "../auth/pe
 import { registerAuthRoutes, sessionCookie } from "./auth-routes.ts";
 import { registerFileRoutes } from "./file-routes.ts";
 import { registerClientRoutes } from "./client-routes.ts";
+import { registerBrandingRoutes } from "./branding-routes.ts";
+import { BrandingError } from "../clients/branding.ts";
 import { ClientError } from "../clients/service.ts";
 import { registerReviewRoutes } from "./review-routes.ts";
 import { ReviewError } from "../review/review.ts";
@@ -206,6 +208,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
       registerFileRoutes(api, { files: deps.files, signedIn, accessOf, schema: () => schemas.get(), pool: deps.pool, requireAdmin });
       registerReviewRoutes(api, { pool: deps.pool, files: deps.files, signedIn, accessOf, schema: () => schemas.get(), reloadSchema: () => schemas.reload(), version: deps.version ?? "dev" });
       registerClientRoutes(api, { pool: deps.pool, auth: deps.auth, perms: deps.perms, secureCookies: deps.secureCookies, signedIn, requireAdmin, schema: () => schemas.get(), ...(deps.files ? { files: deps.files } : {}) });
+      registerBrandingRoutes(api, { pool: deps.pool, requireAdmin, ...(deps.files ? { files: deps.files } : {}) });
       registerPipelineRoutes(api, { pool: deps.pool, pipeline: deps.pipeline ?? new PipelineService(deps.pool), accessOf, requireAdmin, schema: () => schemas.get() });
 
       api.get("/schema", { schema: { querystring: { type: "object", properties: { project: { type: "integer", minimum: 1 } } } } }, async (req) => {
@@ -301,6 +304,8 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
           const r = resolveSharing(await schemas.get(), sharing as ClientSharing);
           if (r.problems.length) throw new SettingsError(`client.sharing: ${r.problems.join("; ")}`);
         }
+        // A logo reference must come from an upload that passed the logo checks (ADR-0101).
+        if (body["client.branding"] !== undefined) throw new SettingsError("client.branding is set through /api/admin/branding (coreline branding)");
         // The task model names schema keys: checked against the schema it will run on (ADR-0058).
         const model = body["tasks.model"];
         if (model !== undefined && model !== null && isTasksModel(model)) {
@@ -1364,6 +1369,7 @@ function sendError(reply: FastifyReply, err: unknown): FastifyReply {
     const code = { 400: "invalid", 404: "not_found" }[err.status] ?? "invalid";
     return reply.code(err.status).send({ error: { code, message: err.message } });
   }
+  if (err instanceof BrandingError) return reply.code(err.status).send({ error: { code: { 400: "invalid", 413: "too_large", 503: "unavailable" }[err.status] ?? "invalid", message: err.message } });
   if (err instanceof ClientError) return reply.code(err.status).send({ error: { code: { 400: "invalid", 404: "not_found", 409: "conflict" }[err.status], message: err.message } });
   if (err instanceof RateError) return reply.code(err.status).send({ error: { code: err.status === 403 ? "forbidden" : err.status === 404 ? "not_found" : err.status === 409 ? "conflict" : "invalid", message: err.message } });
   if (err instanceof ExportBusyError) return reply.code(429).send({ error: { code: "busy", message: err.message } });
@@ -1398,7 +1404,7 @@ function sendError(reply: FastifyReply, err: unknown): FastifyReply {
   // A client account given a role, a studio group or a project membership (ADR-0098): refused by the database.
   if (e.code === "CL001") return reply.code(400).send({ error: { code: "invalid", message: e.message } });
   if (e.validation) return reply.code(400).send({ error: { code: "invalid", message: e.message } });
-  if (e.statusCode && e.statusCode < 500) return reply.code(e.statusCode).send({ error: { code: "bad_request", message: e.message } });
+  if (e.statusCode && e.statusCode < 500) return reply.code(e.statusCode).send({ error: { code: e.statusCode === 413 ? "too_large" : "bad_request", message: e.message } });
   reply.log.error(err);
   return reply.code(500).send({ error: { code: "internal", message: "internal error" } });
 }
