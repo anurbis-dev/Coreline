@@ -6858,6 +6858,105 @@ ct-deck {
   border-bottom-color: var(--ct-accent);
 }
 
+/* A dashboard's own tabs (ADR-0103 slice 3): a quieter row under the dashboards' row; on a phone it scrolls sideways. */
+.ct-dash__pagetabs {
+  display: flex;
+  gap: var(--ct-space-1);
+  align-items: center;
+  padding: var(--ct-space-2) var(--ct-space-4) 0;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.ct-dash__pagetab {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  border-radius: var(--ct-radius);
+}
+
+.ct-dash__pagetab-link {
+  padding: var(--ct-space-1) var(--ct-space-3);
+  color: var(--ct-text-muted);
+  text-decoration: none;
+  white-space: nowrap;
+  border-radius: var(--ct-radius);
+  min-height: 2rem;
+  display: inline-flex;
+  align-items: center;
+}
+
+.ct-dash__pagetab-link:hover,
+.ct-dash__pagetab-link:focus-visible {
+  color: var(--ct-text);
+  background: var(--ct-hover-bg);
+}
+
+.ct-dash__pagetab--active {
+  background: var(--ct-row-selected);
+}
+
+.ct-dash__pagetab--active .ct-dash__pagetab-link {
+  color: var(--ct-text);
+  font-weight: 600;
+}
+
+.ct-dash__pagetab-menu {
+  margin-left: calc(-1 * var(--ct-space-2));
+}
+
+/* "Pages…": the pins in their order, and the dashboard each role lands on. */
+.ct-dash-pages__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: var(--ct-space-1);
+}
+
+.ct-dash-pages__row {
+  display: flex;
+  align-items: center;
+  gap: var(--ct-space-1);
+}
+
+.ct-dash-pages__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ct-dash-pages__add,
+.ct-dash-pages__where {
+  display: flex;
+  gap: var(--ct-space-2);
+  align-items: center;
+  margin-top: var(--ct-space-2);
+  flex-wrap: wrap;
+}
+
+.ct-dash-pages__where {
+  margin-top: 0;
+}
+
+.ct-dash-pages__add .ct-input {
+  flex: 1;
+  min-width: 10rem;
+}
+
+@media (max-width: 40rem) {
+  .ct-dash__tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+  }
+
+  .ct-dash__tab {
+    white-space: nowrap;
+  }
+}
+
 /* Phones: one column in reading order, cards as tall as their content; arranging needs a wider screen. */
 @media (max-width: 40rem) {
   .ct-dash__grid {

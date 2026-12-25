@@ -658,6 +658,7 @@ export async function renderRoles(el) {
             role.abilities?.includes("project_views") ? h("span", { class: "ct-badge", title: t("admin.abilityProjectViewsHint") }, t("admin.abilityProjectViewsBadge")) : null,
             role.abilities?.includes("project_layouts") ? h("span", { class: "ct-badge", title: t("admin.abilityProjectLayoutsHint") }, t("admin.abilityProjectLayoutsBadge")) : null,
             role.abilities?.includes("finance") ? h("span", { class: "ct-badge", title: t("admin.abilityFinanceHint") }, t("admin.abilityFinanceBadge")) : null,
+            role.abilities?.includes("project_dashboards") ? h("span", { class: "ct-badge", title: t("admin.abilityProjectDashboardsHint") }, t("admin.abilityProjectDashboardsBadge")) : null,
           ),
           role.builtin
             ? h("p", { class: "ct-muted" }, t("admin.builtinRoleHint"))
@@ -713,12 +714,20 @@ function editRole(role, roles, schema) {
       { key: "projectViews", label: t("admin.abilityProjectViews"), hint: t("admin.abilityProjectViewsHint"), type: "checkbox", value: role?.abilities?.includes("project_views") ?? false },
       { key: "projectLayouts", label: t("admin.abilityProjectLayouts"), hint: t("admin.abilityProjectLayoutsHint"), type: "checkbox", value: role?.abilities?.includes("project_layouts") ?? false },
       { key: "finance", label: t("admin.abilityFinance"), hint: t("admin.abilityFinanceHint"), type: "checkbox", value: role?.abilities?.includes("finance") ?? false },
+      { key: "projectDashboards", label: t("admin.abilityProjectDashboards"), hint: t("admin.abilityProjectDashboardsHint"), type: "checkbox", value: role?.abilities?.includes("project_dashboards") ?? false },
     ],
     submit: (v) => {
       if (!role && roles.some((r) => r.key === v.key.trim())) throw new FormError(t("admin.keyTaken"));
       // Abilities this screen does not know stay as they are.
-      const others = (role?.abilities ?? []).filter((a) => a !== "project_views" && a !== "project_layouts" && a !== "finance");
-      const abilities = [...others, ...(v.projectViews ? ["project_views"] : []), ...(v.projectLayouts ? ["project_layouts"] : []), ...(v.finance ? ["finance"] : [])];
+      const known = ["project_views", "project_layouts", "finance", "project_dashboards"];
+      const others = (role?.abilities ?? []).filter((a) => !known.includes(a));
+      const abilities = [
+        ...others,
+        ...(v.projectViews ? ["project_views"] : []),
+        ...(v.projectLayouts ? ["project_layouts"] : []),
+        ...(v.finance ? ["finance"] : []),
+        ...(v.projectDashboards ? ["project_dashboards"] : []),
+      ];
       return api("PUT", `/admin/roles/${role?.key ?? v.key.trim()}`, { name: v.name, rules: v.rules, abilities });
     },
   });

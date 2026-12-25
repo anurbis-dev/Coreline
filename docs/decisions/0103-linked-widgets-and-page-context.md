@@ -226,3 +226,123 @@ them. Editing the widget's settings stays desktop-only; reading and cell edits w
 
 `coreline dashboards show ID --data --widget KEY [--cursor C]` reads one widget (a grid's next page with the cursor of
 the last answer), with the same composition as the page.
+
+## Amendment: slice 3, page structure (2026-12-25)
+
+The roadmap's slice 3 as built, with two refinements of what the roadmap said: pins live in the new slot table, not in
+the navigation settings, and the overview keeps an address of its own so a default dashboard can be the landing page.
+
+### Tabs inside a dashboard
+
+```json
+{ "widgets": [ ... ],
+  "tabs": [ { "key": "delivery", "title": "Delivery", "widgets": ["shots_by_status", "late_shots"] },
+            { "key": "lighting", "title": "Lighting", "widgets": ["lgt_tasks"] } ] }
+```
+
+- `tabs` is optional; without it a dashboard is one page, as before. With it: 1–10 tabs; a key as a type key
+  (`^[a-z][a-z0-9_]{0,39}$`), distinct; a title of 1–80 characters; every widget of the dashboard in exactly one tab
+  (no widget outside a tab, none in two). The grid places stay per widget: each tab is its own 12-column grid.
+- **Limits.** At most 20 widgets per tab (and per dashboard without tabs), at most 10 tabs, a definition of at most
+  256 KB (it was 64 KB for 20 widgets). The page reads only the open tab, in one `read-many`, and subscribes only to
+  the open tab's types, so the read budget of ADR-0074 (one `read-many` of at most 20 reads, measured with 12) is
+  unchanged by the number of tabs. A cap per dashboard instead would have made tabs pointless; a larger cap per tab
+  would have widened the measured budget.
+- **Linked widgets work within a tab**: a follower's source must be in the follower's tab (checked on save, 400). A
+  selection is a page's state, and a source on a tab not drawn could not be chosen.
+- **The address**: `?tab=<key>` (the first tab when absent or unknown); `?sel=` keeps the selections of the open tab
+  only, so switching tabs clears them.
+- **Per reader** (rule 3): `readerDefinition` cuts each tab's list to the widgets the reader gets. A tab whose stored
+  widgets are all left out for the reader is left out (its title may name what they cannot see); a tab that is empty
+  in storage stays (its owner just made it). A save by someone who cannot see some widgets keeps those widgets in
+  their stored tab; if the saver removed that tab, it comes back at the end with only the kept widgets.
+- **Editing** (owner or administrator, desktop): "Add tab", and per tab rename, move left or right and delete (a tab
+  with widgets asks first; its widgets go with it). A widget moves to another tab from its card menu ("Move to tab"),
+  where it is placed after that tab's widgets; a follow that would cross tabs is dropped from the moved widget and
+  from its followers, said in the confirmation. The first "Add tab" turns the page into two tabs: the widgets so far
+  form the first one.
+- **Phones**: the tab row scrolls sideways; reading and switching tabs work; editing tabs is desktop-only.
+
+### Pins and default dashboards: table `dashboard_slots` (migration 0047)
+
+```sql
+CREATE TABLE dashboard_slots (
+  id           bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  kind         text   NOT NULL CHECK (kind IN ('pin', 'default')),
+  project_id   bigint,          -- null: the studio (the top bar; pins and defaults of every project)
+  role_id      bigint REFERENCES roles (id) ON DELETE CASCADE,          -- defaults only; null: everyone
+  dashboard_id bigint NOT NULL REFERENCES dashboards (id) ON DELETE CASCADE,
+  position     integer NOT NULL DEFAULT 0,                             -- pins: the order in the bar
+  set_by       bigint REFERENCES users (id) ON DELETE SET NULL,
+  set_at       timestamptz NOT NULL DEFAULT now(),
+  CHECK (kind = 'default' OR role_id IS NULL)
+);
+-- one default per (project, role); a dashboard pinned once per place
+CREATE UNIQUE INDEX dashboard_slots_default ON dashboard_slots (coalesce(project_id, 0), coalesce(role_id, 0)) WHERE kind = 'default';
+CREATE UNIQUE INDEX dashboard_slots_pin ON dashboard_slots (dashboard_id, coalesce(project_id, 0)) WHERE kind = 'pin';
+```
+
+- **Why a table for pins too** (the roadmap said the navigation setting): a dashboard id in a settings JSON dangles
+  when the dashboard is deleted (ADR-0065 refused settings for that reason), settings are administrator-only, and
+  `ui.projectNav` is one order for every project while most dashboards belong to one project. A slot row goes with its
+  dashboard by cascade, so a deleted dashboard never leaves a dead tab, and a project lead can pin into their project.
+  `ui.projectNav` keeps ordering the type tabs; pins come right after the project's first tab (Overview), in their
+  `position` order.
+- **Where a pin shows.** A studio dashboard pinned with no project: the top bar, after "Dashboards". A dashboard of one
+  project: that project's bar (the slot's project must be the dashboard's). A dashboard of every project: one
+  project's bar (slot project), or every project's bar (no project). At most 6 pins per place.
+- **A default dashboard** is a slot (project or every project, role or everyone) → a project dashboard (of that
+  project or of every project; a slot of every project needs a dashboard of every project). Entering a project
+  (`/projects/:id`) opens the reader's default dashboard; without one, the overview, as before. The overview keeps its
+  own address, `/projects/:id/dashboards`, which the Overview tab links to, so a landing dashboard never hides it.
+  Candidates resolve as ADR-0065: this project's slots before every project's, a role's before everyone's, roles by
+  key; the first the reader may see wins.
+- **What a reader without access sees: nothing.** Pins and defaults are resolved per reader with the dashboards'
+  own visibility (owner, shared, roles, the project visible) and the record context: a pin or default whose dashboard
+  the reader may not see, or that is about a record (it has no record there), is skipped, so no reader ever gets a
+  tab that opens on "does not exist". A private dashboard cannot be pinned or made a default (400), since it would
+  show to its owner only; one made private later stays in its slots and shows to whoever still sees it.
+- **Who may set them**: administrators and holders of the new role ability `project_dashboards` (ADR-0065's
+  abilities): held in a project, that project's pins and defaults; held studio-wide, also the slots of every project
+  and the top bar's pins. Holders of the built-in Administrator role in a project count there, as for default views.
+  The dashboard must be visible to the person setting it.
+- **Journal** (rule 2): every pin, move, unpin, set and clear writes an `_dashboard` event on the dashboard concerned
+  in the same transaction: `changes.pin: [old | null, new | null]` (`{ project, position }`) or
+  `changes.default: [old slot | null, new slot | null]` (`{ project, role }`); replacing a default writes one event on
+  each dashboard, as ADR-0065 does for views. Deleting a dashboard frees its slots by cascade, recorded by its own
+  delete event.
+- **Not live** (rule 5, as ADR-0065): the bars read their pins when they are drawn for a project and when the app
+  starts; a change shows on the next navigation, and the page that made it redraws at once.
+
+### API
+
+- `GET /api/dashboards/nav?project=P` (no project: the studio): `{ pins: [{ id, name, project }], landing: { dashboard,
+  name, role, project } | null, canManage }` for the reader, one statement for the pins and one for the defaults.
+- `GET /api/dashboards/slots?project=P` (managers; no project: the studio's slots): every pin and default of that
+  place with the roles to choose from; a private dashboard of someone else is listed without its name.
+- `PUT /api/dashboards/:id/pin { project, position? }` pins or moves; `DELETE /api/dashboards/:id/pin?project=P`
+  unpins. `PUT /api/dashboard-defaults { project, role, dashboard }` sets a slot; `dashboard: null` clears it.
+
+### Web
+
+- Dashboard page: a second row of tabs under the dashboards' tabs when the dashboard has tabs; in edit mode "Add tab"
+  and each tab's menu. Toolbar for managers (desktop): "Pin to bar" / "Unpin" on a dashboard, and "Pages…" on the
+  project's dashboards (pins with order and unpin, and the landing dashboard per role) or the studio's (top bar pins).
+  Every action shows its progress and its refusal in the dialog; nothing is said saved before the server answers.
+- Project bar: pinned dashboards after Overview; top bar: pinned studio dashboards after Dashboards (icon and name;
+  on a phone the bar scrolls as it does today).
+
+### CLI (ADR-0012)
+
+`coreline dashboards show ID [--tab KEY] [--data]` (with tabs, `--data` reads the open tab only);
+`dashboards tabs ID`, `dashboards tab add ID --title T [--key K]`, `tab rename ID KEY --title T`,
+`tab remove ID KEY`, `tab move ID KEY --left|--right`, `tab widget ID WIDGET --to KEY`;
+`dashboards nav [--project ID]`, `dashboards pin ID [--project ID] [--position N]`, `dashboards unpin ID [--project ID]`,
+`dashboards slots [--project ID]`, `dashboards default set ID [--project ID] [--role KEY]`,
+`dashboards default clear [--project ID] [--role KEY]`; `roles set KEY ... --abilities project_dashboards`.
+
+### Migration
+
+0047 is additive (one table, three indexes; no existing row changes), so it is instant and needs no backfill; the
+usual backup before migrating applies (`deploy/backup.sh`, deploy/README.md). Tested on a copy of a populated database (recorded in the
+PR).

@@ -1395,6 +1395,40 @@ describe("coreline tasks on the starter setup (ADR-0059)", { skip: skipWithoutDb
     assert.deepEqual((await cli(["dashboards", "list", "--studio"])).dashboards, []);
   });
 
+  test("dashboards: tabs, pins and default dashboards (ADR-0103 slice 3)", async () => {
+    const chart = { key: "by_status", display: "bar", read: "aggregate", type: "task", body: { type: "task", groupBy: ["status"], aggregates: [{ op: "count" }] } };
+    const kpi = { key: "count", display: "kpi", read: "aggregate", type: "task", body: { type: "task", aggregates: [{ op: "count" }] } };
+    const file = join(dir, "tabs.json");
+    await writeFile(file, JSON.stringify({ widgets: [chart, kpi] }));
+    const d = await cli(["dashboards", "create", "--name", "Tabs", "--project", String(ids.project), "--shared", file]);
+    const added = await cli(["dashboards", "tab", "add", String(d.id), "--title", "Numbers"]);
+    assert.equal(added.added, "numbers");
+    assert.deepEqual(added.tabs.map((t: { key: string; widgets: string[] }) => [t.key, t.widgets]), [["main", ["by_status", "count"]], ["numbers", []]]);
+    const moved = await cli(["dashboards", "tab", "widget", String(d.id), "count", "--to", "numbers"]);
+    assert.deepEqual(moved.tabs.map((t: { widgets: string[] }) => t.widgets), [["by_status"], ["count"]]);
+    await cli(["dashboards", "tab", "rename", String(d.id), "main", "--title", "Charts"]);
+    await cli(["dashboards", "tab", "move", String(d.id), "numbers", "--left"]);
+    assert.deepEqual((await cli(["dashboards", "tabs", String(d.id)])).tabs.map((t: { title: string }) => t.title), ["Numbers", "Charts"]);
+    // --data reads the open tab only: the first, or the one asked for.
+    assert.deepEqual(Object.keys((await cli(["dashboards", "show", String(d.id), "--data"])).data), ["count"]);
+    const charts = await cli(["dashboards", "show", String(d.id), "--tab", "main", "--data"]);
+    assert.deepEqual([charts.tab, Object.keys(charts.data)], ["main", ["by_status"]]);
+    await assert.rejects(cli(["dashboards", "show", String(d.id), "--tab", "nope"]), /no tab \\"nope\\"/);
+    await assert.rejects(cli(["dashboards", "tab", "widget", String(d.id), "count", "--to", "nope"]), /no tab \\"nope\\"/);
+    // Pins and the landing dashboard.
+    assert.equal((await cli(["dashboards", "pin", String(d.id), "--project", String(ids.project)])).position, 0);
+    assert.deepEqual((await cli(["dashboards", "nav", "--project", String(ids.project)])).pins.map((p: { name: string }) => p.name), ["Tabs"]);
+    assert.equal((await cli(["dashboards", "slots", "--project", String(ids.project)])).pins[0].dashboard.id, d.id);
+    assert.deepEqual(await cli(["dashboards", "unpin", String(d.id), "--project", String(ids.project)]), { unpinned: d.id, project: ids.project });
+    await cli(["dashboards", "default", "set", String(d.id), "--project", String(ids.project)]);
+    assert.equal((await cli(["dashboards", "nav", "--project", String(ids.project)])).landing.dashboard, d.id);
+    await cli(["dashboards", "default", "clear", "--project", String(ids.project)]);
+    assert.equal((await cli(["dashboards", "nav", "--project", String(ids.project)])).landing, null);
+    await cli(["dashboards", "tab", "remove", String(d.id), "numbers"]);
+    assert.deepEqual((await cli(["dashboards", "tabs", String(d.id)])).tabs.map((t: { key: string }) => t.key), ["main"]);
+    await cli(["dashboards", "delete", String(d.id)]);
+  });
+
   test("records related to a task, and its rolled-up activity (ADR-0062)", async () => {
     // Its time logs; task b waits for it, but a dependency is not a part of the task.
     assert.deepEqual((await cli(["related", "task", String(ids.a)])).records.map((r: { type: string }) => r.type), ["time_log", "time_log"]);

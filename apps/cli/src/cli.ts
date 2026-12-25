@@ -6,7 +6,7 @@ import { dirname } from "node:path";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { WebSocket } from "ws";
-import { parseTree, treeNodeCondition, addDays, addWorkdaysTo, dayNumber, LINK_KINDS, linkHolds, PLAIN_TERM, termsById, type Span, withTerm, type LinkKind, availablePlugins, holidaySet, edlRows, enabledPlugins, joinAll, joinPause, parseCsv, parseEdl, PathError, pauseAt, shiftWorkdays, splitAt, type DayRange, type SoftwareDef, type SplitDates, widgetReadBody, linkedReadBody, typesLookup, type LinkWidget, type FieldInfo, parseDuration as parseDurationText } from "@coreline/shared";
+import { parseTree, treeNodeCondition, addDays, addWorkdaysTo, dayNumber, LINK_KINDS, linkHolds, PLAIN_TERM, termsById, type Span, withTerm, type LinkKind, availablePlugins, holidaySet, edlRows, enabledPlugins, joinAll, joinPause, parseCsv, parseEdl, PathError, pauseAt, shiftWorkdays, splitAt, type DayRange, type SoftwareDef, type SplitDates, widgetReadBody, linkedReadBody, typesLookup, type LinkWidget, type FieldInfo, parseDuration as parseDurationText, openTab, tabsOf, addTab, renameTab, removeTab, moveTab, moveWidgetToTab, TabEditError, type TabbedDefinition } from "@coreline/shared";
 import { envVar, makeFolders, nextWorkFile, publishFile, TargetExistsError, type ApiCall } from "@coreline/shared/node";
 
 export const EXIT = { ok: 0, usage: 1, auth: 2, notFound: 3, conflict: 4, invalid: 5, server: 6 } as const;
@@ -161,13 +161,19 @@ Feeds        feeds show [--type T] [--project ID]      (activity feed rules per 
 Overview     overview PROJECT                          (ADR-0062: the project's overview widgets with their data, one request)
              overview PROJECT --set FILE|- | --reset   (ADR-0063: the project's own widget list, such as charts; --reset: the studio's)
 Dashboards   dashboards list --project ID | --studio [--context TYPE]   (ADR-0074: pages of widgets you may see; --context: pages about a TYPE record, ADR-0103)
-             dashboards show ID [--project ID] [--data [--sel KEY:VALUE]... [--record TYPE:ID] [--widget KEY [--cursor C]]]
-                                                       (--data: every widget's answer, one read-many; --project: the project to read in;
+             dashboards show ID [--project ID] [--tab KEY] [--data [--sel KEY:VALUE]... [--record TYPE:ID] [--widget KEY [--cursor C]]]
+                                                       (--data: every widget's answer of the open tab, one read-many; --project: the project to read in;
                                                         --sel: a source's selection, a row id or a segment's JSON value; --record: the page's record;
                                                         --widget: that widget only; --cursor: a grid's next page, from its last answer's nextCursor)
              dashboards create --name N (--project ID | --all-projects | --studio) [--shared | --role KEY...] FILE|-
              dashboards update ID [--name N] [--shared | --private | --role KEY...] [--version N] [FILE|-]
-             dashboards delete ID                      (FILE: { "widgets": [...] }, widgets as in the overview with grid and options)
+             dashboards delete ID                      (FILE: { "widgets": [...], "tabs"?: [{ "key", "title", "widgets": [keys] }] }, widgets as in the overview with grid and options)
+             dashboards tabs ID | dashboards tab add ID --title T [--key K] | tab rename ID KEY --title T | tab remove ID KEY
+             dashboards tab move ID KEY --left|--right | tab widget ID WIDGET --to KEY   (tabs inside a dashboard, ADR-0103)
+             dashboards nav [--project ID]             (your pins and landing dashboard there; no project: the top bar)
+             dashboards pin ID [--project ID] [--position N] | dashboards unpin ID [--project ID]   (project_dashboards ability)
+             dashboards slots [--project ID]           (every pin and default there; no project: the studio's)
+             dashboards default set ID [--project ID] [--role KEY] | dashboards default clear [--project ID] [--role KEY]
              read-many FILE|-                          ({ "requests": [{ "key", "read": query|count|aggregate|group-counts|columns|activity|members|view|workload, "body" }] })
 Journal      journal [--actor LOGIN|ID] [--type T [--id N]] [--project ID] [--op OP] [--from ISO] [--to ISO]
                      [--limit N] [--before CURSOR]   (admin; every event as stored, newest first; T may be _schema,
@@ -203,7 +209,7 @@ Clients      clients list | clients create LOGIN --name N [--email E]   (ADR-009
              client-groups add ID LOGIN|ID | remove ID LOGIN|ID   (client accounts only)
              client-feedback list TYPE ID   (ADR-0099; per item of a shared container: the client decision and client notes)
              client-feedback show TYPE ID | reply TYPE ID --text T [--reply-to NOTE_ID] [--group GROUP_ID] [--attach FILE]   (a client-visible reply; show lists client drawings with their frame, and a 3D note's view: camera, hidden meshes, explode, pose)
-             roles list | roles set KEY --name N --rules JSON|@FILE [--abilities project_views,project_layouts|none]
+             roles list | roles set KEY --name N --rules JSON|@FILE [--abilities project_views,project_layouts,project_dashboards|none]
              roles assign KEY (--user ID | --group KEY) [--project ID] [--remove]
              roles import FILE|-                       (templates/roles.json: { "format": "coreline-roles", "roles": { KEY: { name, rules, abilities? } } })
 Pipeline     pipeline show [--project ID] [--effective] [--version N] | pipeline history   (the project configuration, ADR-0051)
@@ -1125,8 +1131,21 @@ async function dashboards(rest: string[], io: Io): Promise<unknown> {
     record: { type: "string" },
     widget: { type: "string" },
     cursor: { type: "string" },
+    tab: { type: "string" },
+    title: { type: "string" },
+    key: { type: "string" },
+    left: { type: "boolean" },
+    right: { type: "boolean" },
+    to: { type: "string" },
+    position: { type: "string" },
   });
   const api = await client(io);
+  const place = () => (values.project !== undefined ? `?project=${int(values.project, "--project")}` : "");
+  const projectOrNull = () => (values.project !== undefined ? int(values.project, "--project") : null);
+  const position = (v: string) => {
+    if (!/^\d{1,3}$/.test(v)) throw new CliError(EXIT.usage, `--position ${v}: expected 0 or more`);
+    return Number(v);
+  };
   const visibility = (): Record<string, unknown> => {
     const picked = [values.shared, values.private, values.role?.length].filter(Boolean).length;
     if (picked > 1) throw new CliError(EXIT.usage, "--shared, --private and --role do not go together");
@@ -1149,7 +1168,11 @@ async function dashboards(rest: string[], io: Io): Promise<unknown> {
       const [id] = need(positionals, 1, "dashboards show ID [--project ID] [--data [--sel KEY:VALUE]... [--record TYPE:ID] [--widget KEY [--cursor C]]]");
       const project = values.project ? int(values.project, "--project") : undefined;
       type Widget = LinkWidget & { title?: string; titleKey?: string };
-      const d = (await api.call("GET", `/api/dashboards/${int(id, "ID")}${project ? `?project=${project}` : ""}`)) as { scope: string; project: number | null; definition: { widgets: Widget[] } };
+      const d = (await api.call("GET", `/api/dashboards/${int(id, "ID")}${project ? `?project=${project}` : ""}`)) as { scope: string; project: number | null; definition: { widgets: Widget[]; tabs?: unknown } };
+      // Tabs (ADR-0103 slice 3): the page reads its open tab only, and so does --data.
+      const tabs = tabsOf(d.definition);
+      if (values.tab !== undefined && !tabs.some((t) => t.key === values.tab)) throw new CliError(EXIT.usage, `no tab "${values.tab}" on this dashboard${tabs.length ? ` (tabs: ${tabs.map((t) => t.key).join(", ")})` : ""}`);
+      const open = openTab(d.definition, values.tab);
       if (!values.data) {
         if (values.sel?.length || values.record || values.widget || values.cursor) throw new CliError(EXIT.usage, "--sel, --record, --widget and --cursor go with --data");
         return d;
@@ -1158,11 +1181,11 @@ async function dashboards(rest: string[], io: Io): Promise<unknown> {
       const where = d.project ?? project;
       if (d.scope === "project" && where === undefined) throw new CliError(EXIT.usage, "this dashboard is for every project: --data needs --project ID");
       const { selection, record } = pageSelection(values.sel ?? [], values.record);
-      const widgets = d.definition.widgets;
+      const widgets = open.widgets;
       // One widget (ADR-0103 slice 2): a grid's next page with the cursor of its last answer.
       if (values.cursor && !values.widget) throw new CliError(EXIT.usage, "--cursor goes with --widget KEY");
       const only = values.widget ? widgets.find((w) => w.key === values.widget) : undefined;
-      if (values.widget && !only) throw new CliError(EXIT.usage, `no widget "${values.widget}" on this dashboard (or not one you may see)`);
+      if (values.widget && !only) throw new CliError(EXIT.usage, `no widget "${values.widget}" on this ${open.tab ? `tab ("${open.tab.key}")` : "dashboard"} (or not one you may see)`);
       if (values.cursor && only?.read !== "query") throw new CliError(EXIT.usage, "--cursor pages a grid widget set up in place (read: query)");
       // Linked widgets (ADR-0103) need the reader's fields to build a follower's condition.
       const linked = widgets.some((w) => w.follow);
@@ -1178,12 +1201,86 @@ async function dashboards(rest: string[], io: Io): Promise<unknown> {
         if (r.ok) requests.push({ key: w.key, read: w.read, body: values.cursor ? { ...r.body, cursor: values.cursor } : r.body });
         else waiting[w.key] = r.wait === "selection" ? { waiting: "selection", source: r.source } : { waiting: "record" };
       }
-      if (!requests.length) return { ...d, data: waiting };
+      const opened = open.tab ? { tab: open.tab.key } : {};
+      if (!requests.length) return { ...d, ...opened, data: waiting };
       const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
       const { results } = (await api.call("POST", "/api/read-many", { ...(d.scope === "project" ? { project: where } : {}), ...(timeZone ? { timeZone } : {}), requests })) as {
         results: Record<string, unknown>;
       };
-      return { ...d, data: { ...waiting, ...results } };
+      return { ...d, ...opened, data: { ...waiting, ...results } };
+    }
+    case "tabs": {
+      const [id] = need(positionals, 1, "dashboards tabs ID");
+      const d = (await api.call("GET", `/api/dashboards/${int(id, "ID")}`)) as { definition: TabbedDefinition };
+      return { tabs: tabsOf(d.definition) };
+    }
+    case "tab": {
+      // Edits of the tab list (ADR-0103 slice 3): read, change with the shared helpers, save with the version.
+      const [action, id, arg] = positionals;
+      const usage = "dashboards tab add ID --title T [--key K] | rename ID KEY --title T | remove ID KEY | move ID KEY --left|--right | widget ID WIDGET --to KEY";
+      if (!action || !id) throw new CliError(EXIT.usage, usage);
+      const d = (await api.call("GET", `/api/dashboards/${int(id, "ID")}`)) as { version: number; definition: TabbedDefinition };
+      let definition: TabbedDefinition;
+      const extra: Record<string, unknown> = {};
+      try {
+        switch (action) {
+          case "add": {
+            if (!values.title) throw new CliError(EXIT.usage, "dashboards tab add ID --title T [--key K]");
+            const r = addTab(d.definition, values.title, "Main", values.key);
+            definition = r.definition;
+            extra.added = r.key;
+            break;
+          }
+          case "rename":
+            if (!arg || !values.title) throw new CliError(EXIT.usage, "dashboards tab rename ID KEY --title T");
+            definition = renameTab(d.definition, arg, values.title);
+            break;
+          case "remove":
+            if (!arg) throw new CliError(EXIT.usage, "dashboards tab remove ID KEY");
+            definition = removeTab(d.definition, arg);
+            break;
+          case "move":
+            if (!arg || values.left === values.right) throw new CliError(EXIT.usage, "dashboards tab move ID KEY --left|--right");
+            definition = moveTab(d.definition, arg, values.left ? -1 : 1);
+            break;
+          case "widget": {
+            if (!arg || !values.to) throw new CliError(EXIT.usage, "dashboards tab widget ID WIDGET --to KEY");
+            const r = moveWidgetToTab(d.definition, arg, values.to);
+            definition = r.definition;
+            if (r.unlinked.length) extra.unlinked = r.unlinked;
+            break;
+          }
+          default:
+            throw new CliError(EXIT.usage, usage);
+        }
+      } catch (e) {
+        if (e instanceof TabEditError) throw new CliError(EXIT.usage, e.message);
+        throw e;
+      }
+      const saved = (await api.call("PATCH", `/api/dashboards/${int(id, "ID")}`, { definition, version: d.version })) as { definition: TabbedDefinition };
+      return { tabs: tabsOf(saved.definition), ...extra };
+    }
+    case "nav":
+      return api.call("GET", `/api/dashboards/nav${place()}`);
+    case "slots":
+      return api.call("GET", `/api/dashboards/slots${place()}`);
+    case "pin": {
+      const [id] = need(positionals, 1, "dashboards pin ID [--project ID] [--position N]");
+      return api.call("PUT", `/api/dashboards/${int(id, "ID")}/pin`, { project: projectOrNull(), ...(values.position !== undefined ? { position: position(values.position) } : {}) });
+    }
+    case "unpin": {
+      const [id] = need(positionals, 1, "dashboards unpin ID [--project ID]");
+      await api.call("DELETE", `/api/dashboards/${int(id, "ID")}/pin${place()}`);
+      return { unpinned: Number(id), project: projectOrNull() };
+    }
+    case "default": {
+      const [action, id] = positionals;
+      if (action === "set") {
+        if (!id) throw new CliError(EXIT.usage, "dashboards default set ID [--project ID] [--role KEY]");
+        return api.call("PUT", "/api/dashboard-defaults", { project: projectOrNull(), role: values.role?.[0] ?? null, dashboard: int(id, "ID") });
+      }
+      if (action === "clear") return api.call("PUT", "/api/dashboard-defaults", { project: projectOrNull(), role: values.role?.[0] ?? null, dashboard: null });
+      throw new CliError(EXIT.usage, "dashboards default set ID [--project ID] [--role KEY] | dashboards default clear [--project ID] [--role KEY]");
     }
     case "create": {
       const [file] = need(positionals, 1, "dashboards create --name N (--project ID | --all-projects | --studio) [--shared | --role KEY...] FILE|-");
@@ -1214,7 +1311,7 @@ async function dashboards(rest: string[], io: Io): Promise<unknown> {
       return { deleted: Number(id) };
     }
     default:
-      throw new CliError(EXIT.usage, "dashboards list | show | create | update | delete");
+      throw new CliError(EXIT.usage, "dashboards list | show | create | update | delete | tabs | tab | nav | pin | unpin | slots | default");
   }
 }
 

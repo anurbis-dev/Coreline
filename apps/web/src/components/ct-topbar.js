@@ -24,6 +24,7 @@ import { readPersonal, writePersonal } from "../lib/personal-storage.js";
 import { entityType, loadSchema } from "../lib/schema.js";
 import { loadTheme, saveTheme, schemeOf, switchScheme } from "../lib/theme.js";
 import { loadUiSettings, projectNavOf, uiSettings, workloadModelOf } from "../lib/ui-settings.js";
+import { loadNav, onNavChange } from "../lib/dashboard-nav.js";
 import { holdsFinance, moneyModelOf } from "../lib/money.js";
 import { currentUser, onSessionChange, signOut } from "../lib/session.js";
 import { iconButton } from "../ui/controls.js";
@@ -206,7 +207,7 @@ export class CtTopbar extends HTMLElement {
   stopTasks = null;
   /**
    * What the project bar was last built from; the same inputs again only move the highlight.
-   * @type {{ projectId: number, schema: unknown, ui: unknown, name: string, admin: boolean, current: unknown, overviewHref: string | null } | null}
+   * @type {{ projectId: number, schema: unknown, ui: unknown, name: string, admin: boolean, current: unknown, overviewHref: string | null, budgetHref?: string | null, pinKey?: string } | null}
    */
   projectDrawn = null;
   /** The project whose banner is watched, as `id:withBanner`, and how to stop. */
@@ -223,6 +224,16 @@ export class CtTopbar extends HTMLElement {
   onNames = () => void this.drawProject();
   /** Whether the reader has the workload page. */
   workload = false;
+  /** Studio dashboards pinned into the top bar for this reader (ADR-0103 slice 3). @type {import("../lib/dashboard-nav.js").NavPin[]} */
+  topPins = [];
+  /** The slots changed here: both bars read their pins again. */
+  onNav = () => {
+    this.projectDrawn = null;
+    void this.loadTopPins();
+    void this.drawProject();
+  };
+  /** @type {(() => void) | null} */
+  stopNav = null;
   /** Whether the reader holds the finance ability (ADR-0088): rates in the user menu, the project's budget tab. */
   finance = false;
   onUiSettings = () => {
@@ -253,7 +264,20 @@ export class CtTopbar extends HTMLElement {
     marksEvents.addEventListener(MARKS_EVENT, this.onMarks);
     realtime.keepOpen = true;
     realtime.connect();
+    this.stopNav = onNavChange(this.onNav);
     void this.start();
+  }
+
+  /** The top bar's pins; without them (a failed read) the bar keeps its fixed links. */
+  async loadTopPins() {
+    try {
+      const nav = await loadNav(null);
+      const same = JSON.stringify(nav.pins) === JSON.stringify(this.topPins);
+      this.topPins = nav.pins;
+      if (!same) void loadSchema().then((schema) => this.drawGlobal(schema), () => this.drawGlobal());
+    } catch {
+      // Asked again on the next change.
+    }
   }
 
   disconnectedCallback() {
@@ -268,6 +292,8 @@ export class CtTopbar extends HTMLElement {
     this.projectDrawn = null;
     this.stopTasks?.();
     this.stopTasks = null;
+    this.stopNav?.();
+    this.stopNav = null;
   }
 
   async start() {
@@ -289,6 +315,7 @@ export class CtTopbar extends HTMLElement {
     } catch {
       // Without data the bar keeps its fixed links; pages show their own errors.
     }
+    void this.loadTopPins();
     void this.update();
   }
 
@@ -341,6 +368,8 @@ export class CtTopbar extends HTMLElement {
           this.workload ? this.navLink("/workload", "activity", t("nav.workload")) : null,
           // Studio dashboards (ADR-0074): every signed-in user may keep their own.
           this.navLink("/dashboards", "layout", t("nav.dashboards")),
+          // Studio dashboards pinned into the top bar (ADR-0103 slice 3), only those this reader may open.
+          ...this.topPins.map((p) => this.navLink(`/dashboards/${p.id}`, "layout", p.name)),
           studio.length
             ? h(
                 "button",
@@ -462,7 +491,7 @@ export class CtTopbar extends HTMLElement {
       return;
     }
     try {
-      const [schema, ui] = await Promise.all([loadSchema(projectId), loadUiSettings()]);
+      const [schema, ui, nav] = await Promise.all([loadSchema(projectId), loadUiSettings(), loadNav(projectId).catch(() => null)]);
       if (path !== location.pathname) return;
       links.setTypes(schema.entityTypes);
       const { tabs, more } = projectTabs(schema.entityTypes, projectNavOf(ui));
@@ -471,9 +500,14 @@ export class CtTopbar extends HTMLElement {
       const notes = notesOf(schema);
       const hrefOf = (/** @type {import("../lib/schema.js").EntityType} */ x) => (notes && x.key === notes.type.key ? `/projects/${projectId}/notes` : `/projects/${projectId}/${x.key}`);
       // The overview is the project's own address: it is "here" only there, not on every page under it (ADR-0062).
-      const overviewHref = widgetsOf(ui, projectId).length ? `/projects/${projectId}` : null;
-      // The project's dashboards are tabs of the overview's page (ADR-0074).
-      const isHere = (/** @type {string} */ href) => path === href || (href !== overviewHref ? path.startsWith(`${href}/`) : path.startsWith(`${href}/dashboards/`));
+      // With a landing dashboard (ADR-0103 slice 3) the first tab leads there; it is "here" on every dashboard page.
+      const pins = nav?.pins ?? [];
+      const overviewHref = widgetsOf(ui, projectId).length || nav?.landing ? `/projects/${projectId}` : null;
+      const pinHrefs = pins.map((p) => `/projects/${projectId}/dashboards/${p.id}`);
+      // The project's dashboards are tabs of the overview's page (ADR-0074); a pinned one is its own tab.
+      const isHere = (/** @type {string} */ href) =>
+        path === href ||
+        (href !== overviewHref ? !pinHrefs.includes(href) && path.startsWith(`${href}/`) : path.startsWith(`${href}/dashboards`) && !pinHrefs.some((p) => path === p || path.startsWith(`${p}/`)));
       // A type under "More" that is open now is named on the button, so the bar always says where you are.
       const current = more.find((x) => isHere(hrefOf(x)));
       const name = links.name({ type: "project", id: projectId }) ?? t("grid.project");
@@ -482,7 +516,8 @@ export class CtTopbar extends HTMLElement {
       const budgetHref = holdsFinance(ui) && (moneyModelOf(ui)?.budgets.length ?? 0) > 0 ? `/projects/${projectId}/budget` : null;
       // Moving between tabs of the same project only moves the highlight: the bar is not rebuilt, so nothing in it
       // flickers or loses hover and focus.
-      const drawn = { projectId, schema, ui, name, admin, current, overviewHref, budgetHref };
+      const pinKey = JSON.stringify(pins);
+      const drawn = { projectId, schema, ui, name, admin, current, overviewHref, budgetHref, pinKey };
       const last = this.projectDrawn;
       if (last && !this.project.hidden && Object.entries(drawn).every(([k, v]) => last[/** @type {keyof typeof last} */ (k)] === v)) {
         for (const a of this.project.querySelectorAll("a.ct-bar__tab")) {
@@ -548,6 +583,12 @@ export class CtTopbar extends HTMLElement {
                 t("overview.title"),
               )
             : null,
+          // Pinned dashboards (ADR-0103 slice 3), only those this reader may open, after the overview.
+          pins.map((p, i) => {
+            const href = /** @type {string} */ (pinHrefs[i]);
+            const here = isHere(href);
+            return h("a", { class: `ct-bar__tab${here ? " ct-bar__tab--active" : ""}`, href, "data-label": p.name, "aria-current": here ? "page" : null }, p.name);
+          }),
           tabs.map(tab),
           moreButton,
           budgetHref

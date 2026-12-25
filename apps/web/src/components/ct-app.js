@@ -28,6 +28,8 @@ const ROUTES = [
   { path: "/deck", tag: "ct-deck" },
   { path: "/projects/:project", tag: "ct-project", wide: true },
   { path: "/projects/:project/dashboards/:dashboard", tag: "ct-project", wide: true },
+  // The overview's own address: `/projects/:project` may open a role's landing dashboard instead (ADR-0103).
+  { path: "/projects/:project/dashboards", tag: "ct-project", wide: true, params: { overview: "1" } },
   { path: "/dashboards", tag: "ct-dashboards", wide: true },
   { path: "/dashboards/:dashboard", tag: "ct-dashboards", wide: true },
   { path: "/projects/:project/notes", tag: "ct-notes", wide: true },
