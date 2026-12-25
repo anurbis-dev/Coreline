@@ -175,10 +175,11 @@ export async function openPagesDialog(o) {
       /** @type {SlotState} */
       const want = { pins: /** @type {number[]} */ (v.pins), defaults: {} };
       for (const [k, value] of Object.entries(v)) if (k.startsWith("landing:")) want.defaults[k.slice(8)] = value ? Number(value) : null;
-      if (o.place === null && o.scope === "project") for (const role of Object.keys(want.defaults)) if (want.defaults[role] === undefined) delete want.defaults[role];
       // Compared with the slots as stored now: what someone else changed meanwhile and this dialog did not touch stays.
       const now = stateOf(await readSlots(o.place));
-      const touched = { pins: want.pins, defaults: Object.fromEntries(Object.entries(want.defaults).filter(([role, id]) => id !== (start.defaults[role] ?? null))) };
+      // A pin another manager added meanwhile stays, after the ones chosen here.
+      const extra = now.pins.filter((id) => !start.pins.includes(id) && !want.pins.includes(id));
+      const touched = { pins: [...want.pins, ...extra], defaults: Object.fromEntries(Object.entries(want.defaults).filter(([role, id]) => id !== (start.defaults[role] ?? null))) };
       const base = { pins: now.pins, defaults: Object.fromEntries(Object.keys(touched.defaults).map((role) => [role, now.defaults[role] ?? null])) };
       const requests = slotRequests(base, touched, o.place);
       let done = 0;

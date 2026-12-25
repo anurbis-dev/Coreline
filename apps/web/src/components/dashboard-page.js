@@ -363,6 +363,8 @@ export class DashboardPage extends HTMLElement {
       { class: "ct-dash__pagetabs", "aria-label": t("dashboard.tab.row") },
       ...tabs.map((tab) => {
         const active = tab.key === this.openTabKey;
+        // While a layout is arranged, the other tabs wait: saving or cancelling comes first.
+        if (this.editPlaces) return h("span", { class: `ct-dash__pagetab${active ? " ct-dash__pagetab--active" : ""}` }, h("span", { class: "ct-dash__pagetab-link", "aria-disabled": active ? null : "true" }, tab.title));
         return h(
           "span",
           { class: `ct-dash__pagetab${active ? " ct-dash__pagetab--active" : ""}` },
