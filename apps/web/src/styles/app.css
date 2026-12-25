@@ -11918,8 +11918,12 @@ button.ct-chart__bar:focus-visible .ct-chart__fill {
 }
 
 .ct-chart__bar--picked {
-  background: var(--ct-row-selected);
+  background: color-mix(in srgb, var(--ct-accent) 22%, transparent);
   box-shadow: inset 3px 0 0 var(--ct-accent);
+}
+
+.ct-chart__bars--picking .ct-chart__bar:not(.ct-chart__bar--picked) .ct-chart__fill {
+  opacity: 0.45;
 }
 
 .ct-chart__slice--picked {

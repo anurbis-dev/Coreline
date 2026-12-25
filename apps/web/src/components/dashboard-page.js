@@ -1459,7 +1459,7 @@ export class DashboardPage extends HTMLElement {
       this.header(w, this.recordCount(spec, body)),
       h(
         "ul",
-        { class: "ct-chart__bars" },
+        { class: `ct-chart__bars${source && w.key in this.selection ? " ct-chart__bars--picking" : ""}` },
         kept.map((p, i) => {
           const { text } = this.paint(w, field, p.value, i);
           const fill = h("span", { class: "ct-chart__fill" });
