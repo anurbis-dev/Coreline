@@ -6,6 +6,7 @@ import { h, render } from "../lib/dom.js";
 import { interceptLinks, matchPath, navigate, onNavigate, safeNext } from "../lib/router.js";
 import { currentUser, forgetSession, loadSession, passwordChangeRequired } from "../lib/session.js";
 import { closeAllPopovers } from "../ui/popover.js";
+import { clientLanding, isClientAccount } from "../lib/client-site.js";
 import { CtTopbar } from "./ct-topbar.js";
 
 /**
@@ -97,6 +98,11 @@ export class CtApp extends HTMLElement {
     closeAllPopovers();
     const user = currentUser();
     const route = ROUTES.find((r) => matchPath(r.path, location.pathname));
+    // A client account never sees a studio page: the client review site is its home (ADR-0098).
+    if (isClientAccount(user)) {
+      location.replace(clientLanding(location.pathname + location.search, new URLSearchParams(location.search).get("next")));
+      return;
+    }
     if (!user && !route?.public) {
       const next = location.pathname + location.search;
       navigate(next === "/" ? "/login" : `/login?next=${encodeURIComponent(next)}`, { replace: true });

@@ -65,12 +65,16 @@ export function importMapHashes(html: string): string[] {
   );
 }
 
+/** Whether a page path belongs to the client review site (ADR-0098): `/client` and everything under it. */
+export const isClientSitePath = (path: string): boolean => path === "/client" || path.startsWith("/client/");
+
 /** A file's weak validator, from its size and modification time. */
 const etagOf = (info: { size: number; mtimeMs: number }) => `W/"${info.size.toString(36)}-${Math.floor(info.mtimeMs).toString(36)}"`;
 
 /**
  * Every GET outside /api and /health: a file under `root` when one exists, otherwise index.html,
- * so client paths like /login load the app. Test files and dotfiles are never served.
+ * so client paths like /login load the app. Pages under /client load the client review site's own entry,
+ * client.html (ADR-0098), which loads no studio modules. Test files and dotfiles are never served.
  */
 export function registerWeb(app: FastifyInstance, root: string, connect: string[] = []): void {
   for (const o of connect) if (!/^https?:\/\/[a-z0-9.-]+(:\d+)?$/i.test(o)) throw new Error(`not an origin for the CSP: ${o}`);
@@ -151,6 +155,6 @@ export function registerWeb(app: FastifyInstance, root: string, connect: string[
     }
     // A missing asset is a 404; anything that looks like a page is the client's to route.
     if (extname(path) !== "") return reply.code(404).type("text/plain; charset=utf-8").send("Not found");
-    return send(reply, resolve(base, "index.html"), ifNoneMatch);
+    return send(reply, resolve(base, isClientSitePath(path) ? "client.html" : "index.html"), ifNoneMatch);
   });
 }

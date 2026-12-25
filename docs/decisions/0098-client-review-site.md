@@ -209,3 +209,32 @@ Decided while building slice 2 (`stage/p43-client-admin`), by ShotGrid, Frame.io
 - A second kind of account. Every new studio route is closed to clients by default (the allowlist), and every path stays limited by the client's `Access`.
 - The client scope is read on each client request. That is a few queries against indexed tables, fine for the number of clients a studio has. It should be measured if a studio ever has hundreds of client sessions open at once.
 - Studio screens that list users show the kind, so a client is never mistaken for staff.
+
+## Amendment: the client site shell (slice 3, 2026-12-25)
+
+How the site at `/client` is built, and why. Decided by ShotGrid's Client Review Site and Frame.io's review pages: a separate, simple product that opens on "what was sent to me", plays one item at a time with the list beside it, and never shows a way into the studio's tools.
+
+### A separate entry, not the studio app with parts hidden
+
+- **`client.html`.** The server sends `client.html` for every page path under `/client` (`isClientSitePath` in `apps/server/src/web.ts`) and `index.html` for everything else. It loads `client-main.js` and the client site's components (`apps/web/src/components/client/`), Sight's 2D viewers, and shared helpers (`lib/api.js`, `lib/router.js`, `lib/format.js`, `lib/client-site.js`, the i18n layer, the password inputs). No studio page, the studio socket, the browser store (IndexedDB) or the studio session module is loaded. The look is the studio app's default (dark) tokens from `app.css` plus `styles/client.css`; a person's studio theme does not apply.
+- **Who lands where.** The studio shell sends a client account to `/client` (to a `next=/client/...` page when it signed in from one), so a client who signs in at `/` never sees a studio page. The client shell sends a studio account to `/`, except on the invite page, which says that accepting signs this browser in as the invited client instead (so an administrator can check a link).
+- **Pages.** `/client/login` (the same `POST /api/auth/login`; after it, only a client page is a valid `next`), `/client/invite#<token>`, `/client` (home), `/client/:type/:id` (the container) and `/client/:type/:id/review/:item` (the player). A session that must set a new password sees only a password page first (ADR-0054). The token leaves the address once the invite is accepted.
+- **States** (docs/ui-states.md): every page has a waiting label that appears only after 300 ms, an error with Retry that tells a server error from an unreachable server, an empty state, and "Not available" for anything not shared (the server's 404 says the same for a missing record). The invite page tells a missing or malformed link, a used / expired / replaced link (the server does not say which, by design), a password that breaks the rule (the link still works), too many attempts, and an unreachable server ("nothing was changed; the link still works") apart.
+
+### The review screen in client mode
+
+- **Sight's own player, not `ct-review` with flags.** The studio review screen depends on the studio socket, the schema API, link names, record pages and the review store's routes (`/api/review/...`), none of which a client may reach, and a mode flag across its 1,200 lines would be easy to get wrong in a way that leaks. The client player (`ct-client-review.js`) mounts the same Sight image and video viewers and video bar. What both frames wire the same way (the bar's DOM, the video hooks, the play button) moved into `apps/web/src/ui/sight-player.js`, which `ct-review.js` now uses too, so the client plays exactly what the studio plays.
+- **Read-only in this slice.** No annotator: the viewers get a stub (`readOnlyAnnotator`) with the file's frame rate. The file comes from `GET /api/records/:type/:id/files/:field` with the client's access; the player streams the `web` rendition, else the original, and asks for new signed URLs once when a URL expires. 3D models say that they cannot be played on the review site yet. Slice 4 replaces the stub with Sight's annotator over a client review store on `/api/client/...` routes, and fills the side panel's `data-slot="client-feedback"` with the decision and the client's notes.
+- **Layout.** Desktop: the player with its bar (back to the list, "n / total" with previous and next, the item's name, "Play through"), and a side panel with the item's shared fields and the list with thumbnails. Below 48rem the panel goes under a 16:9 player. Keys: Space plays and pauses, ← and → step a frame, ↑ and ↓ open the previous and next item. "Play all" on the list starts the first item with play through on (`?all=1`): the end of a video opens the next item.
+- **No realtime yet.** Pages read when they open; an item removed from the list since then answers "No longer in this playlist". Slice 5 adds the client channel.
+
+### Client API additions
+
+Through the client's own `Access`, as everything else:
+
+- `types` in `GET /api/client/home` and `GET /api/client/containers/:type/:id`: per type shown, `{ label, labelPlural, displayField, fields: [{ key, label, type }] }`, where `displayField` is null unless the client may see it and `fields` are the visible fields that are not built in, in schema order. The site names records and labels fields from it, and plays an item's first visible file field (else its first image field), as the studio's screening does (ADR-0043).
+- `thumbnail` on each container item: the type's thumbnail sources (ADR-0028) through the client's access, so a source through a type the client cannot see (a version showing its shot's picture) is skipped; signed URLs for this response only.
+- `cover` on each shared container on home: the thumbnail of the first of its first four items that has one.
+
+No CLI command is added: a client account has no API key (see "Accounts"), and the administrators' `coreline clients` and `coreline client-groups` cover what the studio does. The e2e check creates the client, the group and the share with them.
+

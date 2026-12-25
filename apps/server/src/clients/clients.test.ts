@@ -21,6 +21,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { migrate, MIGRATIONS_DIR } from "../db/migrate.ts";
 import { hashPassword } from "../auth/password.ts";
+import { DiskStorage, StorageRegistry } from "../files/storage.ts";
+import { FileService } from "../files/files.ts";
 
 const templates = new URL("../../../../templates/", import.meta.url);
 
@@ -65,7 +67,8 @@ describe("client review site", { skip: skipWithoutDb }, () => {
     perms = new PermissionService(db.pool);
     ids.admin = (await auth.createUser({ login: "admin", name: "Admin", password: "admin-password", isAdmin: true })).id;
     ids.ann = (await auth.createUser({ login: "ann", name: "Ann", password: "ann-password-1" })).id;
-    app = buildApp({ checkDatabase: async () => {}, version: "test", api: { pool: db.pool, meta, auth, perms, secureCookies: false } });
+    const files = new FileService(db.pool, new StorageRegistry([new DiskStorage(await mkdtemp(join(tmpdir(), "client-files-")))]), "test-secret-long-enough", null);
+    app = buildApp({ checkDatabase: async () => {}, version: "test", api: { pool: db.pool, meta, auth, perms, secureCookies: false, files } });
     await app.listen({ host: "127.0.0.1", port: 0 });
     hub = new RealtimeHub({ pool: db.pool, databaseUrl: db.url, schemas: new SchemaCache(db.pool, meta), auth, perms });
     await hub.start(app.server);
@@ -193,6 +196,59 @@ describe("client review site", { skip: skipWithoutDb }, () => {
     assert.equal(v.code, "v002");
     for (const hidden of ["status", "artist", "task", "entity", "tags"]) assert.equal(v[hidden], undefined, hidden);
     assert.equal(r.body.project.fields.name, "Moon");
+  });
+
+  test("the client site gets labels, thumbnails and covers only through the client's access (slice 3)", async () => {
+    const file = async (name: string, mime: string, renditions: string[]) => {
+      const r = await db.pool.query("INSERT INTO files (storage, key, name, size, mime, sha256, status) VALUES ('disk', $1, $1, 10, $2, '', 'ready') RETURNING id", [name, mime]);
+      const id = Number(r.rows[0].id);
+      for (const kind of renditions) await db.pool.query("INSERT INTO renditions (file_id, kind, key, mime, size, width, height) VALUES ($1, $2, $3, 'image/jpeg', 1, 320, 180)", [id, kind, `${name}/${kind}`]);
+      return { id, name, size: 10, mime };
+    };
+    const clip = await file("v001.mp4", "video/mp4", ["thumb", "poster", "web"]);
+    const still = await file("shot.png", "image/png", ["thumb"]);
+    const shot = await call("admin", "POST", "/api/batch", { ops: [{ op: "create", type: "shot", fields: { project: { type: "project", id: ids.moon }, code: "sh010", thumbnail: still } }] });
+    assert.equal(shot.status, 200, JSON.stringify(shot.body));
+    const v1 = await record("version", versions.v1!);
+    const v2 = await record("version", versions.v2!);
+    const up = await call("admin", "POST", "/api/batch", {
+      ops: [
+        { op: "update", type: "version", id: versions.v1, version: v1.version, fields: { media: clip } },
+        // v2 shows its shot's thumbnail to the studio; the client cannot see shots, so it gets none.
+        { op: "update", type: "version", id: versions.v2, version: v2.version, fields: { entity: { type: "shot", id: shot.body.records[0].id } } },
+      ],
+    });
+    assert.equal(up.status, 200, JSON.stringify(up.body));
+
+    const c = await call("acme", "GET", `/api/client/containers/playlist/${ids.shared}`);
+    assert.equal(c.status, 200, JSON.stringify(c.body));
+    assert.deepEqual(Object.keys(c.body.types).sort(), ["playlist", "project", "version"]);
+    const vt = c.body.types.version;
+    assert.equal(vt.label, "Version");
+    const keys = vt.fields.map((f: { key: string }) => f.key);
+    for (const hidden of ["status", "artist", "task", "entity", "tags", "id", "project", "created_at"]) assert.ok(!keys.includes(hidden), hidden);
+    assert.ok(keys.includes("media") && keys.includes("code"), keys.join());
+    assert.equal(vt.fields.find((f: { key: string }) => f.key === "media").type, "file");
+    assert.ok(!c.body.types.playlist.fields.some((f: { key: string }) => f.key === "owner" || f.key === "status"));
+    const [first, second] = c.body.items;
+    assert.equal(first.id, versions.v2);
+    assert.equal(first.thumbnail, null, "a source through a type the client cannot see is skipped");
+    assert.equal(second.id, versions.v1);
+    assert.match(second.thumbnail.url, new RegExp(`^/api/media/${clip.id}/(thumb|poster)\\?exp=\\d+&sig=`));
+
+    // The cover on home is the first leading item that has a picture.
+    const home = await call("acme", "GET", "/api/client/home");
+    const cover = home.body.projects[0].shared[0].cover;
+    assert.equal(cover.url.split("?")[0], second.thumbnail.url.split("?")[0]);
+    assert.ok(Object.keys(home.body.types).every((k) => ["project", "playlist"].includes(k)), Object.keys(home.body.types).join());
+
+    // The player's file: signed URLs for a shared item's visible file field, nothing for anything else.
+    const f = await call("acme", "GET", `/api/records/version/${versions.v1}/files/media`);
+    assert.equal(f.status, 200, JSON.stringify(f.body));
+    assert.match(f.body.urls.web, /^\/api\/media\/\d+\/web\?exp=/);
+    assert.equal((await call("acme", "GET", `/api/records/version/${versions.v3}/files/media`)).status, 404);
+    assert.equal((await call("acme", "GET", `/api/records/shot/${shot.body.records[0].id}/files/thumbnail`)).status, 404);
+    assert.equal((await call("acme", "GET", `/api/records/version/${versions.v1}/files/thumbnail_missing`)).status, 404);
   });
 
   test("anything not shared answers 404, whether it exists or not", async () => {

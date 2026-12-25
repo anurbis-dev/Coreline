@@ -31,10 +31,10 @@ import { THUMBNAIL_COLUMN, THUMBNAIL_KEY } from "../lib/thumbnails.js";
 import { links, NAMES_EVENT } from "../lib/links.js";
 import { icon } from "../ui/icons.js";
 import { scrubAttrs } from "../ui/scrub.js";
+import { sightVideoHooks, videoBarElement, wireVideoBar } from "../ui/sight-player.js";
 import { createAnnotator } from "../vendor/sight/annotate.js";
 import { createCompare } from "../vendor/sight/compare.js";
 import { mountImage } from "../vendor/sight/viewers/image.js";
-import { createVideoBar } from "../vendor/sight/viewers/video-bar.js";
 import { mountVideo } from "../vendor/sight/viewers/video.js";
 import { viewerFor } from "../vendor/sight/viewers/viewer.js";
 
@@ -264,7 +264,7 @@ export class CtReview extends HTMLElement {
       if (token !== this.token) return;
     }
     // A video's bar under the player: the frame's DOM that Sight's video bar paints and wires (video-bar.js).
-    const vbarEl = isVideo ? this.videoBarElement() : null;
+    const vbarEl = isVideo ? videoBarElement() : null;
     if (vbarEl) light.append(vbarEl);
     // The frame's state: the viewer finds the frame's buttons under `el` and writes its controls here.
     this.ctl = { el: light, bar: vbarEl, asset };
@@ -1085,84 +1085,16 @@ export class CtReview extends HTMLElement {
     render(this, light, sc.dailies?.element ?? null);
   }
 
-  /** The video bar's DOM (video-bar.js reads it by these classes and data attributes). */
-  videoBarElement() {
-    return h(
-      "div",
-      { class: "vbar ct-vbar" },
-      h("button", { type: "button", class: "ct-vbar__btn ct-vbar__play", "data-play": "", title: t("review.play"), "aria-label": t("review.play") }, "▶"),
-      h("span", { class: "ct-vbar__time", "data-cur": "", tabindex: "0" }),
-      h("div", { class: "vtrack ct-vbar__track" }, h("div", { class: "vcaches" }), h("div", { class: "vplay" })),
-      h("span", { class: "ct-vbar__time ct-vbar__dur", "data-dur": "" }),
-      h("span", { class: "ct-vbar__snd" }, h("button", { type: "button", class: "ct-vbar__btn", "data-snd": "" }), h("div", { class: "vpop", hidden: true }, h("i"), h("b"))),
-      h("button", { type: "button", class: "ct-vbar__btn", "data-loop": "" }),
-      h("span", { class: "ct-vbar__mem", "data-mem": "", hidden: true }),
-    );
-  }
-
   /**
-   * The video module's frame hooks (viewers/video.js, video-bar.js). Coreline has no server-side RAM window, scrub
-   * copy or scrub sound yet: the player streams the signed `web` rendition, and those hooks do nothing.
+   * The video module's frame hooks (ui/sight-player.js), with this screen's frame and the annotator.
    * @param {any} annot
    * @param {ReturnType<typeof createCorelineStore>} store
    * @param {{ id: string }} asset
    */
   videoHooks(annot, store, asset) {
-    const snap = {
-      scrubSnapped: (/** @type {PointerEvent} */ e) => e.ctrlKey || e.metaKey,
-      scrubSnap: (/** @type {number} */ t, /** @type {number} */ tol) => annot.snapTime?.(t, tol) ?? t,
-      snapPx: () => 10,
-    };
-    const fmtTime = (/** @type {number} */ s) => {
-      // Tenths first, so 59.96 s reads 1:00.0, not 0:60.0.
-      const tenths = Math.round(Math.max(0, s) * 10);
-      const m = Math.floor(tenths / 600);
-      return `${m}:${((tenths - m * 600) / 10).toFixed(1).padStart(4, "0")}`;
-    };
-    this.vbar = createVideoBar({
-      ctl: () => (this.mounted ? this.ctl : null),
-      // The bar reads the frame rate from the store; scrub sound (store.video) is not offered by Coreline's store.
-      store,
-      annot,
-      curAsset: () => asset,
-      flash: (/** @type {string} */ s) => annot.toast?.(s),
-      fmtTime,
-      placeMenu: (/** @type {HTMLElement} */ m, /** @type {number} */ x, /** @type {number} */ y) => {
-        m.style.position = "fixed";
-        m.style.left = `${Math.max(4, Math.min(x, innerWidth - m.offsetWidth - 4))}px`;
-        m.style.top = `${Math.max(4, y)}px`;
-      },
-      uiK: () => 1,
-      t: sightT,
-      seqDurs: () => [],
-      seqLocate: () => ({ k: 0, t: 0 }),
-      seqGo: () => {},
-      paintSeqBar: () => {},
-      ...snap,
-    });
-    const vbar = this.vbar;
-    const none = () => {};
-    return {
-      paintVBar: () => vbar.paintVBar(),
-      vApplySnd: (/** @type {HTMLVideoElement} */ el) => vbar.vApplySnd(el),
-      vApplyLoop: (/** @type {HTMLVideoElement} */ el) => vbar.vApplyLoop(el),
-      bindVBar: (/** @type {any[]} */ ...a) => /** @type {any} */ (vbar.bindVBar)(...a),
-      // Streaming starts here (Sight's video-cache.js sets the source and opens the RAM window): the signed URL.
-      startVideoCache: (/** @type {HTMLVideoElement} */ el, /** @type {{ id: string }} */ a, /** @type {boolean} */ keep) => {
-        if (!keep) el.src = store.mediaUrl(a.id);
-      },
-      pushVideoFocus: none,
-      scrubPrepare: none,
-      scrubHear: none,
-      scrubSilence: none,
-      seqOnReady: none,
-      seqKeepStill: none,
-      seqAdvance: none,
-      seqScrubBegin: none,
-      convertForPlayback: async () => ({ ok: false }),
-      scrubUrl: () => "",
-      ...snap,
-    };
+    const { vbar, hooks } = sightVideoHooks({ ctl: () => (this.mounted ? this.ctl : null), annot, store, asset, mediaUrl: (id) => store.mediaUrl(id), t: sightT });
+    this.vbar = vbar;
+    return hooks;
   }
 
   /**
@@ -1171,18 +1103,8 @@ export class CtReview extends HTMLElement {
    * @param {HTMLVideoElement} video
    */
   wireVideoBar(bar, video) {
-    this.vbar?.bindVBarUi(bar);
-    const play = /** @type {HTMLButtonElement} */ (bar.querySelector("[data-play]"));
-    const paint = () => {
-      const label = t(video.paused ? "review.play" : "review.pause");
-      play.textContent = video.paused ? "▶" : "❚❚";
-      play.title = label;
-      play.setAttribute("aria-label", label);
-    };
-    play.addEventListener("click", () => (video.paused ? void video.play().catch(() => {}) : video.pause()));
-    for (const ev of ["play", "pause", "ended"]) video.addEventListener(ev, paint);
-    paint();
-    this.cleanups.push(() => this.vbar?.vMenuClose());
+    if (!this.vbar) return;
+    this.cleanups.push(wireVideoBar(this.vbar, bar, video));
   }
 
   /** @param {string} text */
