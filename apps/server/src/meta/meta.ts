@@ -181,6 +181,29 @@ export const PROJECT_TYPE = "project";
 export const tableFor = (key: string) => `e_${key}`;
 const columnFor = (key: string) => `f_${key}`;
 
+/** The queries `MetaService.load` runs, in its destructuring order. */
+const LOAD_QUERIES = [
+  "SELECT version FROM meta_version",
+  "SELECT * FROM entity_types WHERE deleted_at IS NULL ORDER BY key",
+  "SELECT * FROM fields WHERE deleted_at IS NULL ORDER BY entity_type, position, key",
+  "SELECT list_key, key, label, color, hidden FROM statuses ORDER BY list_key, position",
+  "SELECT key, label FROM status_lists ORDER BY key",
+  "SELECT project_id, entity_type, enabled FROM project_entity_types",
+  "SELECT project_id, entity_type, field, enabled FROM project_fields",
+  // Publish types any project may publish to (ADR-0016): the latest studio configuration's, each project's latest
+  // override's own, and those of the studio versions overrides are pinned to.
+  `WITH latest AS (
+       SELECT DISTINCT ON (coalesce(project_id, 0)) doc FROM pipeline_configs ORDER BY coalesce(project_id, 0), id DESC
+     )
+     SELECT doc->'publish'->>'entityType' AS type FROM latest WHERE doc->'publish'->>'entityType' IS NOT NULL
+     UNION
+     SELECT s.doc->'publish'->>'entityType' FROM latest o
+       JOIN pipeline_configs s ON s.project_id IS NULL AND jsonb_typeof(o.doc->'base') = 'number' AND s.id = (o.doc->>'base')::bigint
+       WHERE s.doc->'publish'->>'entityType' IS NOT NULL`,
+  // Rule edits move meta_version (ADR-0087), so the rules are always those of this version.
+  "SELECT * FROM automation_rules WHERE deleted_at IS NULL ORDER BY position, id",
+];
+
 export class MetaService {
   private readonly pool: pg.Pool;
 
@@ -747,29 +770,23 @@ export class MetaService {
   }
 
   async load(): Promise<LoadedSchema> {
-    const [version, typeRows, fieldRows, statusRows, listRows, projectRows, projectFieldRows, publishRows, ruleRows] = await Promise.all([
-      this.pool.query("SELECT version FROM meta_version"),
-      this.pool.query("SELECT * FROM entity_types WHERE deleted_at IS NULL ORDER BY key"),
-      this.pool.query("SELECT * FROM fields WHERE deleted_at IS NULL ORDER BY entity_type, position, key"),
-      this.pool.query("SELECT list_key, key, label, color, hidden FROM statuses ORDER BY list_key, position"),
-      this.pool.query("SELECT key, label FROM status_lists ORDER BY key"),
-      this.pool.query("SELECT project_id, entity_type, enabled FROM project_entity_types"),
-      this.pool.query("SELECT project_id, entity_type, field, enabled FROM project_fields"),
-      // Publish types any project may publish to (ADR-0016): the latest studio configuration's, each project's latest
-      // override's own, and those of the studio versions overrides are pinned to.
-      this.pool.query(
-        `WITH latest AS (
-           SELECT DISTINCT ON (coalesce(project_id, 0)) doc FROM pipeline_configs ORDER BY coalesce(project_id, 0), id DESC
-         )
-         SELECT doc->'publish'->>'entityType' AS type FROM latest WHERE doc->'publish'->>'entityType' IS NOT NULL
-         UNION
-         SELECT s.doc->'publish'->>'entityType' FROM latest o
-           JOIN pipeline_configs s ON s.project_id IS NULL AND jsonb_typeof(o.doc->'base') = 'number' AND s.id = (o.doc->>'base')::bigint
-           WHERE s.doc->'publish'->>'entityType' IS NOT NULL`,
-      ),
-      // Rule edits move meta_version (ADR-0087), so the rules are always those of this version.
-      this.pool.query("SELECT * FROM automation_rules WHERE deleted_at IS NULL ORDER BY position, id"),
-    ]);
+    // One snapshot for every table and meta_version (one connection, REPEATABLE READ): read on separate connections, a
+    // change committing in between paired its new version with the old rows, and caches keyed by the version (SchemaCache)
+    // kept that schema until the next change.
+    const c = await this.pool.connect();
+    let rows: pg.QueryResult[];
+    try {
+      await c.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+      rows = [];
+      for (const sql of LOAD_QUERIES) rows.push(await c.query(sql));
+      await c.query("COMMIT");
+    } catch (e) {
+      await c.query("ROLLBACK").catch(() => {});
+      throw e;
+    } finally {
+      c.release();
+    }
+    const [version, typeRows, fieldRows, statusRows, listRows, projectRows, projectFieldRows, publishRows, ruleRows] = rows as [pg.QueryResult, pg.QueryResult, pg.QueryResult, pg.QueryResult, pg.QueryResult, pg.QueryResult, pg.QueryResult, pg.QueryResult, pg.QueryResult];
     const statusLists = new Map<string, { label: string; statuses: StatusMeta[] }>();
     for (const l of listRows.rows) statusLists.set(l.key, { label: l.label, statuses: [] });
     for (const r of statusRows.rows) statusLists.get(r.list_key)?.statuses.push({ key: r.key, label: r.label, color: r.color, hidden: r.hidden });
