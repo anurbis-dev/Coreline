@@ -2,6 +2,7 @@
 // them, where a click leads, and the shapes the displays read from the answers.
 
 import { readBodyOf } from "./charts.js";
+import { activityTypes } from "./page-widgets.js";
 
 /**
  * @typedef {{ key: string, display: string, read: string, body: Record<string, unknown>, title?: string, titleKey?: string,
@@ -18,7 +19,7 @@ export const OVERVIEW = 'ui.overview';
 export const MAX_WIDGETS = 20;
 
 /** Displays this client draws; a widget with another one is skipped (a newer server may know more). */
-export const DISPLAYS = ["progress", "breakdown", "list", "strip", "activity", "team", "bar", "pie", "line", "kpi", "pivot", "burnup", "burndown", "grid", "note", "workload"];
+export const DISPLAYS = ["progress", "breakdown", "list", "strip", "activity", "team", "bar", "pie", "line", "kpi", "pivot", "burnup", "burndown", "grid", "note", "workload", "web", "fields"];
 
 /**
  * The entity type a widget's read counts or lists: its body's, or for a saved view's grid (ADR-0074) the view's type,
@@ -160,8 +161,8 @@ export function donePercent(parts, done) {
 }
 
 /**
- * Which widgets a change to records of `type` makes stale: those that read the type, and the activity feed and the
- * team (which have no change signal of their own; members change seldom).
+ * Which widgets a change to records of `type` makes stale: those that read the type, and the activity feed (one
+ * narrowed to types, ADR-0103 slice 4: those types only) and the team (which have no change signal of their own; members change seldom).
  * A workload heatmap (ADR-0074) is stale when tasks or bookings change (`workloadTypes`, from the workload model).
  * @param {Widget[]} widgets
  * @param {string} type
@@ -170,7 +171,7 @@ export function donePercent(parts, done) {
  */
 export function staleWidgets(widgets, type, workloadTypes = []) {
   return widgets
-    .filter((w) => w.read === "activity" || w.read === "members" || readTypeOf(w) === type || (w.read === "workload" && workloadTypes.includes(type)))
+    .filter((w) => (w.read === "activity" && (!Array.isArray(w.body.types) || !w.body.types.length || w.body.types.includes(type))) || w.read === "members" || readTypeOf(w) === type || (w.read === "workload" && workloadTypes.includes(type)))
     .map((w) => w.key);
 }
 
@@ -184,6 +185,8 @@ export function staleWidgets(widgets, type, workloadTypes = []) {
  */
 export function watchedTypes(widgets, types = [], workloadTypes = []) {
   const read = [...widgets.map(readTypeOf).filter((x) => typeof x === "string"), ...(widgets.some((w) => w.read === "workload") ? workloadTypes : [])];
-  const feed = widgets.some((w) => w.read === "activity") ? types.filter((x) => x.projectScoped && x.enabled !== false).map((x) => x.key) : [];
+  // An activity widget narrowed to types (ADR-0103 slice 4) watches those only.
+  const project = types.filter((x) => x.projectScoped && x.enabled !== false).map((x) => x.key);
+  const feed = widgets.filter((w) => w.read === "activity").flatMap((w) => activityTypes(w, project));
   return [...new Set([...read, ...feed])].sort();
 }

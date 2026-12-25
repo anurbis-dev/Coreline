@@ -7150,6 +7150,108 @@ a.ct-overview__part:focus-visible {
   white-space: nowrap;
 }
 
+/* A strip of media as a source (ADR-0103 slice 4): a tap chooses the record, the corner button opens the review. */
+.ct-overview__tile {
+  position: relative;
+}
+
+.ct-overview__tile-pick {
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: start;
+  cursor: pointer;
+}
+
+.ct-overview__tile--picked .ct-overview__pic {
+  outline: 2px solid var(--ct-accent);
+  outline-offset: 2px;
+}
+
+.ct-overview__tile-open {
+  position: absolute;
+  top: var(--ct-space-1);
+  right: var(--ct-space-1);
+  display: grid;
+  place-items: center;
+  min-width: 2rem;
+  min-height: 2rem;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ct-bg) 80%, transparent);
+  color: var(--ct-text);
+}
+
+/* A web page widget (ADR-0103 slice 4): the frame fills the card, its host and a link below. */
+.ct-overview__card--web {
+  display: flex;
+  flex-direction: column;
+}
+
+.ct-dash__frame {
+  flex: 1 1 auto;
+  width: 100%;
+  min-height: 12rem;
+  border: 1px solid var(--ct-border);
+  border-radius: calc(var(--ct-radius) / 2);
+  background: #fff;
+}
+
+.ct-dash__frame-foot {
+  display: flex;
+  gap: var(--ct-space-2);
+  justify-content: space-between;
+  margin: var(--ct-space-1) 0 0;
+  font-size: var(--ct-text-sm);
+}
+
+.ct-dash__frame-host {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A record's fields widget (ADR-0103 slice 4): label and value pairs, two columns where the card is wide enough. */
+.ct-fieldswidget__name {
+  display: block;
+  margin-bottom: var(--ct-space-2);
+  font-weight: 600;
+}
+
+.ct-fieldswidget {
+  display: grid;
+  grid-template-columns: minmax(6rem, max-content) 1fr;
+  gap: var(--ct-space-1) var(--ct-space-3);
+  margin: 0;
+  overflow: auto;
+}
+
+.ct-fieldswidget__label {
+  color: var(--ct-text-muted);
+  font-size: var(--ct-text-sm);
+}
+
+.ct-fieldswidget__value {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.ct-fieldswidget__value--edit {
+  border-radius: calc(var(--ct-radius) / 2);
+  cursor: text;
+}
+
+.ct-fieldswidget__value--edit:hover,
+.ct-fieldswidget__value--edit:focus-visible {
+  background: var(--ct-bg-elevated);
+}
+
+.ct-widget-editor__checks {
+  max-height: 14rem;
+  overflow: auto;
+}
+
 .ct-overview__event {
   display: flex;
   gap: var(--ct-space-2);

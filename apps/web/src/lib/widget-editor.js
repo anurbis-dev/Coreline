@@ -4,8 +4,10 @@
 
 import { chartShape, groupFields, measureFields } from "./charts.js";
 import { joinContext, splitContext } from "./linked-widgets.js";
-import { walkLinkPath } from "/shared/widgets.ts";
+import { followsRecord, MAX_ACTIVITY_LIMIT, walkLinkPath } from "/shared/widgets.ts";
+import { embedTemplateProblem } from "/shared/embed.ts";
 import { gridBodyOf, gridChoicesOf } from "./grid-widget.js";
+import { kindsOf, showOf } from "./page-widgets.js";
 
 /**
  * @typedef {import("./overview.js").Widget} Widget
@@ -17,17 +19,26 @@ import { gridBodyOf, gridChoicesOf } from "./grid-widget.js";
  *   display: string, type: string, title: string, groups: Grouping[], op: string, measure: string | null,
  *   filter: unknown, options: Record<string, any>, done: { field: string | null, values: unknown[] },
  *   view: number | null, rows: number, text: string, weeks: number, start: number, group: number | null,
- *   source: "here" | "view", grid: import("./grid-widget.js").GridChoices | null
+ *   source: "here" | "view", grid: import("./grid-widget.js").GridChoices | null,
+ *   url: string, fields: string[], activity: ActivityChoices
  * }} EditorState
  *   `view` and `rows`: a saved view's grid (PR 4); `text`: a note's markdown; `weeks`, `start` (weeks from this one)
  *   and `group`: a workload heatmap; `source`: where a grid's rows come from (ADR-0103 slice 2: set up here, or a
  *   saved view), `grid`: the in-place settings (null until the editor fills them for the type).
+ *   Slice 4 of ADR-0103: `url`, a web page's address template; `fields`, a record's fields widget's fields; `activity`,
+ *   an activity feed's filter. A strip of media uses `type`, `filter` and `rows`.
+ * @typedef {{ types: string[], kinds: string[], related: boolean, limit: number }} ActivityChoices
  */
 
 /** The chart displays the editor makes: every chart of ADR-0074. */
 export const CHART_DISPLAYS = /** @type {const} */ (["bar", "pie", "line", "kpi", "pivot", "burnup", "burndown"]);
 /** Widgets that are not charts (PR 4), each with its own settings: a saved view's rows, a text note. */
-export const OTHER_DISPLAYS = /** @type {const} */ (["grid", "workload", "note"]);
+export const OTHER_DISPLAYS = /** @type {const} */ (["grid", "strip", "fields", "activity", "web", "workload", "note"]);
+/** Pictures a strip shows unless set; events an activity widget shows unless set. */
+export const STRIP_ROWS = 12;
+export const ACTIVITY_ROWS = 20;
+/** Fields a record's fields widget shows at most (the server's limit). */
+export const MAX_RECORD_FIELDS = 30;
 /** A heatmap's weeks unless set, the choices offered, and its start's range (weeks from this one). */
 export const HEAT_WEEKS = 8;
 export const HEAT_WEEK_CHOICES = /** @type {const} */ ([4, 8, 12, 26]);
@@ -41,7 +52,19 @@ export const MAX_VIEW_ROWS = 50;
 export const NOTE_MAX = 4000;
 
 /** The settings of the widgets that are not charts, as a new widget starts. */
-const OTHER_DEFAULTS = { view: null, rows: VIEW_ROWS, text: "", weeks: HEAT_WEEKS, start: 0, group: null, source: /** @type {"here" | "view"} */ ("here"), grid: null };
+const OTHER_DEFAULTS = {
+  view: null,
+  rows: VIEW_ROWS,
+  text: "",
+  weeks: HEAT_WEEKS,
+  start: 0,
+  group: null,
+  source: /** @type {"here" | "view"} */ ("here"),
+  grid: null,
+  url: "",
+  fields: /** @type {string[]} */ ([]),
+  activity: { types: /** @type {string[]} */ ([]), kinds: kindsOf(undefined), related: true, limit: ACTIVITY_ROWS },
+};
 
 /**
  * Whether a display is a chart (an aggregate read with groupings and a measure).
@@ -138,6 +161,9 @@ export function isEditable(w) {
   if (w.display === "grid") return w.read === "view" || w.read === "query";
   if (w.display === "note") return w.read === "none";
   if (w.display === "workload") return w.read === "workload";
+  if (w.display === "web") return w.read === "none";
+  if (w.display === "activity") return w.read === "activity";
+  if (w.display === "fields" || w.display === "strip") return w.read === "query";
   return w.read === "aggregate" && isChartDisplay(w.display);
 }
 
@@ -164,6 +190,8 @@ export function stateOf(w) {
   if (!isChartDisplay(w.display)) {
     const limit = Number(w.body.limit);
     const here = w.display === "grid" && w.read === "query";
+    // A strip's and a record's fields widget's filter is their body's (the record placeholder split off by the editor).
+    const bodyFilter = here || w.display === "strip" || w.display === "fields";
     return {
       display: w.display,
       type: w.type ?? "",
@@ -171,17 +199,28 @@ export function stateOf(w) {
       groups: [],
       op: "count",
       measure: null,
-      filter: here && w.body.filter !== undefined ? structuredClone(w.body.filter) : null,
+      filter: bodyFilter && w.body.filter !== undefined ? structuredClone(w.body.filter) : null,
       options: {},
       done: { field: null, values: [] },
       view: w.display === "grid" && typeof w.body.view === "number" ? w.body.view : null,
-      rows: Number.isInteger(limit) && limit >= 1 && limit <= MAX_VIEW_ROWS ? limit : VIEW_ROWS,
+      rows: Number.isInteger(limit) && limit >= 1 && limit <= MAX_VIEW_ROWS ? limit : w.display === "strip" ? STRIP_ROWS : VIEW_ROWS,
       text: w.display === "note" && typeof w.options?.text === "string" ? w.options.text : "",
       weeks: w.display === "workload" && Number.isInteger(w.body.weeks) ? Number(w.body.weeks) : HEAT_WEEKS,
       start: w.display === "workload" && Number.isInteger(w.body.start) ? Number(w.body.start) : 0,
       group: w.display === "workload" && Number.isInteger(w.body.group) ? Number(w.body.group) : null,
       source: w.display === "grid" && w.read === "view" ? "view" : "here",
       grid: here ? gridChoicesOf(w.body) : null,
+      url: w.display === "web" && typeof w.options?.url === "string" ? w.options.url : "",
+      fields: w.display === "fields" && Array.isArray(w.options?.fields) ? w.options.fields.filter((k) => typeof k === "string") : [],
+      activity:
+        w.display === "activity"
+          ? {
+              types: Array.isArray(w.body.types) ? w.body.types.filter((x) => typeof x === "string") : [],
+              kinds: kindsOf(w.body.show),
+              related: w.body.related !== false,
+              limit: Number.isInteger(w.body.limit) ? Math.min(MAX_ACTIVITY_LIMIT, Math.max(1, Number(w.body.limit))) : ACTIVITY_ROWS,
+            }
+          : OTHER_DEFAULTS.activity,
     };
   }
   const shape = chartShape(w);
@@ -251,7 +290,11 @@ export function fitState(s, fields) {
 export function problemOf(s, fields) {
   if (s.display === "note") return s.text.trim() ? null : "noteWidget.noText";
   if (s.display === "workload") return null;
+  if (s.display === "web") return s.url.trim() ? (embedTemplateProblem(s.url.trim()) ? "webWidget.badUrl" : null) : "webWidget.noUrl";
+  if (s.display === "activity") return s.activity.kinds.length ? null : "activityWidget.noKinds";
   if (!s.type) return "widgetEditor.noType";
+  if (s.display === "fields") return s.fields.length ? null : "fieldsWidget.noFields";
+  if (s.display === "strip") return null;
   if (s.display === "grid" && s.source === "view") return s.view === null ? "viewWidget.noView" : null;
   if (s.display === "grid") return s.grid?.columns.length ? null : "gridWidget.noColumns";
   const levels = groupLevels(s.display);
@@ -325,6 +368,24 @@ export function widgetOf(s, key, base = null) {
     return { key, display: "workload", read: "workload", ...kept, body: { weeks, ...(start ? { start } : {}), ...(s.group !== null ? { group: s.group } : {}) }, ...place };
   }
   if (s.display === "note") return { key, display: "note", read: "none", ...kept, body: {}, ...place, options: { text: s.text.slice(0, NOTE_MAX) } };
+  // Slice 4 of ADR-0103. A web page reads nothing: its address is filled from the page when it is drawn.
+  if (s.display === "web") return { key, display: "web", read: "none", ...kept, body: {}, ...place, options: { url: s.url.trim() } };
+  if (s.display === "activity") {
+    const a = s.activity;
+    const show = showOf(a.kinds);
+    /** @type {Record<string, unknown>} */
+    const body = { ...(a.types.length ? { types: a.types.slice(0, 20) } : {}), ...(show ? { show } : {}), ...(a.related ? {} : { related: false }), limit: Math.min(MAX_ACTIVITY_LIMIT, Math.max(1, Math.round(a.limit) || ACTIVITY_ROWS)) };
+    return { key, display: "activity", read: "activity", ...kept, body, ...place };
+  }
+  // A strip of the latest media: the records' thumbnails, newest first; the title leads to the type's grid.
+  if (s.display === "strip") {
+    const filter = hasFilter(s.filter) ? s.filter : null;
+    const sort = base?.display === "strip" && Array.isArray(base.body.sort) ? base.body.sort : [{ field: "id", dir: "desc" }];
+    const limit = Math.min(MAX_VIEW_ROWS, Math.max(1, Math.round(s.rows) || STRIP_ROWS));
+    return { key, display: "strip", read: "query", type: s.type, ...kept, ...(filter ? { filter } : {}), body: { type: s.type, ...(filter ? { filter } : {}), sort, limit, columns: [{ key: "thumb", thumbnail: true }] }, ...place };
+  }
+  // A record's fields: one record, found by the follow or the page's record (`withLinks`).
+  if (s.display === "fields") return { key, display: "fields", read: "query", type: s.type, ...kept, body: { type: s.type, limit: 1 }, ...place, options: { fields: s.fields.slice(0, MAX_RECORD_FIELDS) } };
   const groupBy = s.groups.filter((g) => g.field).map((g) => (g.bucket ? { field: g.field, bucket: g.bucket } : g.field));
   /** @type {Record<string, unknown>[]} */
   const aggregates = [s.op === "count" ? { key: MEASURE_KEY, op: "count" } : { key: MEASURE_KEY, op: s.op, field: s.measure }];
@@ -416,6 +477,22 @@ export function withLinks(w, linked, lookup) {
   /** @type {Widget} */
   const out = { ...w };
   delete out.follow;
+  // A web page, an activity feed and a record's fields (slice 4) follow a selected record itself, or show the page's
+  // record (an activity feed: `of: "record"`; a record's fields: `id is { context: record }`).
+  if (followsRecord(w)) {
+    if (linked.follow) out.follow = { source: linked.follow.source, path: "" };
+    const onRecord = !linked.follow && linked.context !== null;
+    if (w.display === "activity") {
+      const { of: _of, ...body } = w.body;
+      out.body = onRecord ? { ...body, of: "record" } : body;
+    }
+    if (w.display === "fields") {
+      const { filter: _filter, ...body } = w.body;
+      out.body = onRecord ? { ...body, filter: joinContext(null, "") } : body;
+      delete out.filter;
+    }
+    return out;
+  }
   if (!w.type || !(FOLLOW_READS).includes(w.read)) return out;
   if (linked.follow) out.follow = { ...linked.follow };
   if (linked.context !== null) {

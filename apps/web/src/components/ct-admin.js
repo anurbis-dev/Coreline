@@ -13,6 +13,7 @@ import { renderWebhook, renderWebhooks } from "./admin-webhooks.js";
 import { renderJournal } from "./admin-journal.js";
 import { renderNavigation } from "./admin-navigation.js";
 import { renderCalendar } from "./admin-calendar.js";
+import { renderEmbedHosts } from "./admin-embed-hosts.js";
 import { renderTemplates } from "./admin-templates.js";
 import { renderProjectSettings, renderProjects } from "./admin-projects.js";
 import { renderNotificationRules } from "./admin-notifications.js";
@@ -47,6 +48,7 @@ export const ADMIN_SECTIONS = [
   { key: "webhooks", label: "admin.webhooks", draw: renderWebhooks },
   { key: "notifications", label: "admin.notifications", draw: renderNotificationRules },
   { key: "feeds", label: "admin.feeds", draw: renderFeeds },
+  { key: "embed-hosts", label: "admin.embedHosts", draw: renderEmbedHosts },
   { key: "storage", label: "admin.storage", draw: renderStorage },
   { key: "deck", label: "admin.deck", draw: renderDeck },
   { key: "settings", label: "admin.settings", draw: renderSettings },
