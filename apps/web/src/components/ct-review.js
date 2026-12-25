@@ -11,6 +11,7 @@ import { api } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
 import { readPersonal, writePersonal } from "../lib/personal-storage.js";
 import { noteParam, timeParam } from "../lib/notes.js";
+import { viewParam } from "../lib/model-view.js";
 import { realtime, SCHEMA_EVENT } from "../lib/realtime.js";
 import { newerRecord, statusFieldOf } from "../lib/review-status.js";
 import { sessionDate } from "../lib/dailies.js";
@@ -309,7 +310,20 @@ export class CtReview extends HTMLElement {
       t: sightT,
       ...(isVideo ? this.videoHooks(annot, store, asset) : {}),
     };
-    if (r3d) this.mount3d(r3d, stage, light, asset, token);
+    if (r3d) {
+      this.mount3d(r3d, stage, light, asset, token);
+      // "Open at this view" on a client's 3D note (ADR-0102): once the model is up, the camera, hidden meshes, explode
+      // and pose go to that view. Once: the address loses `view`, so a later reload of the file opens as usual.
+      const view = viewParam(location.search);
+      if (view) {
+        const url = new URL(location.href);
+        url.searchParams.delete("view");
+        history.replaceState(history.state, "", url.pathname + url.search + url.hash);
+        void r3d.whenReady(aid).then(() => {
+          if (token === this.token) r3d.goToView(view);
+        });
+      }
+    }
     else {
       const docSize = asset.width > 0 && asset.height > 0 ? { w: asset.width, h: asset.height } : undefined;
       this.viewer = (isVideo ? mountVideo : mountImage)(stage, asset, store.mediaUrl(aid), docSize ? { docSize } : {}, vhost);

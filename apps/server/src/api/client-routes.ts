@@ -13,7 +13,7 @@ import { clientAccess, containersOnSite } from "../clients/access.ts";
 import { ClientService, type Invite } from "../clients/service.ts";
 import { ClientViews, journalHead } from "../clients/views.ts";
 import { listNotices, markNoticesRead } from "../clients/notifications.ts";
-import { CLIENT_PICTURE_TYPES, FeedbackError, FeedbackService, MAX_CLIENT_PICTURE, MAX_NOTE_TEXT, type Decision, type FeedbackFiles, type NoteFrame } from "../clients/feedback.ts";
+import { CLIENT_PICTURE_TYPES, FeedbackError, FeedbackService, MAX_CLIENT_PICTURE, MAX_NOTE_TEXT, type Decision, type FeedbackFiles, type ModelView, type NoteFrame, MAX_VIEW_HIDDEN } from "../clients/feedback.ts";
 import { FileError } from "../files/files.ts";
 import { LoginLimiter, sessionCookieHeaders, signedInBody } from "./auth-routes.ts";
 import { SESSION_DAYS } from "../auth/auth.ts";
@@ -118,19 +118,51 @@ export function registerClientRoutes(api: FastifyInstance, deps: ClientRouteDeps
       throw e;
     }
   };
-  /** Where a drawing was made (slice 4b): the item's file field, seconds from the start and the frame rate. */
+  /**
+   * Where a note or drawing was made: the item's file field and either seconds from the start with the frame rate
+   * (slice 4b) or a 3D view (ADR-0102). One object schema, not anyOf branches, so Fastify's removeAdditional cannot
+   * strip one branch's keys while trying another; the feedback service requires exactly one of `t` and `view`.
+   */
+  const VEC3 = { type: "array", minItems: 3, maxItems: 3, items: { type: "number" } } as const;
+  const VIEW = {
+    type: "object",
+    required: ["cam"],
+    additionalProperties: false,
+    properties: {
+      cam: {
+        type: "object",
+        required: ["p", "t"],
+        additionalProperties: false,
+        properties: { p: VEC3, t: VEC3, fov: { type: "number", minimum: 1, maximum: 179 }, turns: { type: "integer", minimum: 0, maximum: 3 } },
+      },
+      hidden: { anyOf: [{ type: "array", maxItems: MAX_VIEW_HIDDEN, items: { type: "integer", minimum: 0, maximum: 9999999 } }, { type: "null" }] },
+      explode: { anyOf: [{ type: "number", minimum: 0, maximum: 1 }, { type: "null" }] },
+      anim: {
+        anyOf: [
+          { type: "object", required: ["clip", "t"], additionalProperties: false, properties: { clip: { type: "integer", minimum: 0, maximum: 10000 }, t: { type: "number", minimum: 0, maximum: 1e7 } } },
+          { type: "null" },
+        ],
+      },
+    },
+  } as const;
   const FRAME = {
     anyOf: [
       {
         type: "object",
-        required: ["field", "t"],
+        required: ["field"],
         additionalProperties: false,
-        properties: { field: KEY, t: { type: "number", minimum: 0, maximum: 1e7 }, fps: { anyOf: [{ type: "number", exclusiveMinimum: 0, maximum: 1000 }, { type: "null" }] } },
+        properties: { field: KEY, t: { type: "number", minimum: 0, maximum: 1e7 }, fps: { anyOf: [{ type: "number", exclusiveMinimum: 0, maximum: 1000 }, { type: "null" }] }, view: VIEW },
       },
       { type: "null" },
     ],
   } as const;
-  const frameOf = (f: { field: string; t: number; fps?: number | null } | null | undefined): NoteFrame | null => (f ? { field: f.field, t: f.t, fps: f.fps ?? null } : null);
+  type FrameBody = { field: string; t?: number; fps?: number | null; view?: unknown };
+  /** A frame body as the service takes it; one with both or neither of a time and a view is refused (400). */
+  const frameOf = (f: FrameBody | null | undefined): NoteFrame | null => {
+    if (!f) return null;
+    if ((f.t === undefined) === (f.view === undefined)) throw new FeedbackError(400, "invalid", "a frame has either a time (t) or a 3D view (view)");
+    return f.view !== undefined ? { field: f.field, view: f.view as ModelView } : { field: f.field, t: f.t as number, fps: f.fps ?? null };
+  };
 
   // A client's flattened drawing arrives as the picture's own bytes (PNG or JPEG), never buffered past the limit.
   api.addContentTypeParser(CLIENT_PICTURE_TYPES, { parseAs: "buffer", bodyLimit: MAX_CLIENT_PICTURE }, (_req, body, done) => done(null, body));
@@ -190,7 +222,7 @@ export function registerClientRoutes(api: FastifyInstance, deps: ClientRouteDeps
     },
     async (req, reply) => {
       const { type, id } = req.params as { type: string; id: number };
-      const b = req.body as { text: string; replyTo?: number | null; attachment?: number | null; frame?: { field: string; t: number; fps?: number | null } | null };
+      const b = req.body as { text: string; replyTo?: number | null; attachment?: number | null; frame?: FrameBody | null };
       const v = await view(req);
       return answer(reply, async () => {
         await feedback.addClientNote(v.schema, v.sharing, v.scope, v.access, type, id, b.text, b.replyTo ?? null, { attachment: b.attachment ?? null, frame: frameOf(b.frame) });

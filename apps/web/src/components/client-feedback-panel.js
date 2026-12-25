@@ -4,9 +4,12 @@
 // page tells it when the record or the notes about it changed (live views, rule 5), and it reads the feedback again.
 // A client's drawing (slice 4b) shows as its picture with "Open at f…", which opens the review screen on that frame;
 // a reply can carry a picture of the studio's own (the note's attachment, read by the clients of that thread).
+// A client note on a 3D version carries the view the client was looking at (ADR-0102): "Open at this view" opens the
+// review screen with the model there.
 
 import { t } from "../i18n/index.js";
 import { api, errorMessageKey } from "../lib/api.js";
+import { viewToParam } from "../lib/model-view.js";
 import { threads } from "../lib/client-site.js";
 import { h, render } from "../lib/dom.js";
 import { uploadFile } from "../lib/thumbnails.js";
@@ -32,13 +35,15 @@ function frameLabel(time, fps) {
 }
 
 /**
- * The review screen of the item's media field at a drawing's frame (`?t=` seconds; a picture opens as it is).
+ * The review screen of the item's media field at a drawing's frame (`?t=` seconds; a picture opens as it is), or at a
+ * 3D note's view (`?view=`, ADR-0102).
  * @param {{ type: string, id: number }} item
- * @param {{ field: string, t: number, fps: number | null }} frame
+ * @param {{ field: string, t?: number, fps?: number | null, view?: import("../lib/model-view.js").ModelView }} frame
  */
 export function frameHref(item, frame) {
   const path = `/review/${encodeURIComponent(item.type)}/${item.id}/${encodeURIComponent(frame.field)}`;
-  return frame.fps ? `${path}?t=${Math.round(frame.t * 1e6) / 1e6}` : path;
+  if (frame.view) return `${path}?view=${viewToParam(frame.view)}`;
+  return frame.fps ? `${path}?t=${Math.round(Number(frame.t) * 1e6) / 1e6}` : path;
 }
 
 /** @param {string} iso */
@@ -231,7 +236,7 @@ export class CtClientFeedbackPanel extends HTMLElement {
       ? h(
           "a",
           { class: "ct-link-button ct-client-feedback-panel__frame", href: frameHref(item, n.frame) },
-          n.frame.fps ? t("clientFeedback.openAtFrame", { frame: frameLabel(n.frame.t, n.frame.fps) }) : t("clientFeedback.openInReview"),
+          n.frame.view ? t("clientFeedback.openAtView") : n.frame.fps ? t("clientFeedback.openAtFrame", { frame: frameLabel(n.frame.t, n.frame.fps) }) : t("clientFeedback.openInReview"),
         )
       : null;
     const pic = a?.preview

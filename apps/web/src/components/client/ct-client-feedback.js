@@ -189,7 +189,9 @@ export class CtClientFeedback extends HTMLElement {
             : status === 413 || status === 429
               ? "client.draw.tooLarge"
               : /** @type {any} */ (e)?.code === "drawing_moved"
-                ? "client.draw.moved"
+                ? this.player?.model
+                  ? "client.model.moved"
+                  : "client.draw.moved"
                 : "client.feedback.sendFailed",
       );
       this.errorAt = at;
@@ -223,7 +225,7 @@ export class CtClientFeedback extends HTMLElement {
         const extra = {};
         if (drawing) {
           // A retry of a failed send stores the same drawing once (an unused picture can be attached later).
-          const key = `${this.base}|${drawing.ids.join(",")}|${drawing.frame.t}|${drawing.blob.size}`;
+          const key = `${this.base}|${drawing.ids.join(",")}|${JSON.stringify(drawing.frame)}|${drawing.blob.size}`;
           let id = this.storedPicture?.key === key ? this.storedPicture.id : null;
           if (id === null) {
             this.storingAt = at;
@@ -237,6 +239,10 @@ export class CtClientFeedback extends HTMLElement {
           extra.frame = drawing.frame;
           sent = drawing.ids;
           frameMissing = drawing.frameMissing;
+        } else if (at === "note") {
+          // A new note on a 3D version carries the view on screen (ADR-0102): the studio opens the model there.
+          const view = this.player?.view?.() ?? null;
+          if (view) extra.frame = view;
         }
         return api("POST", `${this.base}/notes`, { ...body, ...extra });
       },
@@ -255,18 +261,24 @@ export class CtClientFeedback extends HTMLElement {
 
   /** The player's drawings changed or the playhead moved: the note boxes' drawing line says what goes with a note. */
   drawingChanged() {
-    for (const el of this.querySelectorAll("[data-drawing-line]")) render(/** @type {HTMLElement} */ (el), ...this.drawingLineContent());
+    for (const el of this.querySelectorAll("[data-drawing-line]")) render(/** @type {HTMLElement} */ (el), ...this.drawingLineContent(el.getAttribute("data-drawing-line") === "note"));
   }
 
-  /** What a note box says about the drawing: what goes with the note, or an offer to draw. */
-  drawingLineContent() {
+  /**
+   * What a note box says about the drawing: what goes with the note, or an offer to draw.
+   * @param {boolean} forNote
+   */
+  drawingLineContent(forNote) {
     const p = this.player;
-    if (!this.drawingsOn || !p?.drawable()) return [];
+    if (!p?.drawable()) return [];
+    // A new note on a model carries the view on screen (ADR-0102), with or without a drawing: the box says so.
+    const viewLine = p.model && forNote ? h("span", { class: "ct-client-feedback__view-note" }, t("client.model.viewGoes")) : null;
+    if (!this.drawingsOn) return viewLine ? [icon("box"), viewLine] : [];
     const pending = p.pending();
     if (pending) {
       return [
         icon("pencil"),
-        h("span", {}, pending.label ? t("client.draw.goesWithFrame", { frame: pending.label }) : t("client.draw.goesWith")),
+        h("span", {}, p.model ? t("client.model.goesWithView") : pending.label ? t("client.draw.goesWithFrame", { frame: pending.label }) : t("client.draw.goesWith")),
       ];
     }
     return [
@@ -275,15 +287,20 @@ export class CtClientFeedback extends HTMLElement {
         { type: "button", class: "ct-link-button", disabled: this.busy, onclick: () => p.startDrawing() },
         icon("pencil"),
         " ",
-        t("client.draw.offer"),
+        t(p.model ? "client.model.drawOffer" : "client.draw.offer"),
       ),
+      viewLine,
     ];
   }
 
-  /** The line in a note box; filled in place (typing in the box is never redrawn under the client). */
-  drawingLine() {
-    const el = h("p", { class: "ct-client-feedback__drawing", "data-drawing-line": "", "aria-live": "polite" });
-    render(el, ...this.drawingLineContent());
+  /**
+   * The line in a note box; filled in place (typing in the box is never redrawn under the client). The new note's box
+   * also says that the view goes with the note on a model (a reply carries a view only with a drawing).
+   * @param {boolean} forNote
+   */
+  drawingLine(forNote) {
+    const el = h("p", { class: "ct-client-feedback__drawing", "data-drawing-line": forNote ? "note" : "reply", "aria-live": "polite" });
+    render(el, ...this.drawingLineContent(forNote));
     return el;
   }
 
@@ -295,8 +312,15 @@ export class CtClientFeedback extends HTMLElement {
     const a = n.attachment;
     if (!a && !n.frame) return null;
     const frameLabel = n.frame && n.frame.fps ? frameOf(n.frame.t, n.frame.fps).label : "";
-    const jump =
-      n.frame && n.frame.fps
+    const jump = n.frame?.view
+      ? h(
+          "button",
+          { type: "button", class: "ct-link-button ct-client-feedback__frame", title: t("client.model.toView"), onclick: () => void this.player?.seek(n.frame) },
+          icon("box"),
+          " ",
+          t("client.model.view"),
+        )
+      : n.frame && n.frame.fps
         ? h(
             "button",
             {
@@ -444,7 +468,7 @@ export class CtClientFeedback extends HTMLElement {
             },
             h("label", { class: "ct-visually-hidden", for: "ct-client-reply-text" }, t("client.feedback.replyLabel")),
             this.textarea("ct-client-reply-text", "reply", t("client.feedback.replyPlaceholder")),
-            this.drawingLine(),
+            this.drawingLine(false),
             this.errorLine("reply"),
             h(
               "div",
@@ -496,7 +520,7 @@ export class CtClientFeedback extends HTMLElement {
         },
         h("label", { class: "ct-client-feedback__label", for: "ct-client-note-text" }, t("client.feedback.newNote")),
         this.textarea("ct-client-note-text", "note", t("client.feedback.notePlaceholder")),
-        this.drawingLine(),
+        this.drawingLine(true),
         h("p", { class: "ct-client-feedback__hint ct-muted" }, t("client.feedback.whoSees")),
         this.errorLine("note"),
         h(

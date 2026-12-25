@@ -99,6 +99,7 @@ A local daemon with a localhost API. It keeps a local cache synchronized by `seq
 | Page of 100 rows with five row-local formula fields (ADR-0093) | under +5 ms over the page without them (measured +0.6 ms) |
 | Filter or sort a whole type by a formula field, 100k tasks (ADR-0093) | under 150 ms server-side (measured 2–108 ms p50, 137 ms p95 at worst) |
 | Row-local formula values in realtime deltas and catch-up (ADR-0093) | within the delivery and catch-up budgets (measured: delivery unchanged within noise, 12–18 ms p50 with five formulas for 500 clients; stamping 3.5–5.7 µs a record) |
+| 3D model on the client review site (ADR-0102) | no JavaScript added to the first load (the viewer loads with the first model); a model above 100 MB on a phone or tablet, 500 MB elsewhere, is refused before download with the sizes said; loading shows byte progress |
 | Webhook dispatcher with 20 hooks (ADR-0091) | 2,000 events per second (measured 2,370–2,570 with 125,000 deliveries written; no cost on the write path) |
 
 CI fails a build when a measured value worsens by more than 20%.

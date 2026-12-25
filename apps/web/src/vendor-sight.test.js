@@ -13,13 +13,23 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const src = dirname(fileURLToPath(import.meta.url));
 const vendor = join(src, "vendor", "sight");
 
-/** index.html's import map: bare name (or prefix ending in "/") → a path under apps/web/src. */
-function importMap() {
-  const html = readFileSync(join(src, "index.html"), "utf8");
+/**
+ * A page's import map: bare name (or prefix ending in "/") → a path under apps/web/src.
+ * @param {string} page
+ */
+function importMap(page = "index.html") {
+  const html = readFileSync(join(src, page), "utf8");
   const maps = [...html.matchAll(/<script type="importmap">([\s\S]*?)<\/script>/g)];
-  assert.equal(maps.length, 1, "index.html has one import map");
+  assert.equal(maps.length, 1, `${page} has one import map`);
   return /** @type {Record<string, string>} */ (JSON.parse(/** @type {string} */ (maps[0]?.[1])).imports);
 }
+
+// The client site opens 3D versions with the same viewer (ADR-0102): its page maps the same names to the same files.
+test("client.html carries index.html's import map, before its module script", () => {
+  assert.deepEqual(importMap("client.html"), importMap());
+  const html = readFileSync(join(src, "client.html"), "utf8");
+  assert.ok(html.indexOf('type="importmap"') < html.indexOf('type="module"'), "an import map must come before the first module script");
+});
 
 /** @param {string} spec @param {Record<string, string>} map @returns {string | null} a URL path, as the browser resolves it */
 function resolveMapped(spec, map) {

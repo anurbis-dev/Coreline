@@ -5,6 +5,8 @@
 // client's access) and nothing links into the studio app. The side panel holds the client's decision and notes
 // (ct-client-feedback.js, ADR-0099). "Draw" turns on Sight's annotator over an in-memory store (lib/client-drawing.js,
 // slice 4b): the client draws on the frame on screen, and the note it sends carries the flattened picture.
+// A 3D version opens in the studio's own 3D frame (lib/review-3d.js over Sight's 3D viewer, ADR-0102): its notes carry
+// the view on screen, and a drawing on the model is sent as the flattened view.
 // /client/:type/:id/review/:item
 
 import { t, tOptional } from "../../i18n/index.js";
@@ -19,7 +21,9 @@ import { mountImage } from "../../vendor/sight/viewers/image.js";
 import { mountVideo } from "../../vendor/sight/viewers/video.js";
 import { viewerFor } from "../../vendor/sight/viewers/viewer.js";
 import { createAnnotator } from "../../vendor/sight/annotate.js";
-import { createClientDrawStore, drawingsAt, flattenDrawing, frameOf, pictureFileName } from "../../lib/client-drawing.js";
+import { createClientDrawStore, drawingsAt, flattenDrawing, flattenView, frameOf, pictureFileName } from "../../lib/client-drawing.js";
+import { drawingsAtView, modelLimit } from "../../lib/model-view.js";
+import { fileSize } from "../../lib/note-cards.js";
 import { currentClient } from "./client-session.js";
 import { stateCard, waitLabel } from "./ct-client-app.js";
 import { forgetContainer, readContainer, recentContainer, rememberContainer } from "./ct-client-container.js";
@@ -42,7 +46,9 @@ const NARROW_AT = 720;
  * `media` holds, per asset id on screen, its frame rate and playable URL for the store.
  * `onDrawings` is told when the drawings of the asset on screen change (the note box shows what goes with a note).
  * `drawOn` says whether the item on screen takes drawings (its feedback answer says so).
- * @type {{ userId: number, store: ReturnType<typeof createClientDrawStore>, annot: any, light: HTMLElement, media: Map<string, { fps: number, url: string }>, onDrawings: (() => void) | null, drawOn: boolean } | null}
+ * `files` holds the file description of each 3D item opened, for the 3D frame (signed URLs, the archive's base);
+ * `r3d` is that frame, made with the first model (Sight's 3D viewer keeps its parsed models for the page's life).
+ * @type {{ userId: number, store: ReturnType<typeof createClientDrawStore>, annot: any, light: HTMLElement, media: Map<string, { fps: number, url: string }>, files: Map<string, any>, r3d?: any, onDrawings: (() => void) | null, drawOn: boolean } | null}
  */
 let shared = null;
 
@@ -85,7 +91,17 @@ function sharedFor(userId) {
     narrowAt: NARROW_AT,
     t: sightT,
   });
-  const sh = { userId, store, annot, light: h("div", { class: "light ct-review__light ct-client-review__frame" }), media, onDrawings: /** @type {(() => void) | null} */ (null), drawOn: false };
+  const sh = {
+    userId,
+    store,
+    annot,
+    light: h("div", { class: "light ct-review__light ct-client-review__frame" }),
+    media,
+    files: /** @type {Map<string, any>} */ (new Map()),
+    /** @type {any} */ r3d: undefined,
+    onDrawings: /** @type {(() => void) | null} */ (null),
+    drawOn: false,
+  };
   shared = sh;
   return sh;
 }
@@ -95,12 +111,17 @@ function sharedFor(userId) {
  * @typedef {{
  *   drawable: () => boolean,
  *   pending: () => { count: number, label: string } | null,
- *   capture: () => Promise<{ blob: Blob, name: string, frame: { field: string, t: number, fps: number | null }, ids: string[], frameMissing: boolean } | null>,
+ *   capture: () => Promise<{ blob: Blob, name: string, frame: NoteFrame, ids: string[], frameMissing: boolean } | null>,
  *   clear: (ids: string[]) => Promise<void>,
  *   startDrawing: () => void,
- *   seek: (frame: { field: string, t: number }) => boolean,
+ *   seek: (frame: NoteFrame) => boolean,
+ *   view?: () => NoteFrame | null,
+ *   model?: boolean,
  * }} DrawingPlayer
+ * A 3D player (`model`) also gives the view on screen (`view`), which a new note carries without a drawing (ADR-0102).
  */
+
+/** @typedef {{ field: string, t: number, fps: number | null } | { field: string, view: import("../../lib/model-view.js").ModelView }} NoteFrame */
 
 /**
  * What Sight's 2D viewers ask of the annotator (view2d.js, video.js, video-bar.js), for a frame without one: nothing
@@ -378,6 +399,7 @@ export class CtClientReview extends HTMLElement {
     }
     if (token !== this.token) return;
     const kind = file ? viewerFor({ kind: mediaKind(file) }) : null;
+    if (kind === "model3d" && sh) return this.open3d({ sh, stage, frame, file, field, current, token, readFile, drawBtn });
     if (kind !== "video" && kind !== "image") return this.showInStage(stage, t(kind ? "client.unsupported" : "client.noMedia"));
     if (!playUrl(file)) {
       // Still being processed (the worker makes the web copy), or the original is gone and no copy was made.
@@ -466,6 +488,247 @@ export class CtClientReview extends HTMLElement {
   }
 
   /**
+   * A 3D version (ADR-0102): the studio's 3D frame (lib/review-3d.js) over Sight's 3D viewer, in this page's frame. The
+   * model loads from the signed URLs the client's own file read gave (an archive's members by its signed path), with
+   * Sight's progress plate; a model larger than this device opens is refused first, with the sizes said. A failed load
+   * whose link expired reads the file again and loads once more; any other failure stays as the viewer says it.
+   * @param {{ sh: NonNullable<typeof shared>, stage: HTMLElement, frame: HTMLElement, file: any, field: string, current: { type: string, id: number }, token: number, readFile: () => Promise<any>, drawBtn: HTMLElement }} at
+   */
+  async open3d({ sh, stage, frame, file, field, current, token, readFile, drawBtn }) {
+    const urls = file?.urls ?? {};
+    if (!urls.original && !urls.zip) return this.showInStage(stage, t("client.noMedia"));
+    const limit = modelLimit();
+    const size = Number(file.size) || 0;
+    if (size > limit.bytes) return this.showInStage(stage, t(limit.phone ? "client.model.tooLargePhone" : "client.model.tooLarge", { size: fileSize(size), limit: fileSize(limit.bytes) }));
+    render(stage, waitLabel(t("client.model.preparing")));
+    const aid = `client:${current.type}:${current.id}:${field}`;
+    const asset = { id: aid, kind: "model3d", name: String(file.name ?? ""), ext: extOf(file.name), width: 0, height: 0, duration: 0 };
+    /** @type {any} */
+    let r3d;
+    sh.files.set(aid, file);
+    try {
+      r3d = await this.review3d(sh);
+      // A model archive (ADR-0040): its member list picks the model it opens with.
+      if (asset.ext === ".zip") {
+        if (!urls.zip) throw new Error("no archive URL");
+        const res = await fetch(String(urls.zip), { credentials: "same-origin" });
+        if (!res.ok) throw new Error(`archive ${res.status}`);
+        const members = /** @type {{ path: string, size: number }[]} */ ((await res.json()).members ?? []);
+        if (token !== this.token) return;
+        const main = r3d.pickMainModel(members, asset.name);
+        if (!main) return this.showInStage(stage, t("client.model.noModel"));
+        r3d.setArchive(aid, { main, members });
+        asset.ext = extOf(main);
+      } else r3d.setArchive(aid, null);
+    } catch (e) {
+      console.warn(e);
+      if (token === this.token) this.showInStage(stage, t(errorMessageKey(e) === "error.network" || e instanceof TypeError ? "client.serverUnreachable" : "client.mediaFailed"), () => void this.open());
+      return;
+    }
+    if (token !== this.token) return;
+    sh.drawOn = !!this.feedback?.drawingsOn;
+    sh.media.set(aid, { fps: 0, url: String(urls.original ?? "") });
+    drawBtn.title = t("client.model.drawTitle");
+    drawBtn.setAttribute("aria-label", t("client.model.drawTitle"));
+    sh.annot.mount(frame);
+    sh.annot.setAsset(asset);
+    sh.annot.refreshCaps?.();
+    this.cleanups.push(() => {
+      if (sh.annot.isOn()) sh.annot.toggle(false);
+      sh.annot.unmount();
+    });
+    this.mounted = true;
+    render(stage);
+    let m = r3d.mount(stage, frame, asset);
+    this.viewer = m.viewer;
+    let retried = false;
+    // model3d.js shows a failure as `.ph` in its element; nothing else tells the frame. An expired link (403 on a
+    // one-byte read) gets new URLs and one more load.
+    const watch = new MutationObserver(() => {
+      if (retried || !m.viewer.surface.querySelector(":scope > .ph")) return;
+      retried = true;
+      const probe = r3d.host.store.mediaUrl(aid);
+      void fetch(probe, { headers: { Range: "bytes=0-0" } })
+        .then((res) => {
+          void res.body?.cancel().catch(() => {});
+          if (res.status !== 403) throw new Error("not an expired link");
+          return readFile();
+        })
+        .then((fresh) => {
+          if (token !== this.token) return;
+          sh.files.set(aid, fresh);
+          m.unmount();
+          r3d.renew();
+          m = r3d.mount(stage, frame, asset);
+          this.viewer = m.viewer;
+          watch.observe(m.viewer.surface, { childList: true });
+        })
+        .catch(() => {});
+    });
+    watch.observe(m.viewer.surface, { childList: true });
+    this.cleanups.push(() => {
+      watch.disconnect();
+      m.unmount();
+    });
+    // The 3D keys (fly, frame, saved views, shading) while the annotator is off; the page's own keys still step items.
+    const onKey = (/** @type {KeyboardEvent} */ e) => {
+      if (e.defaultPrevented || isTyping(e.target) || sh.annot.isOn()) return;
+      r3d.onKey(e);
+    };
+    const onKeyUp = (/** @type {KeyboardEvent} */ e) => r3d.onKeyUp(e);
+    const onBlur = () => r3d.releaseKeys();
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", onBlur);
+    this.cleanups.push(() => {
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", onBlur);
+      r3d.releaseKeys();
+    });
+    this.wireDrawing3d(sh, r3d, { asset, field, token });
+  }
+
+  /**
+   * The page's 3D frame, made with the first model: three.js and Sight's viewer load only then. Its 3D look and the
+   * per-model turns and saved views are kept in this browser per client account, apart from any studio account's.
+   * @param {NonNullable<typeof shared>} sh
+   */
+  async review3d(sh) {
+    if (sh.r3d) return sh.r3d;
+    const [{ createModel3d }, { meshOrder }, { createReview3d, pickMainModel }] = await Promise.all([
+      import("../../vendor/sight/viewers/model3d.js"),
+      import("../../vendor/sight/model3d-core.js"),
+      import("../../lib/review-3d.js"),
+    ]);
+    const key = (/** @type {string} */ k) => `${SETTING_PREFIX}u${sh.userId}:${k}`;
+    sh.r3d ??= Object.assign(
+      createReview3d({
+        store: {
+          mediaUrl: (aid) => String(sh.files.get(aid)?.urls?.original ?? ""),
+          file: (aid) => sh.files.get(aid) ?? null,
+        },
+        annot: sh.annot,
+        t: sightT,
+        createModel3d,
+        meshOrder,
+        prefs: {
+          read: (k) => {
+            try {
+              return localStorage.getItem(key(k));
+            } catch {
+              return null;
+            }
+          },
+          write: (k, text) => {
+            try {
+              localStorage.setItem(key(k), text);
+            } catch {
+              // Private mode: the look lasts for this visit.
+            }
+          },
+        },
+      }),
+      { pickMainModel },
+    );
+    return sh.r3d;
+  }
+
+  /**
+   * Notes and drawings on a 3D version (ADR-0102), as the studio's 3D review has them: a drawing is made at a view
+   * (Sight's 3D annotator: the camera, hidden meshes, explode and pose), and a new note carries the view on screen.
+   * A drawing shown at the view goes with the next note as the flattened view; "Go to view" in the thread moves the
+   * model back to a note's view.
+   * @param {NonNullable<typeof shared>} sh
+   * @param {any} r3d
+   * @param {{ asset: { id: string, name: string }, field: string, token: number }} at
+   */
+  wireDrawing3d(sh, r3d, { asset, field, token }) {
+    const live = () => token === this.token && this.mounted;
+    const fb = this.feedback;
+    const shown = () => drawingsAtView(drawingsAt(sh.annot, null, 25), r3d.view());
+    /** @type {DrawingPlayer} */
+    const player = {
+      model: true,
+      drawable: () => live() && !!r3d.view(),
+      pending: () => {
+        if (!live()) return null;
+        const items = shown();
+        return items.length ? { count: items.length, label: "" } : null;
+      },
+      view: () => {
+        const view = live() ? r3d.view() : null;
+        return view ? { field, view } : null;
+      },
+      capture: async () => {
+        if (!live()) return null;
+        await sh.annot.flush?.();
+        const items = shown();
+        const view = r3d.view();
+        if (!items.length || !view) return null;
+        const { blob } = await flattenView({ capture: () => r3d.capture(), items });
+        return { blob, name: pictureFileName(asset.name, t("client.model.viewName")), frame: { field, view }, ids: items.map((/** @type {any} */ it) => it.id), frameMissing: false };
+      },
+      clear: async (ids) => {
+        if (!ids.length) return;
+        await sh.annot.flush?.();
+        const now = Date.now() + 1;
+        sh.store.forget(ids);
+        if (token === this.token) sh.annot.applyRows(ids.map((id) => ({ id, kind: "shape", target_asset_id: asset.id, deleted_at: now, updated_at: now })));
+        if (sh.annot.isOn() && !drawingsAt(sh.annot, null, 25).length) sh.annot.toggle(false);
+      },
+      startDrawing: () => {
+        if (live() && !sh.annot.isOn()) sh.annot.toggle(true);
+      },
+      seek: (frame) => {
+        if (!live() || frame.field !== field || !("view" in frame)) return false;
+        if (sh.annot.isOn()) sh.annot.toggle(false);
+        const moved = r3d.goToView(frame.view);
+        if (moved) this.querySelector(".ct-review__stage")?.scrollIntoView?.({ block: "nearest" });
+        return moved;
+      },
+    };
+    // The note box says whether a drawing goes with the note, so it follows the camera: re-checked when a camera move
+    // ends (a pointer or wheel gesture on the model, a saved view by key).
+    let queued = false;
+    const changed = () => {
+      if (queued) return;
+      queued = true;
+      requestAnimationFrame(() => {
+        queued = false;
+        if (live()) fb?.drawingChanged();
+      });
+    };
+    sh.onDrawings = changed;
+    const stage = this.querySelector(".ct-review__stage");
+    const evs = /** @type {const} */ (["pointerup", "wheel", "keyup", "touchend"]);
+    for (const ev of evs) (ev === "keyup" ? document : stage)?.addEventListener(ev, changed, { passive: true });
+    this.cleanups.push(() => {
+      for (const ev of evs) (ev === "keyup" ? document : stage)?.removeEventListener(ev, changed);
+    });
+    if (fb) {
+      fb.player = player;
+      const known = (/** @type {boolean} */ on) => {
+        if (token !== this.token) return;
+        sh.drawOn = on;
+        if (!on && sh.annot.isOn()) sh.annot.toggle(false);
+        sh.annot.refreshCaps?.();
+      };
+      known(fb.drawingsOn);
+      fb.onDrawingsKnown = known;
+      // Once the model is up the view exists: the note box can say so.
+      void r3d.whenReady(asset.id).then(() => token === this.token && fb.drawingChanged());
+      fb.drawingChanged();
+    }
+    this.cleanups.push(() => {
+      if (fb && fb.player === player) {
+        fb.player = null;
+        fb.onDrawingsKnown = null;
+      }
+    });
+  }
+
+  /**
    * The decision and the client thread of the item on screen (ADR-0099), hidden until the server says they are set up.
    * @param {string} type
    * @param {number} id
@@ -528,7 +791,7 @@ export class CtClientReview extends HTMLElement {
         if (!sh.annot.isOn()) sh.annot.toggle(true);
       },
       seek: (frame) => {
-        if (!live() || frame.field !== field) return false;
+        if (!live() || frame.field !== field || !("t" in frame)) return false;
         if (video) {
           video.pause();
           video.currentTime = Math.max(0, frame.t);
