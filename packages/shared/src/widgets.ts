@@ -38,3 +38,258 @@ export function workloadReadBody(body: Record<string, unknown>, today: string): 
   const from = new Date(day.getTime() + start * 7 * 86_400_000).toISOString().slice(0, 10);
   return { from, weeks: body.weeks, ...(body.group !== undefined ? { group: body.group } : {}) };
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Linked widgets and the record context (ADR-0103): a follower's read narrowed to its source's selection, and the
+// `{ "context": "record" }` placeholder resolved to the page's record. Pure; the web client and the CLI both call it,
+// and every read still runs through its own route as the reader (rule 3).
+
+/** A record, as a link value. */
+export interface RecordRef {
+  type: string;
+  id: number;
+}
+
+/** What the composition needs of a field: its kind and, for links, the types it points at. */
+export interface FieldInfo {
+  key: string;
+  type: string;
+  targets?: string[];
+  computed?: boolean;
+}
+
+/** A field of a type, or undefined when the reader has no such field. */
+export type FieldLookup = (type: string, key: string) => FieldInfo | undefined;
+
+/** A lookup over a list of types, as `/api/schema` describes them. */
+export function typesLookup(types: ReadonlyArray<{ key: string; fields: ReadonlyArray<FieldInfo> }>): FieldLookup {
+  const byType = new Map(types.map((t) => [t.key, new Map(t.fields.map((f) => [f.key, f]))]));
+  return (type, key) => byType.get(type)?.get(key);
+}
+
+/** The keys of a widget the composition reads. */
+export interface LinkWidget {
+  key: string;
+  display: string;
+  read: string;
+  body: Record<string, unknown>;
+  type?: string;
+  filter?: unknown;
+  follow?: { source: string; path: string };
+}
+
+/** The placeholder a filter value may hold: the page's record (ADR-0103). */
+export const RECORD_CONTEXT = { context: "record" } as const;
+
+/** Whether a value is the record placeholder. */
+export function isContextValue(v: unknown): boolean {
+  return v !== null && typeof v === "object" && !Array.isArray(v) && (v as { context?: unknown }).context === "record" && Object.keys(v).length === 1;
+}
+
+type Node = Record<string, unknown>;
+const isNode = (v: unknown): v is Node => v !== null && typeof v === "object" && !Array.isArray(v);
+
+/** Rebuilds a filter tree, calling `cond` on every condition (and / or / not and related `where` are walked). */
+function mapConditions(f: unknown, cond: (c: Node) => unknown): unknown {
+  if (!isNode(f)) return f;
+  if (Array.isArray(f.and)) return { ...f, and: f.and.map((x) => mapConditions(x, cond)) };
+  if (Array.isArray(f.or)) return { ...f, or: f.or.map((x) => mapConditions(x, cond)) };
+  if ("not" in f) return { ...f, not: mapConditions(f.not, cond) };
+  if ("related" in f) return "where" in f ? { ...f, where: mapConditions(f.where, cond) } : f;
+  if (typeof f.field === "string") return cond(f);
+  return f;
+}
+
+/** Whether a filter holds the record placeholder anywhere. */
+export function hasContext(f: unknown): boolean {
+  let found = false;
+  mapConditions(f, (c) => {
+    if (isContextValue(c.value) || (Array.isArray(c.value) && c.value.some(isContextValue))) found = true;
+    return c;
+  });
+  return found;
+}
+
+/**
+ * The filter with every record placeholder replaced by the record: its id on the built-in `id` field (the path's last
+ * step), `{ type, id }` on a link field.
+ */
+export function resolveContext(f: unknown, record: RecordRef): unknown {
+  return mapConditions(f, (c) => {
+    const onId = String(c.field).split(".").pop() === "id";
+    const put = (v: unknown) => (isContextValue(v) ? (onId ? record.id : { type: record.type, id: record.id }) : v);
+    return { ...c, value: Array.isArray(c.value) ? c.value.map(put) : put(c.value) };
+  });
+}
+
+/** A filter with every field path prefixed by a link path: the same condition, read from the records linking there. */
+export function prefixFilter(f: unknown, path: string): unknown {
+  if (!path) return f;
+  return mapConditions(f, (c) => ({ ...c, field: `${path}.${String(c.field)}` }));
+}
+
+/** Where a link path from a type leads, or why it does not. */
+export type PathEnd = { ok: true; to: string; multi: boolean } | { ok: false; error: string };
+
+/**
+ * Walks a link path (`entity:shot`, `entity.sequence`) from a type: every step a link field the lookup knows, a link to
+ * several types named with `field:type`, only the last step a multi-link. `""` stays on the type.
+ */
+export function walkLinkPath(fieldOf: FieldLookup, from: string, path: string): PathEnd {
+  if (path === "") return { ok: true, to: from, multi: false };
+  const steps = path.split(".");
+  let at = from;
+  for (const [i, step] of steps.entries()) {
+    const [key = "", hint] = step.split(":");
+    const f = fieldOf(at, key);
+    if (!f) return { ok: false, error: `unknown field "${key}" on "${at}"` };
+    if (f.type !== "entity" && f.type !== "multi_entity") return { ok: false, error: `"${key}" on "${at}" is not a link` };
+    if (f.computed) return { ok: false, error: `"${key}" on "${at}" is a computed link` };
+    const last = i === steps.length - 1;
+    if (f.type === "multi_entity" && !last) return { ok: false, error: `"${key}" links to several records, so the path cannot continue past it` };
+    const targets = f.targets ?? [];
+    const to = hint ?? (targets.length === 1 ? targets[0] : undefined);
+    if (to === undefined) return { ok: false, error: `"${key}" links to several types; write "${key}:<type>"` };
+    if (!targets.includes(to)) return { ok: false, error: `"${key}" cannot link to "${to}"` };
+    at = to;
+    if (last) return { ok: true, to, multi: f.type === "multi_entity" };
+  }
+  return { ok: false, error: "empty path step" };
+}
+
+/** Displays a widget may be a source with (ADR-0103): a saved view's grid (rows) and one-grouping bars and pies. */
+export const SOURCE_DISPLAYS = ["grid", "bar", "pie"] as const;
+/** Reads a follower may narrow: those with a filter in their body, and a saved view's grid. */
+export const FOLLOW_READS = ["aggregate", "query", "count", "group-counts", "view"] as const;
+
+/** The grouping a chart source's segments are values of, or null when the widget cannot be a source. */
+export function sourceGrouping(w: LinkWidget): { field: string; bucket?: string } | null {
+  if (w.display !== "bar" && w.display !== "pie") return null;
+  const g = w.body.groupBy;
+  if (!Array.isArray(g) || g.length !== 1) return null;
+  const one = g[0] as unknown;
+  if (typeof one === "string") return { field: one };
+  if (isNode(one) && typeof one.field === "string") return { field: one.field, ...(typeof one.bucket === "string" ? { bucket: one.bucket } : {}) };
+  return null;
+}
+
+/** Whether a widget can be a source: a grid of rows, or a one-grouping bar or pie of a type. */
+export function isSource(w: LinkWidget): boolean {
+  if (typeof w.type !== "string") return false;
+  return w.display === "grid" ? w.read === "view" : sourceGrouping(w) !== null;
+}
+
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const LIST_TYPES = new Set(["multi_enum", "tags", "multi_entity"]);
+
+/** The first day of the bucket after the one starting on `day`. */
+export function nextBucketDay(day: string, bucket: string): string {
+  const d = new Date(`${day}T00:00:00Z`);
+  if (bucket === "month") d.setUTCMonth(d.getUTCMonth() + 1);
+  else if (bucket === "year") d.setUTCFullYear(d.getUTCFullYear() + 1);
+  else d.setUTCDate(d.getUTCDate() + (bucket === "week" ? 7 : 1));
+  return d.toISOString().slice(0, 10);
+}
+
+/** The field a path through links ends on, or undefined. */
+function leafField(fieldOf: FieldLookup, type: string, path: string): FieldInfo | undefined {
+  const steps = path.split(".");
+  const last = steps.pop() ?? "";
+  const end = walkLinkPath(fieldOf, type, steps.join("."));
+  return end.ok && !end.multi ? fieldOf(end.to, last.split(":")[0] ?? "") : undefined;
+}
+
+/**
+ * A chart segment's condition on the source's own type, as a click into the grid builds it: `is_null` for "no value",
+ * `gte`/`lt` for a date bucket (date fields only: a bucket of date-times has its edges in the viewer's zone), `contains`
+ * for a list field, `is` otherwise. Null when the segment cannot be a condition.
+ */
+export function segmentCondition(field: string, info: FieldInfo | undefined, value: unknown, bucket?: string): unknown {
+  if (value === undefined) return null;
+  if (value === null) return { field, op: "is_null" };
+  if (bucket) {
+    if (info?.type !== "date" || typeof value !== "string" || !DAY.test(value)) return null;
+    return { and: [{ field, op: "gte", value }, { field, op: "lt", value: nextBucketDay(value, bucket) }] };
+  }
+  if (info && LIST_TYPES.has(info.type)) return { field, op: "contains", value };
+  return { field, op: "is", value };
+}
+
+/** A selection as the source's records: a row's id, or a segment's condition. Null when the value cannot be one. */
+export function selectionCondition(source: LinkWidget, value: unknown, fieldOf: FieldLookup): unknown {
+  if (source.display === "grid") return Number.isSafeInteger(value) && (value as number) > 0 ? { field: "id", op: "in", value: [value] } : null;
+  const g = sourceGrouping(source);
+  if (!g || typeof source.type !== "string") return null;
+  return segmentCondition(g.field, leafField(fieldOf, source.type, g.field), value, g.bucket);
+}
+
+const and = (a: unknown, b: unknown): unknown => (a === undefined || a === null ? b : b === undefined || b === null ? a : { and: [a, b] });
+
+/**
+ * A follower's condition from its source's selection (ADR-0103), on the follower's own type: undefined when the widget
+ * follows nothing, null while the selection it needs is missing (the source has none, or is gone).
+ * - a row of a grid: `path in [{ type, id }]` (`contains_any` through a multi-link), `id in [id]` with no path;
+ * - a chart segment: the segment's condition, and-ed with the source's own follow condition when the source follows
+ *   another widget, every field prefixed with the path.
+ */
+export function followCondition(w: LinkWidget, widgets: readonly LinkWidget[], selection: Readonly<Record<string, unknown>>, fieldOf: FieldLookup, depth = 0): unknown {
+  if (!w.follow) return undefined;
+  if (depth > widgets.length) return null;
+  const source = widgets.find((x) => x.key === w.follow!.source && x.key !== w.key);
+  if (!source || !isSource(source) || !(source.key in selection)) return null;
+  const value = selection[source.key];
+  const path = w.follow.path;
+  if (source.display === "grid") {
+    if (!Number.isSafeInteger(value) || (value as number) <= 0) return null;
+    if (!path) return { field: "id", op: "in", value: [value] };
+    if (typeof w.type !== "string") return null;
+    const end = walkLinkPath(fieldOf, w.type, path);
+    if (!end.ok) return null;
+    // The last step's type hint is the ref's type: a condition's last field takes no hint.
+    const steps = path.split(".");
+    const field = [...steps.slice(0, -1), (steps[steps.length - 1] ?? "").split(":")[0]].join(".");
+    return { field, op: end.multi ? "contains_any" : "in", value: [{ type: source.type, id: value }] };
+  }
+  const own = selectionCondition(source, value, fieldOf);
+  if (own === null) return null;
+  const upstream = followCondition(source, widgets, selection, fieldOf, depth + 1);
+  if (upstream === null) return null;
+  return prefixFilter(and(own, upstream), path);
+}
+
+/** What a page knows when it reads its widgets: its widgets, the selection by source key, the record it is about. */
+export interface PageContext {
+  widgets: readonly LinkWidget[];
+  selection?: Readonly<Record<string, unknown>>;
+  record?: RecordRef | null;
+  fieldOf?: FieldLookup;
+}
+
+/** A widget's read on a page: its body, or what it waits for (a selection in its source, or a record). */
+export type LinkedRead = { ok: true; body: Record<string, unknown> } | { ok: false; wait: "selection"; source: string } | { ok: false; wait: "record" };
+
+/** Whether a widget reads relative to the page's record. */
+export function usesContext(w: LinkWidget): boolean {
+  return hasContext(w.filter) || hasContext(w.body.filter);
+}
+
+/**
+ * The body a widget reads on a page (ADR-0103): the record placeholder resolved, the follow condition and-ed in (into
+ * the body's filter, or the `filter` of a saved view's read with the widget's own filter), then `widgetReadBody`.
+ */
+export function linkedReadBody(w: LinkWidget, page: PageContext, today?: string): LinkedRead {
+  let body = w.body;
+  let own = w.filter;
+  if (usesContext(w)) {
+    if (!page.record) return { ok: false, wait: "record" };
+    if (hasContext(body.filter)) body = { ...body, filter: resolveContext(body.filter, page.record) };
+    own = resolveContext(own, page.record);
+  }
+  const cond = followCondition(w, page.widgets, page.selection ?? {}, page.fieldOf ?? (() => undefined));
+  if (cond === null) return { ok: false, wait: "selection", source: w.follow!.source };
+  if (w.read === "view") {
+    const filter = and(own ?? undefined, cond);
+    if (filter !== undefined && filter !== null) body = { ...body, filter };
+  } else if (cond !== undefined) body = { ...body, filter: and(body.filter, cond) };
+  return { ok: true, body: widgetReadBody({ display: w.display, body }, today) };
+}
