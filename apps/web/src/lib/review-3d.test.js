@@ -153,3 +153,52 @@ test("in an archive, the page's own blob: and data: URLs pass unchanged (a GLB's
   assert.equal(r3d.host.store.mediaUrl("r/1/f#zip:a/../../x/b c.png"), "/api/media/1/zip/9/s/a/x/b%20c.png");
   assert.equal(model.nameUrl("r/1/f", "Tex.png"), "/api/media/1/zip/9/s/Tex.png");
 });
+
+test("a 3D view through the frame (ADR-0102): read, set and captured from the viewer's binding, prefs where asked", async () => {
+  /** @type {Record<string, string>} */
+  const kept = {};
+  /** @type {any[]} */
+  const bound = [];
+  /** @type {any} */
+  let host = null;
+  const r3d = createReview3d({
+    store: { mediaUrl: () => "/m", file: () => ({ id: 1, urls: {} }) },
+    annot: { isOn: () => false, bind: (/** @type {any} */ b) => bound.push(b), explodeChanged: () => {} },
+    t: () => undefined,
+    createModel3d: (h) => ((host = h), { mountModel3d: () => ({ destroy() {} }) }),
+    meshOrder: (obj) => obj.meshes,
+    prefs: { read: (k) => kept[k] ?? null, write: (k, v) => void (kept[k] = v) },
+  });
+  assert.equal(r3d.view(), null, "no model yet");
+  assert.equal(r3d.goToView({ cam: { p: [0, 0, 1], t: [0, 0, 0] } }), false);
+  const ready = r3d.whenReady("a1");
+  let cam = { p: [1, 2, 3], t: [0, 0, 0], fov: 50, turns: 0 };
+  /** @type {number[]} */
+  let hidden = [2];
+  /** @type {any} */
+  let anim = null;
+  const canvas = { width: 10, height: 5 };
+  const binding = {
+    aid: "a1",
+    getCam: () => cam,
+    setCam: (/** @type {any} */ c) => void (cam = c),
+    getHidden: () => hidden,
+    setHidden: (/** @type {number[]} */ l) => void (hidden = l),
+    getAnim: () => anim,
+    setAnim: (/** @type {any} */ a) => void (anim = a),
+    capture: () => canvas,
+  };
+  // The viewer binds the frame's annotator; the binding reaches the real one and the frame keeps it.
+  host.annot.bind(binding);
+  assert.equal(bound[0], binding);
+  assert.equal(await ready, binding);
+  assert.deepEqual(r3d.view(), { cam, hidden: [2], explode: 0 });
+  assert.equal(r3d.goToView({ cam: { p: [0, 0, 9], t: [0, 1, 0], fov: 40, turns: 1 }, hidden: [0, 1], explode: 0.5, anim: { clip: 1, t: 2 } }), true);
+  assert.deepEqual([cam, hidden, anim, host.v3d().explode], [{ p: [0, 0, 9], t: [0, 1, 0], fov: 40, turns: 1 }, [0, 1], { clip: 1, t: 2 }, 0.5]);
+  assert.deepEqual(r3d.view(), { cam, hidden: [0, 1], explode: 0.5, anim: { clip: 1, t: 2 } });
+  assert.equal(r3d.capture(), canvas);
+  // The explode a view shows is not saved as this device's look; the look goes to the prefs given.
+  assert.equal(kept["coreline-review-v3d"], undefined);
+  host.saveV3D();
+  assert.ok(kept["coreline-review-v3d"]);
+});

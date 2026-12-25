@@ -37,11 +37,71 @@ const PICTURE_TYPES: Record<string, { ext: string; magic: number[] }> = {
 };
 export const CLIENT_PICTURE_TYPES = Object.keys(PICTURE_TYPES);
 
-/** Where on the item's media a drawing was made: its file field, the time in seconds and the frame rate. */
-export interface NoteFrame {
+/** Where on a picture or a video a drawing was made: its file field, the time in seconds and the frame rate. */
+export interface MediaFrame {
   field: string;
   t: number;
   fps: number | null;
+}
+
+/**
+ * A view of a 3D model (ADR-0102): Sight's 3D view context (FORMAT.md 3D ctx), the same data a studio drawing on a
+ * model carries: the camera (position, target, field of view, quarter turns), the meshes hidden (by their index in
+ * the viewer's mesh order), the explode amount and the animation pose.
+ */
+export interface ModelView {
+  cam: { p: [number, number, number]; t: [number, number, number]; fov: number; turns: number };
+  hidden?: number[];
+  explode?: number;
+  anim?: { clip: number; t: number };
+}
+
+/** Where on the item's media a client note was made: a frame of a picture or video, or a view of a 3D model. */
+export type NoteFrame = MediaFrame | { field: string; view: ModelView };
+
+/** The most hidden meshes a view may list (a model with more meshes is still shown; the view lists at most this many). */
+export const MAX_VIEW_HIDDEN = 5000;
+/** The largest coordinate a camera may have (a model in millimetres of a city block is far below it). */
+const MAX_COORD = 1e9;
+
+const round6 = (n: number) => Math.round(n * 1e6) / 1e6;
+const vec3 = (x: unknown): [number, number, number] | null =>
+  Array.isArray(x) && x.length === 3 && x.every((n) => typeof n === "number" && Number.isFinite(n) && Math.abs(n) <= MAX_COORD)
+    ? [round6(x[0] as number), round6(x[1] as number), round6(x[2] as number)]
+    : null;
+
+/**
+ * A 3D view in its stored form, or null when it is not one: every part is checked for type and range, numbers are
+ * kept to six decimals, the hidden list is sorted and without repeats. Parts a view may lack are left out.
+ */
+export function modelView(value: unknown): ModelView | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const v = value as Record<string, unknown>;
+  const cam = v.cam && typeof v.cam === "object" && !Array.isArray(v.cam) ? (v.cam as Record<string, unknown>) : null;
+  if (!cam) return null;
+  const p = vec3(cam.p);
+  const t = vec3(cam.t);
+  const fov = cam.fov === undefined || cam.fov === null ? 50 : cam.fov;
+  const turns = cam.turns === undefined || cam.turns === null ? 0 : cam.turns;
+  if (!p || !t || typeof fov !== "number" || !(fov >= 1 && fov <= 179)) return null;
+  if (typeof turns !== "number" || !Number.isInteger(turns) || turns < 0 || turns > 3) return null;
+  const out: ModelView = { cam: { p, t, fov: round6(fov), turns } };
+  if (v.hidden !== undefined && v.hidden !== null) {
+    if (!Array.isArray(v.hidden) || v.hidden.length > MAX_VIEW_HIDDEN) return null;
+    if (!v.hidden.every((i) => typeof i === "number" && Number.isInteger(i) && i >= 0 && i < 1e7)) return null;
+    out.hidden = [...new Set(v.hidden as number[])].sort((a, b) => a - b);
+  }
+  if (v.explode !== undefined && v.explode !== null) {
+    if (typeof v.explode !== "number" || !(v.explode >= 0 && v.explode <= 1)) return null;
+    out.explode = round6(v.explode);
+  }
+  if (v.anim !== undefined && v.anim !== null) {
+    const a = typeof v.anim === "object" && !Array.isArray(v.anim) ? (v.anim as Record<string, unknown>) : null;
+    if (!a || typeof a.clip !== "number" || !Number.isInteger(a.clip) || a.clip < 0 || a.clip > 10000) return null;
+    if (typeof a.t !== "number" || !(a.t >= 0 && a.t <= 1e7)) return null;
+    out.anim = { clip: a.clip, t: round6(a.t) };
+  }
+  return out;
 }
 
 /** What the feedback service needs of file storage: signed URLs, and storing a client's picture. */
@@ -71,10 +131,14 @@ async function attachmentView(files: FeedbackFiles | null, value: unknown) {
   };
 }
 
-/** A stored frame as readers get it, with its frame number. */
-function frameView(frame: unknown): (NoteFrame & { frame: number }) | null {
+/** A stored frame as readers get it: a picture's or video's with its frame number, or a 3D view. */
+function frameView(frame: unknown): (MediaFrame & { frame: number }) | { field: string; view: ModelView } | null {
   if (!frame || typeof frame !== "object") return null;
   const f = frame as Record<string, unknown>;
+  if (f.view !== undefined) {
+    const view = modelView(f.view);
+    return typeof f.field === "string" && view ? { field: f.field, view } : null;
+  }
   const t = Number(f.t);
   const fps = f.fps === null || f.fps === undefined ? null : Number(f.fps);
   if (typeof f.field !== "string" || !Number.isFinite(t)) return null;
@@ -458,10 +522,18 @@ export class FeedbackService {
     if (f.note_id !== null) throw new FeedbackError(400, "invalid", "that picture is already attached");
   }
 
-  /** Where a drawing was made: a file field of the item the client may see, a time and an optional frame rate. */
+  /**
+   * Where a note or drawing was made: a file field of the item the client may see, and either a time with an optional
+   * frame rate (a picture or a video) or a 3D view (ADR-0102).
+   */
   private checkFrame(access: Access, type: string, frame: NoteFrame): NoteFrame {
     const f = access.schema.types.get(type)?.fields.get(frame.field);
     if (!f || (f.def.type !== "file" && f.def.type !== "image")) throw new FeedbackError(400, "invalid", `no media field "${frame.field}" on this item`);
+    if ("view" in frame) {
+      const view = modelView(frame.view);
+      if (!view) throw new FeedbackError(400, "invalid", "the view must be a 3D camera (position, target, field of view, turns) with optional hidden meshes, explode and pose");
+      return { field: frame.field, view };
+    }
     if (!Number.isFinite(frame.t) || frame.t < 0 || frame.t > 1e7) throw new FeedbackError(400, "invalid", "the frame time must be seconds from the start");
     if (frame.fps !== null && (!Number.isFinite(frame.fps) || frame.fps <= 0 || frame.fps > 1000)) throw new FeedbackError(400, "invalid", "the frame rate must be between 0 and 1000");
     return { field: frame.field, t: Math.round(frame.t * 1e6) / 1e6, fps: frame.fps === null ? null : Math.round(frame.fps * 1e6) / 1e6 };

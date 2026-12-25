@@ -242,17 +242,39 @@ export function cacheLimitBytes() {
 
 /**
  * The page's one 3D frame: the host Sight's createModel3d reads, the toolbar under it and the 3D keys.
+ * `prefs` keeps the 3D look and the per-model turns and views: the studio user's personal storage by default; the client
+ * site passes its own, keyed by the client account (ADR-0102).
  * @param {{
  *   store: { mediaUrl: (aid: string) => string, file: (aid: string) => any },
  *   annot: any,
  *   t: (key: string, vars?: Record<string, unknown>) => string | undefined,
  *   createModel3d: (host: any) => any,
  *   meshOrder: (obj: any) => any[],
+ *   prefs?: { read: (key: string) => string | null, write: (key: string, text: string) => void },
  * }} deps
  */
 export function createReview3d(deps) {
-  let v3d = parseV3d(readPersonal(V3D_KEY));
-  const prefs = createModelPrefs({ read: () => readPersonal(MODELS_KEY), write: (text) => writePersonal(MODELS_KEY, text) });
+  const io = deps.prefs ?? { read: readPersonal, write: (/** @type {string} */ key, /** @type {string} */ text) => writePersonal(key, text) };
+  let v3d = parseV3d(io.read(V3D_KEY));
+  const prefs = createModelPrefs({ read: () => io.read(MODELS_KEY), write: (text) => io.write(MODELS_KEY, text) });
+  /**
+   * The viewer as the annotator binds it once a model is up (model3d.js bindAnnot3d): its camera, hidden meshes, pose
+   * and still capture. Kept here so a frame can read and set a 3D view (ADR-0102) without reaching into the annotator.
+   * @type {any}
+   */
+  let bound = null;
+  /** @type {{ aid: string, resolve: (b: any) => void }[]} */
+  let waiting = [];
+  // The annotator the viewer binds to: the frame's own, with the binding noted on the way through.
+  const annot = Object.assign(Object.create(deps.annot), {
+    bind: (/** @type {any} */ b) => {
+      bound = b;
+      const ready = waiting.filter((w) => w.aid === b?.aid);
+      waiting = waiting.filter((w) => w.aid !== b?.aid);
+      for (const w of ready) w.resolve(b);
+      return deps.annot.bind(b);
+    },
+  });
   /** The file a turn or view belongs to: a new file in the field starts fresh. @param {string} aid */
   const fileKey = (aid) => `${aid}@${deps.store.file(aid)?.id ?? ""}`;
   /** @type {Record<string, any> | null} The open screen's frame state (Sight's `light`): id, el, explodeSlider, … */
@@ -331,11 +353,11 @@ export function createReview3d(deps) {
         setCam: (/** @type {string} */ aid, /** @type {number} */ slot, /** @type {any} */ cam) => prefs.setCam(fileKey(aid), slot, cam),
       },
     },
-    annot: deps.annot,
+    annot,
     ctl: () => ctl,
     v3d: () => v3d,
     saveV3D: () => {
-      writePersonal(V3D_KEY, JSON.stringify(v3d));
+      io.write(V3D_KEY, JSON.stringify(v3d));
       bar?.paint();
     },
     theme: () => ({}),
@@ -498,7 +520,8 @@ export function createReview3d(deps) {
      * @param {{ id: string, kind: string, name: string, ext: string }} asset
      */
     mount(stage, frame, asset) {
-      v3d = parseV3d(readPersonal(V3D_KEY));
+      v3d = parseV3d(io.read(V3D_KEY));
+      bound = null;
       bar = toolbar();
       ctl = { id: asset.id, el: frame, asset, explodeSlider: bar.explodeSlider };
       const mounted = viewer.mountModel3d(stage, asset);
@@ -512,6 +535,7 @@ export function createReview3d(deps) {
             bar?.el.remove();
             bar = null;
             ctl = null;
+            bound = null;
           }
         },
       };
@@ -524,6 +548,59 @@ export function createReview3d(deps) {
     setArchive(aid, archive) {
       if (archive) archives.set(aid, archive);
       else archives.delete(aid);
+    },
+    /**
+     * Resolves with the viewer's binding once the model of `aid` is up (at once when it is). A model that never comes
+     * up (a failed load) leaves it waiting; the caller's own page token decides whether a late answer still counts.
+     * @param {string} aid
+     * @returns {Promise<any>}
+     */
+    whenReady(aid) {
+      if (bound && bound.aid === aid) return Promise.resolve(bound);
+      return new Promise((resolve) => waiting.push({ aid, resolve }));
+    },
+    /**
+     * The view on screen now (Sight's 3D view context: camera, hidden meshes, explode, pose), or null before the model
+     * is up. Absent parts are left out: no inspector means no hidden list, a model without clips has no pose.
+     * @returns {{ cam: any, hidden?: number[], explode?: number, anim?: { clip: number, t: number } } | null}
+     */
+    view() {
+      const cam = bound?.getCam?.();
+      if (!cam) return null;
+      /** @type {{ cam: any, hidden?: number[], explode?: number, anim?: { clip: number, t: number } }} */
+      const out = { cam };
+      const hidden = bound.getHidden?.();
+      if (Array.isArray(hidden)) out.hidden = hidden;
+      if (typeof v3d.explode === "number") out.explode = v3d.explode;
+      const anim = bound.getAnim?.();
+      if (anim && typeof anim === "object") out.anim = { clip: Number(anim.clip) | 0, t: Number(anim.t) || 0 };
+      return out;
+    },
+    /**
+     * Moves the model to a view: the explode amount and pose first, then the hidden meshes, then the camera (the camera
+     * last, since a turn re-frames). The explode amount is shown, not saved as this device's look. False before the
+     * model is up.
+     * @param {{ cam: any, hidden?: number[] | null, explode?: number | null, anim?: { clip: number, t: number } | null }} view
+     */
+    goToView(view) {
+      if (!bound || !view?.cam) return false;
+      if (typeof view.explode === "number" && view.explode !== v3d.explode) {
+        v3d.explode = Math.min(1, Math.max(0, view.explode));
+        bar?.paint();
+        deps.annot.explodeChanged?.(v3d.explode);
+      }
+      if (view.anim) bound.setAnim?.(view.anim);
+      if (Array.isArray(view.hidden)) bound.setHidden?.(view.hidden);
+      bound.setCam(view.cam);
+      return true;
+    },
+    /**
+     * The model as it is on screen now, rendered once into the viewer's canvas (read it before the next frame), or null
+     * before the model is up.
+     * @returns {HTMLCanvasElement | null}
+     */
+    capture() {
+      return bound?.capture?.() ?? null;
     },
     /** A fresh viewer for the next mount: the old one's caches (parsed models, splat sniffs) are dropped. */
     renew() {

@@ -170,6 +170,42 @@ export async function flattenDrawing({ media, items, width, height, label = "" }
 }
 
 /**
+ * Flattens the model on screen and the drawings shown at its view into one JPEG (ADR-0102), as Sight's annotator
+ * composes a 3D view: the viewer's still capture at its size (at most MAX_SIDE), and the drawings in Sight's 3D document
+ * units, a frame 1000 units high centred on the view. `capture` renders the model once and returns the viewer's canvas,
+ * which is read at once (a WebGL canvas is cleared after the next frame).
+ * @param {{ capture: () => HTMLCanvasElement | null, items: any[], label?: string }} input
+ * @returns {Promise<{ blob: Blob }>}
+ */
+export async function flattenView({ capture, items, label = "" }) {
+  const RC = /** @type {any} */ (globalThis).SightReviewCore;
+  await RC?.imagesReady?.(items);
+  const still = capture();
+  if (!still || !still.width || !still.height) throw new Error("the view could not be captured");
+  const s = Math.min(1, MAX_SIDE / Math.max(still.width, still.height));
+  const cv = document.createElement("canvas");
+  cv.width = Math.max(1, Math.round(still.width * s));
+  cv.height = Math.max(1, Math.round(still.height * s));
+  const cx = /** @type {CanvasRenderingContext2D} */ (cv.getContext("2d"));
+  cx.fillStyle = "#111";
+  cx.fillRect(0, 0, cv.width, cv.height);
+  cx.drawImage(still, 0, 0, cv.width, cv.height);
+  const sc = cv.height / 1000;
+  cx.setTransform(sc, 0, 0, sc, cv.width / 2, cv.height / 2);
+  RC?.drawCanvas?.(cx, items);
+  cx.setTransform(1, 0, 0, 1, 0, 0);
+  if (label) stamp(cx, label, cv.width);
+  const blob = await new Promise((resolve, reject) => {
+    try {
+      cv.toBlob((b) => (b ? resolve(b) : reject(new Error("the picture could not be encoded"))), "image/jpeg", JPEG_QUALITY);
+    } catch (e) {
+      reject(e);
+    }
+  });
+  return { blob: /** @type {Blob} */ (blob) };
+}
+
+/**
  * The frame's label in the picture's top-left corner, white on a dark plate (Sight's frame stamp look).
  * @param {CanvasRenderingContext2D} cx
  * @param {string} text

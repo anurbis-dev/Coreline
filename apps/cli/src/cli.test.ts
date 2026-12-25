@@ -1303,11 +1303,20 @@ describe("coreline tasks on the starter setup (ADR-0059)", { skip: skipWithoutDb
     const listed = await cli(["client-feedback", "list", "playlist", String(playlist)]);
     assert.deepEqual(listed.items.map((i: { id: number; notes: unknown[]; decision: { current: unknown } }) => [i.id, i.notes.length, i.decision.current]), [[version, 2, null]]);
     assert.deepEqual((await cli(["client-groups", "list", "--project", String(ids.project)])).groups.map((g: { id: number }) => g.id), [group.id]);
+    // A client note on a 3D version carries the view it was written at (ADR-0102); `show` gives it to the studio.
+    const origin = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`;
+    const accepted = await fetch(`${origin}/api/client/invite/accept`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token: again.invite.token, password: "acme-password-1", returnToken: true }) });
+    const clientToken = ((await accepted.json()) as { token: string }).token;
+    const view = { cam: { p: [0, 1, 4], t: [0, 0, 0], fov: 40, turns: 0 }, hidden: [2] };
+    const posted = await fetch(`${origin}/api/client/items/version/${version}/notes`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${clientToken}` }, body: JSON.stringify({ text: "From this side", frame: { field: "media", view } }) });
+    assert.equal(posted.status, 201);
+    const shown = await cli(["client-feedback", "show", "version", String(version)]);
+    assert.deepEqual(shown.notes.find((n: { text: string }) => n.text === "From this side").frame, { field: "media", view });
     assert.equal((await cli(["clients", "site", "playlist", String(playlist), "--off"])).records[0].fields.client_review, false);
     assert.deepEqual((await cli(["client-feedback", "show", "version", String(version)])).sharedWith, []);
     assert.deepEqual((await cli(["client-groups", "remove", String(group.id), "acme"])).group.members, []);
     assert.deepEqual((await cli(["clients", "list"])).clients.map((c: { user: { login: string } }) => c.user.login), ["acme"]);
-    assert.equal((await cli(["clients", "revoke", "acme"])).sessionsRevoked, 0);
+    assert.equal((await cli(["clients", "revoke", "acme"])).sessionsRevoked, 1, "the session the client signed in with above");
     assert.equal((await cli(["clients", "list"])).clients[0].user.active, false);
     assert.equal((await cli(["client-groups", "delete", String(group.id)])).ok, true);
   });

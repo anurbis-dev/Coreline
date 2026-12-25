@@ -199,7 +199,7 @@ Clients      clients list | clients create LOGIN --name N [--email E]   (ADR-009
              client-groups list [--project ID] | show ID | create PROJECT_ID --name N | rename ID --name N | delete ID
              client-groups add ID LOGIN|ID | remove ID LOGIN|ID   (client accounts only)
              client-feedback list TYPE ID   (ADR-0099; per item of a shared container: the client decision and client notes)
-             client-feedback show TYPE ID | reply TYPE ID --text T [--reply-to NOTE_ID] [--group GROUP_ID] [--attach FILE]   (a client-visible reply; show lists client drawings with their frame)
+             client-feedback show TYPE ID | reply TYPE ID --text T [--reply-to NOTE_ID] [--group GROUP_ID] [--attach FILE]   (a client-visible reply; show lists client drawings with their frame, and a 3D note's view: camera, hidden meshes, explode, pose)
              roles list | roles set KEY --name N --rules JSON|@FILE [--abilities project_views,project_layouts|none]
              roles assign KEY (--user ID | --group KEY) [--project ID] [--remove]
              roles import FILE|-                       (templates/roles.json: { "format": "coreline-roles", "roles": { KEY: { name, rules, abilities? } } })

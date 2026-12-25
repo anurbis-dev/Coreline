@@ -89,6 +89,11 @@ ct-client-app {
   box-shadow: inset 0 -2px 0 var(--ct-accent);
 }
 
+/* The 3D toolbar's chosen shading takes the studio's accent (ADR-0102), unless the accent is too dark to read on it. */
+.ct-client-body--branded:not(.ct-client-body--accent-faint) .ct-v3dbar__btn.on {
+  color: var(--ct-accent);
+}
+
 .ct-client__brand-sub {
   color: var(--ct-muted);
   font-size: var(--ct-text-sm);
@@ -737,14 +742,18 @@ ct-client-app {
     min-height: calc(100dvh - var(--ct-bar-global) - 1px);
   }
 
+  /* min-width: 0 all the way down: the docked toolbars' rows scroll sideways inside the frame, and must never widen the
+     page (a wider frame is no longer narrow, the toolbars float again, and the frame shrinks: a layout loop). */
   .ct-client-review {
     display: flex;
     flex-direction: column;
+    min-width: 0;
   }
 
   /* The player keeps a 16:9 box with room for its bars; the details and the list follow it on the page. */
   .ct-client-review__frame {
     flex: none;
+    max-width: 100%;
     height: calc(56.25vw + 2 * var(--ct-touch));
     min-height: 16rem;
     max-height: 70dvh;
@@ -982,6 +991,16 @@ ct-client-app {
 
 .ct-client-feedback__drawing:empty {
   display: none;
+}
+
+.ct-client-feedback__drawing {
+  flex-wrap: wrap;
+}
+
+/* On a 3D version: the view on screen goes with a new note (ADR-0102); its own row under the drawing offer. */
+.ct-client-feedback__drawing > .ct-link-button + .ct-client-feedback__view-note {
+  flex-basis: 100%;
+  color: var(--ct-muted);
 }
 
 .ct-client-feedback__notice {

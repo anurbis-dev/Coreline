@@ -62,6 +62,7 @@ const ICONS = {
   star: "star",
   history: "history",
   tree: "list-tree",
+  box: "box",
 };
 
 const dir = process.argv[2];

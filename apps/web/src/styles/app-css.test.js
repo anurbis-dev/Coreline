@@ -103,3 +103,12 @@ test("client.css: the client's phone frame grows by the docked toolbars while dr
   assert.ok(m, "the rule exists");
   assert.match(m[1], /height:\s*calc\(56\.25vw \+ 2 \* var\(--ct-touch\) \+ 2 \* \(var\(--ct-an-tool\) \+ 5px\)\)/, "the picture keeps its 16:9 size");
 });
+
+// A 3D model's canvas follows its frame's width (ADR-0102): the docked toolbars' rows must never widen the frame, or
+// the frame stops being narrow, the toolbars float again, and the layout loops (seen on an iPhone 13).
+test("client.css: the docked toolbars never widen the client's phone layout", () => {
+  const text = readFileSync(new URL("./client.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const phone = text.slice(text.indexOf("@media (max-width: 48rem)"));
+  assert.match(phone.match(/\.ct-client-review\s*\{([^}]*)\}/)?.[1] ?? "", /min-width:\s*0/);
+  assert.match(phone.match(/\.ct-client-review__frame\s*\{([^}]*)\}/)?.[1] ?? "", /max-width:\s*100%/);
+});
