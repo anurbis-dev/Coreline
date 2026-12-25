@@ -7,7 +7,24 @@ import { errorMessageKey, UNAUTHORIZED_EVENT } from "../../lib/api.js";
 import { clientHref, isClientAccount, resolveClientRoute, safeClientNext } from "../../lib/client-site.js";
 import { h, render } from "../../lib/dom.js";
 import { interceptLinks, navigate, onNavigate } from "../../lib/router.js";
-import { clientMustChangePassword, clientSignOut, currentClient, forgetClient, loadClientSession } from "./client-session.js";
+import { clientLive, LIVE_STATE_EVENT } from "../../lib/client-live.js";
+import { clientMustChangePassword, clientSignOut, currentClient, forgetClient, loadClientSession, onClientChange } from "./client-session.js";
+
+// Nothing read for one account stays live for the next one in the same tab.
+onClientChange(() => clientLive.reset());
+
+/**
+ * The live channel's state as the header shows it (docs/ui-states.md): nothing while live or idle; "Connecting…",
+ * "Reconnecting…" while it tries (shown only past `WAIT_LABEL_DELAY_MS`, so a quick connect draws nothing); offline
+ * only after the grace time, saying that the page keeps what it shows and retries by itself.
+ * @param {import("../../lib/client-live.js").LiveState} state
+ */
+export function liveLabel(state) {
+  if (state === "connecting") return { text: t("client.live.connecting"), title: t("client.live.connectingTitle"), offline: false };
+  if (state === "reconnecting") return { text: t("client.live.reconnecting"), title: t("client.live.reconnectingTitle"), offline: false };
+  if (state === "offline") return { text: t("client.live.offline"), title: t("client.live.offlineTitle"), offline: true };
+  return null;
+}
 
 /** Element per page; `wide` pages fill the window under the header (the review screen). */
 const PAGES = /** @type {const} */ ({
@@ -47,10 +64,15 @@ export class CtClientApp extends HTMLElement {
   started = false;
   /** @type {HTMLElement | null} */
   main = null;
+  /** @type {HTMLElement | null} */
+  liveBadge = null;
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  liveTimer = undefined;
 
   connectedCallback() {
     if (this.started) return;
     this.started = true;
+    clientLive.addEventListener(LIVE_STATE_EVENT, () => this.showLive());
     this.addEventListener("click", interceptLinks);
     onNavigate(() => this.route());
     window.addEventListener(UNAUTHORIZED_EVENT, () => {
@@ -92,6 +114,7 @@ export class CtClientApp extends HTMLElement {
     /** @type {any} */ (page).params = route?.params ?? {};
     this.main = h("main", { class: `ct-client__main${bare ? " ct-client__main--bare" : ""}${spec?.wide && !bare ? " ct-client__main--wide" : ""}`, id: "main" });
     render(this, bare ? null : this.header(), this.main);
+    this.showLive();
     render(this.main, page);
     if (!this.contains(document.activeElement)) page.querySelector("h1")?.focus();
   }
@@ -117,9 +140,31 @@ export class CtClientApp extends HTMLElement {
       { class: "ct-client__header" },
       h("a", { class: "ct-client__brand", href: clientHref.home() }, h("span", { class: "ct-client__brand-name" }, t("app.name")), h("span", { class: "ct-client__brand-sub" }, t("client.siteName"))),
       h("span", { class: "ct-client__spacer" }),
+      (this.liveBadge = h("span", { class: "ct-client__live", role: "status", hidden: true })),
       h("span", { class: "ct-client__who", title: user?.login ?? "" }, user?.name || user?.login || ""),
       signOut,
     );
+  }
+
+  /** Draws the live channel's state in the header; a waiting state only once it lasted past the label delay. */
+  showLive() {
+    const badge = this.liveBadge;
+    if (!badge?.isConnected) return;
+    clearTimeout(this.liveTimer);
+    const label = liveLabel(clientLive.state);
+    if (!label) {
+      badge.hidden = true;
+      return;
+    }
+    const draw = () => {
+      badge.textContent = label.text;
+      badge.title = label.title;
+      badge.classList.toggle("ct-client__live--offline", label.offline);
+      badge.hidden = false;
+    };
+    // Offline is only reached after the grace time, so it shows at once; waiting states wait out a short blip.
+    if (label.offline || !badge.hidden) draw();
+    else this.liveTimer = setTimeout(() => (liveLabel(clientLive.state)?.text === label.text ? draw() : undefined), WAIT_LABEL_DELAY_MS);
   }
 
   /** @param {unknown} e */

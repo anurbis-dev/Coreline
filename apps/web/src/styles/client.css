@@ -59,6 +59,27 @@ ct-client-app {
   white-space: nowrap;
 }
 
+/* The live channel's state (ADR-0098 slice 5): hidden while live. */
+.ct-client__live {
+  overflow: hidden;
+  padding: 2px var(--ct-space-2);
+  border: 1px solid var(--ct-border);
+  border-radius: 999px;
+  color: var(--ct-muted);
+  font-size: var(--ct-text-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ct-client__live[hidden] {
+  display: none;
+}
+
+.ct-client__live--offline {
+  border-color: var(--ct-hl-orange);
+  color: var(--ct-hl-orange);
+}
+
 .ct-client__who {
   overflow: hidden;
   max-width: 14rem;

@@ -1,0 +1,360 @@
+// The client channel (ADR-0098, slice 5): what a client socket hears, and above all what it never hears. Many checks
+// use a marker: after a change that must send nothing, a change that must send something to the same socket; the
+// marker's message has to be the next one, so nothing slipped out in between.
+
+import { after, before, describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import type { AddressInfo } from "node:net";
+import type { FastifyInstance } from "fastify";
+import { WebSocket } from "ws";
+import { applyDelta, joinView, splitView, type ClientLiveView } from "@coreline/shared";
+import { buildApp } from "../app.ts";
+import { MetaService } from "../meta/meta.ts";
+import { AuthService } from "../auth/auth.ts";
+import { PermissionService } from "../auth/permissions.ts";
+import { SchemaCache } from "../api/schema-cache.ts";
+import { importSchema } from "../meta/transfer.ts";
+import { createTestDb, skipWithoutDb, type TestDb } from "../db/testing.ts";
+import { RealtimeHub } from "./hub.ts";
+import { CLIENT_CHANNEL_PATH } from "./client-channel.ts";
+
+const templates = new URL("../../../../templates/", import.meta.url);
+type Msg = { t: string; sub?: string; [k: string]: any };
+
+class Socket {
+  readonly ws: WebSocket;
+  readonly inbox: Msg[] = [];
+  closed: number | null = null;
+  private waiters: Array<{ pred: (m: Msg) => boolean; resolve: (m: Msg) => void }> = [];
+  private closeWaiters: Array<(code: number) => void> = [];
+
+  constructor(url: string, token: string) {
+    this.ws = new WebSocket(url, { headers: { authorization: `Bearer ${token}` } });
+    this.ws.on("message", (d) => {
+      const m = JSON.parse(d.toString()) as Msg;
+      const w = this.waiters.find((x) => x.pred(m));
+      if (w) {
+        this.waiters = this.waiters.filter((x) => x !== w);
+        w.resolve(m);
+      } else this.inbox.push(m);
+    });
+    this.ws.on("close", (code) => {
+      this.closed = code;
+      for (const fn of this.closeWaiters.splice(0)) fn(code);
+    });
+  }
+  opened(): Promise<void> {
+    return new Promise((resolve, reject) => {
+      this.ws.once("open", () => resolve());
+      this.ws.once("unexpected-response", (_req, res) => reject(new Error(`HTTP ${res.statusCode}`)));
+      this.ws.once("error", reject);
+    });
+  }
+  send(m: unknown): void {
+    this.ws.send(JSON.stringify(m));
+  }
+  next(pred: (m: Msg) => boolean = () => true, timeoutMs = 4000): Promise<Msg> {
+    const i = this.inbox.findIndex(pred);
+    if (i >= 0) return Promise.resolve(this.inbox.splice(i, 1)[0]!);
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`no matching message within ${timeoutMs} ms; inbox: ${JSON.stringify(this.inbox)}`)), timeoutMs);
+      this.waiters.push({ pred, resolve: (m) => (clearTimeout(timer), resolve(m)) });
+    });
+  }
+  /** The very next message, whatever it is. */
+  first(timeoutMs?: number): Promise<Msg> {
+    return this.next(() => true, timeoutMs);
+  }
+  closedWith(timeoutMs = 4000): Promise<number> {
+    if (this.closed !== null) return Promise.resolve(this.closed);
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("the socket stayed open")), timeoutMs);
+      this.closeWaiters.push((code) => (clearTimeout(timer), resolve(code)));
+    });
+  }
+}
+
+describe("client channel", { skip: skipWithoutDb }, () => {
+  let db: TestDb;
+  let app: FastifyInstance;
+  let hub: RealtimeHub;
+  let base = "";
+  const tokens: Record<string, string> = {};
+  const ids: Record<string, number> = {};
+  const v: Record<string, number> = {};
+  const sockets: Socket[] = [];
+
+  const call = async (who: string | null, method: "GET" | "POST" | "PUT" | "DELETE" | "PATCH", url: string, json?: unknown) => {
+    const res = await app.inject({ method, url, headers: who ? { authorization: `Bearer ${tokens[who]}` } : {}, ...(json !== undefined ? { payload: json as object } : {}) });
+    return { status: res.statusCode, body: res.body ? (res.json() as Record<string, any>) : {} };
+  };
+  const ok = <T extends { status: number; body: unknown }>(r: T, status = 200) => {
+    assert.equal(r.status, status, JSON.stringify(r.body));
+    return r.body as Record<string, any>;
+  };
+  const batch = async (ops: unknown[]) => ok(await call("admin", "POST", "/api/batch", { ops })).records as Array<{ id: number; version: number }>;
+  const current = async (type: string, id: number) => ok(await call("admin", "POST", "/api/query", { type, filter: { field: "id", op: "is", value: id }, limit: 1, includeDeleted: true })).records[0];
+  const update = async (type: string, id: number, fields: Record<string, unknown>) => batch([{ op: "update", type, id, version: (await current(type, id)).version, fields }]);
+  const trash = async (type: string, id: number, op: "delete" | "restore") => batch([{ op, type, id, version: (await current(type, id)).version }]);
+  const accept = async (login: string, name: string) => {
+    const r = ok(await call("admin", "POST", "/api/admin/clients", { login, name }), 201);
+    const token = String(r.invite.path).split("#")[1];
+    tokens[login] = ok(await call(null, "POST", "/api/client/invite/accept", { token, password: `${login}-password-1`, returnToken: true })).token;
+    return Number(r.user.id);
+  };
+  const open = async (who: string) => {
+    const s = new Socket(`${base}${CLIENT_CHANNEL_PATH}`, tokens[who]!);
+    sockets.push(s);
+    await s.opened();
+    await s.next((m) => m.t === "hello");
+    return s;
+  };
+  /** Subscribes and returns the first answer (a view or gone). */
+  const sub = async (s: Socket, name: string, view: ClientLiveView, target: { type?: string; id?: number } = {}, since?: number) => {
+    s.send({ t: "sub", sub: name, view, ...target, ...(since !== undefined ? { since } : {}) });
+    return s.next((m) => m.sub === name && (m.t === "view" || m.t === "gone" || m.t === "error"));
+  };
+  /** A client-visible studio reply to a group on an item: the marker that must reach that group's feedback views. */
+  const reply = async (item: number, text: string, group: number) => ok(await call("admin", "POST", `/api/client-feedback/version/${item}/replies`, { text, group }), 201);
+  /** Every key and string of a message, to check that a word never appears in it. */
+  const words = (m: unknown) => JSON.stringify(m);
+
+  before(async () => {
+    db = await createTestDb();
+    const meta = new MetaService(db.pool);
+    await meta.ensureBuiltins();
+    await importSchema(db.pool, meta, null, JSON.parse(await readFile(new URL("production-schema.json", templates), "utf8")));
+    const auth = new AuthService(db.pool);
+    const perms = new PermissionService(db.pool);
+    app = buildApp({ checkDatabase: async () => {}, version: "test", api: { pool: db.pool, meta, auth, perms, secureCookies: false } });
+    await app.listen({ host: "127.0.0.1", port: 0 });
+    base = `ws://127.0.0.1:${(app.server.address() as AddressInfo).port}`;
+    hub = new RealtimeHub({ pool: db.pool, databaseUrl: db.url, schemas: new SchemaCache(db.pool, meta), auth, perms });
+    await hub.start(app.server);
+    ids.admin = (await auth.createUser({ login: "admin", name: "Admin", password: "admin-password", isAdmin: true })).id;
+    tokens.admin = (await auth.login("admin", "admin-password"))!.token;
+
+    const p = await batch([
+      { op: "create", type: "project", ref: "m", fields: { name: "Moon", code: "moon" } },
+      { op: "create", type: "project", ref: "s", fields: { name: "Sun", code: "sun" } },
+      { op: "create", type: "version", ref: "v1", fields: { project: { type: "project", ref: "m" }, code: "v001", status: "rev" } },
+      { op: "create", type: "version", ref: "v2", fields: { project: { type: "project", ref: "m" }, code: "v002", status: "rev" } },
+      { op: "create", type: "version", ref: "v3", fields: { project: { type: "project", ref: "m" }, code: "v003 unshared" } },
+      { op: "create", type: "version", ref: "v4", fields: { project: { type: "project", ref: "m" }, code: "v004 beta only" } },
+      { op: "create", type: "version", ref: "v5", fields: { project: { type: "project", ref: "s" }, code: "v005 other project" } },
+    ]);
+    [ids.moon, ids.sun, v.v1, v.v2, v.v3, v.v4, v.v5] = p.map((r) => r.id);
+    const pl = await batch([
+      { op: "create", type: "playlist", fields: { project: { type: "project", id: ids.moon }, code: "Acme dailies", versions: [{ type: "version", id: v.v1 }, { type: "version", id: v.v2 }] } },
+      { op: "create", type: "playlist", fields: { project: { type: "project", id: ids.moon }, code: "Beta dailies", versions: [{ type: "version", id: v.v1 }, { type: "version", id: v.v4 }] } },
+      { op: "create", type: "playlist", fields: { project: { type: "project", id: ids.moon }, code: "Acme extra", versions: [{ type: "version", id: v.v3 }] } },
+    ]);
+    [ids.acmeList, ids.betaList, ids.extraList] = pl.map((r) => r.id);
+    ids.acme = await accept("acme", "Acme Director");
+    ids.acme2 = await accept("acme2", "Acme Producer");
+    ids.beta = await accept("beta", "Beta Agency");
+    ids.acmeGroup = ok(await call("admin", "POST", "/api/admin/client-groups", { project: ids.moon, name: "Acme" }), 201).group.id;
+    ids.betaGroup = ok(await call("admin", "POST", "/api/admin/client-groups", { project: ids.moon, name: "Beta" }), 201).group.id;
+    for (const [g, u] of [
+      [ids.acmeGroup, ids.acme],
+      [ids.acmeGroup, ids.acme2],
+      [ids.betaGroup, ids.beta],
+    ]) ok(await call("admin", "PUT", `/api/admin/client-groups/${g}/members/${u}`));
+    ok(await call("admin", "PUT", `/api/admin/client-groups/${ids.acmeGroup}/shares/playlist/${ids.acmeList}`));
+    ok(await call("admin", "PUT", `/api/admin/client-groups/${ids.betaGroup}/shares/playlist/${ids.betaList}`));
+  });
+  after(async () => {
+    for (const s of sockets) s.ws.terminate();
+    await hub.stop();
+    await app.close();
+    await db.drop();
+  });
+
+  test("only client accounts reach the channel, and the studio socket still refuses them", async () => {
+    await assert.rejects(new Socket(`${base}/api/ws`, tokens.acme!).opened(), /HTTP 403/, "the studio socket refuses a client");
+    await assert.rejects(new Socket(`${base}${CLIENT_CHANNEL_PATH}`, tokens.admin!).opened(), /HTTP 403/, "a studio account has the studio socket");
+    await assert.rejects(new Socket(`${base}${CLIENT_CHANNEL_PATH}`, "not-a-token").opened(), /HTTP 401/);
+  });
+
+  test("a client cannot subscribe to studio views, reviews or targets of its own choosing", async () => {
+    const s = await open("acme");
+    s.send({ t: "sub", sub: "a", type: "version" });
+    assert.match((await s.next((m) => m.sub === "a")).message, /view must be one of/);
+    s.send({ t: "sub", sub: "b", view: "records", type: "version", filter: { field: "id", op: "is", value: v.v3 } });
+    assert.equal((await s.next((m) => m.sub === "b")).t, "error");
+    s.send({ t: "review_sub", sub: "c", type: "version", id: v.v1, field: "media" });
+    assert.equal((await s.next((m) => m.sub === "c")).t, "error");
+    s.send({ t: "sub", sub: "d", view: "container" });
+    assert.match((await s.next((m) => m.sub === "d")).message, /needs type and id/);
+    // Unshared, another group's, another project's, and guessed: all answered `gone`, like a 404.
+    assert.equal((await sub(s, "e", "feedback", { type: "version", id: v.v3 })).t, "gone");
+    assert.equal((await sub(s, "f", "feedback", { type: "version", id: v.v4 })).t, "gone");
+    assert.equal((await sub(s, "g", "feedback", { type: "version", id: v.v5 })).t, "gone");
+    assert.equal((await sub(s, "h", "container", { type: "playlist", id: ids.betaList })).t, "gone");
+    assert.equal((await sub(s, "i", "container", { type: "version", id: v.v1 })).t, "gone");
+    assert.equal((await sub(s, "j", "container", { type: "playlist", id: 999_999 })).t, "gone");
+    assert.equal(hub.stats().clients.subscriptions, 0, "nothing refused was kept");
+    s.ws.close();
+  });
+
+  test("a view is the REST body; a reconnect with since and no change sends no body", async () => {
+    const rest = ok(await call("acme", "GET", "/api/client/home"));
+    assert.equal(typeof rest.seq, "number");
+    const s = await open("acme");
+    const first = await sub(s, "home", "home");
+    const { seq: _seq, ...restBody } = rest;
+    assert.deepEqual(first.body, restBody);
+    const again = await sub(s, "home2", "home", {}, rest.seq);
+    assert.equal(again.same, true);
+    assert.equal(again.body, undefined);
+    s.ws.close();
+  });
+
+  test("studio replies and decisions reach the item's feedback view live; internal notes and other groups' threads never do", async () => {
+    const acme = await open("acme");
+    const beta = await open("beta");
+    const fa = await sub(acme, "fb", "feedback", { type: "version", id: v.v1 });
+    const fb = await sub(beta, "fb", "feedback", { type: "version", id: v.v1 });
+    let acmeParts = splitView("feedback", fa.body);
+    assert.deepEqual(fa.body.notes, []);
+    assert.deepEqual(fb.body.notes, []);
+
+    // An internal studio note on the item: nothing. The marker (a reply to Acme) must be the next message.
+    await batch([{ op: "create", type: "note", fields: { project: { type: "project", id: ids.moon }, subject: "internal", body: "secret comp notes", about: { type: "version", id: v.v1 }, note_type: "internal" } }]);
+    await reply(v.v1, "Thanks, new take tomorrow", ids.acmeGroup);
+    const d = await acme.first();
+    assert.equal(d.t, "delta");
+    assert.equal(d.sub, "fb");
+    assert.doesNotMatch(words(d), /secret comp notes|internal/);
+    const notes = Object.values(d.set).filter((x: any) => x && x.text);
+    assert.deepEqual(
+      notes.map((n: any) => [n.text, n.author]),
+      [["Thanks, new take tomorrow", { studio: true }]],
+    );
+    acmeParts = applyDelta(acmeParts, d as any).live;
+    assert.deepEqual(joinView("feedback", acmeParts).notes, ok(await call("acme", "GET", `/api/client/items/version/${v.v1}/feedback`)).notes, "applied by key it equals a fresh GET");
+
+    // Beta shares v1 through its own list but not Acme's thread: its first message is its own marker.
+    await reply(v.v1, "Beta: noted", ids.betaGroup);
+    const b = await beta.first();
+    assert.equal(b.sub, "fb");
+    assert.doesNotMatch(words(b), /new take tomorrow/);
+    // And Acme does not hear Beta's thread: a decision by Acme's colleague is the next thing Acme hears.
+    ok(await call("acme2", "PUT", `/api/client/items/version/${v.v1}/decision`, { decision: "approve" }));
+    const dec = await acme.first();
+    assert.doesNotMatch(words(dec), /Beta: noted/);
+    assert.equal(dec.set.meta.decision.current, "approve");
+    assert.deepEqual(dec.set.meta.decision.by, { name: "Acme Producer", you: false });
+    // Beta sees a client decided, never who.
+    const bdec = await beta.first();
+    assert.deepEqual(bdec.set.meta.decision.by, { otherClient: true });
+    assert.doesNotMatch(words(bdec), /Acme Producer/);
+
+    // Turning the studio reply internal removes it from Acme's view at once.
+    const replyNote = notes[0] as { id: number };
+    await update("note", replyNote.id, { note_type: "internal" });
+    const gone = await acme.first();
+    assert.deepEqual(gone.del, [`note:${replyNote.id}`]);
+    acme.ws.close();
+    beta.ws.close();
+  });
+
+  test("a container view carries only shared fields; hidden field changes and other projects send nothing", async () => {
+    const s = await open("acme");
+    const c = await sub(s, "list", "container", { type: "playlist", id: ids.acmeList });
+    const shownKeys = new Set(Object.keys(c.body.items[0].fields));
+    assert.ok(!shownKeys.has("status"), "status is not shared");
+    // A hidden field of a shared item, a record of another project, an unshared item: nothing.
+    await update("version", v.v1, { status: "apr" });
+    await update("version", v.v5, { description: "other project" });
+    await update("version", v.v3, { description: "unshared" });
+    // The marker: a shared field of a shared item.
+    await update("version", v.v2, { description: "Shared take notes" });
+    const d = await s.first();
+    assert.equal(d.t, "delta");
+    assert.deepEqual(Object.keys(d.set), [`item:${v.v2}`]);
+    assert.equal(d.set[`item:${v.v2}`].fields.description, "Shared take notes");
+    for (const k of Object.keys(d.set[`item:${v.v2}`].fields)) assert.ok(shownKeys.has(k), `${k} is a shared field`);
+    assert.doesNotMatch(words(d), /other project|unshared|"apr"/);
+
+    // A list edit: an item joins (the order moves) and leaves.
+    await update("playlist", ids.acmeList, { versions: [{ type: "version", id: v.v2 }, { type: "version", id: v.v1 }, { type: "version", id: v.v4 }] });
+    const joined = await s.first();
+    assert.deepEqual(joined.order, [`item:${v.v2}`, `item:${v.v1}`, `item:${v.v4}`]);
+    assert.deepEqual(Object.keys(joined.set), [`item:${v.v4}`]);
+    await update("playlist", ids.acmeList, { versions: [{ type: "version", id: v.v1 }, { type: "version", id: v.v2 }] });
+    const left = await s.first();
+    assert.deepEqual(left.del, [`item:${v.v4}`]);
+    s.ws.close();
+  });
+
+  test("sharing and unsharing show on the home; unsharing ends the container and feedback views", async () => {
+    const s = await open("acme");
+    const home = await sub(s, "home", "home");
+    assert.deepEqual(
+      home.body.projects.flatMap((p: any) => p.shared.map((x: any) => x.id)),
+      [ids.acmeList],
+    );
+    ok(await call("admin", "PUT", `/api/admin/client-groups/${ids.acmeGroup}/shares/playlist/${ids.extraList}`));
+    const added = await s.first();
+    assert.deepEqual(Object.keys(added.set), [`shared:playlist:${ids.extraList}`]);
+    const list = await sub(s, "list", "container", { type: "playlist", id: ids.extraList });
+    const fb = await sub(s, "fb", "feedback", { type: "version", id: v.v3 });
+    assert.equal(list.t, "view");
+    assert.equal(fb.t, "view");
+
+    ok(await call("admin", "DELETE", `/api/admin/client-groups/${ids.acmeGroup}/shares/playlist/${ids.extraList}`));
+    const msgs = [await s.first(), await s.first(), await s.first()];
+    const by = Object.fromEntries(msgs.map((m) => [m.sub, m]));
+    assert.deepEqual(by.home.del, [`shared:playlist:${ids.extraList}`]);
+    assert.equal(by.list.t, "gone");
+    assert.equal(by.fb.t, "gone");
+    // Gone views stay gone: a later change to v3 sends nothing; the marker is a shared item's change.
+    await update("version", v.v3, { description: "after unshare" });
+    await update("playlist", ids.acmeList, { description: "marker" });
+    const next = await s.first();
+    assert.equal(next.sub, "home", "the home hears the shared list's change, the gone views nothing");
+    assert.equal(next.set[`shared:playlist:${ids.acmeList}`].fields.description, "marker");
+    assert.doesNotMatch(words(next), /after unshare/);
+    s.ws.close();
+  });
+
+  test("removal from the group prunes everything; revocation closes the socket at once", async () => {
+    const beta = await open("beta");
+    const home = await sub(beta, "home", "home");
+    assert.equal(home.body.projects[0].shared.length, 1);
+    const list = await sub(beta, "list", "container", { type: "playlist", id: ids.betaList });
+    assert.equal(list.t, "view");
+    ok(await call("admin", "DELETE", `/api/admin/client-groups/${ids.betaGroup}/members/${ids.beta}`));
+    const msgs = [await beta.first(), await beta.first()];
+    const by = Object.fromEntries(msgs.map((m) => [m.sub, m]));
+    assert.ok(by.home.del.includes(`shared:playlist:${ids.betaList}`));
+    assert.ok(by.home.del.includes(`project:${ids.moon}`), "the project goes with its last group");
+    assert.equal(by.list.t, "gone");
+
+    const acme2 = await open("acme2");
+    await sub(acme2, "home", "home");
+    ok(await call("admin", "POST", `/api/admin/clients/${ids.acme2}/revoke`));
+    assert.equal(await acme2.closedWith(), 4401);
+    await assert.rejects(new Socket(`${base}${CLIENT_CHANNEL_PATH}`, tokens.acme2!).opened(), /HTTP 401/);
+  });
+
+  test("a project in the Trash ends its views", async () => {
+    const s = await open("acme");
+    await sub(s, "home", "home");
+    await sub(s, "list", "container", { type: "playlist", id: ids.acmeList });
+    await trash("project", ids.moon, "delete");
+    const msgs = [await s.first(), await s.first()];
+    const by = Object.fromEntries(msgs.map((m) => [m.sub, m]));
+    assert.ok(by.home.del.includes(`project:${ids.moon}`));
+    assert.equal(by.list.t, "gone");
+    await trash("project", ids.moon, "restore");
+    const back = await s.first();
+    assert.ok(back.set[`shared:playlist:${ids.acmeList}`], "restored, the share shows again");
+    // A reconnect after changes sends the view whole.
+    const r = await sub(s, "home2", "home", {}, 0);
+    assert.ok(r.body);
+    s.ws.close();
+  });
+});

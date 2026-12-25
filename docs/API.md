@@ -44,7 +44,7 @@ A rule: `{ "entityType": "task", "ops": ["view", "edit"], "where": { "field": "a
 
 ## Client review site (ADR-0098)
 
-**Client accounts** (`user.kind: "client"`) see only what is shared with their client groups. A client session reaches only `GET /api/auth/me`, `POST /api/auth/login|logout|password`, `/api/client/*`, `GET /api/records/:type/:id/files/:field` and signed `/api/media/...`; every other route answers `403 { error: { code: "client_account" } }`, and `/api/ws` answers 403. A client is never an administrator, has no API keys, roles, studio groups or project membership (refused with 400), and cannot use local sign-in. Its reads on every path run with an access built from its scope: rows are the shared containers, their live items in the same project, and the groups' projects; fields are the `client.sharing` setting's lists plus the built-ins.
+**Client accounts** (`user.kind: "client"`) see only what is shared with their client groups. A client session reaches only `GET /api/auth/me`, `POST /api/auth/login|logout|password`, `/api/client/*`, `GET /api/records/:type/:id/files/:field` and signed `/api/media/...`; every other route answers `403 { error: { code: "client_account" } }`, and `/api/ws` answers 403 (clients have their own channel, `/api/client/ws`, below). A client is never an administrator, has no API keys, roles, studio groups or project membership (refused with 400), and cannot use local sign-in. Its reads on every path run with an access built from its scope: rows are the shared containers, their live items in the same project, and the groups' projects; fields are the `client.sharing` setting's lists plus the built-ins.
 
 | Method and path | Body | Returns |
 |---|---|---|
@@ -165,6 +165,22 @@ Moving to the Trash and restoring need the `delete` right and the role's row con
 | `POST /api/export/csv` | `{ type, filter?, sort?, columns?, ids?, timeZone?, bom?, separator? }` or `{ view, project?, columns?, ids?, ... }` | `text/csv; charset=utf-8`, streamed, `Content-Disposition: attachment` |
 
 CSV export (ADR-0084). The rows the reader may see, in the order of `sort` (up to 8 keys: a grouped grid sends its group levels first), read from one snapshot. `columns` are field keys or paths through single links (`sequence.code`), at most 200; without them every field the reader may see. A field the reader may not see is refused as unknown (400), in `columns`, `filter` and `sort`. `ids` narrows to a selection, still in the sort's order; rows the reader may not see are left out. `view` takes a saved view's filter, sort, columns and grouping (groups lead the sort) as the reader may use it. The header row holds field labels (`Sequence > Code` for a path). Values: numbers as plain numbers with a point (durations in seconds, currency amounts), timecodes `HH:MM:SS:FF`, dates `YYYY-MM-DD`, date-times ISO 8601 UTC, checkboxes `true`/`false`, choices and statuses by label, links by the linked record's display value (empty when the reader may not see it), lists joined with `, `, files by name; text starting with `=`, `+`, `-` or `@` gets a leading `'` so spreadsheets do not run it as a formula. A UTF-8 byte order mark comes first unless `bom: false`; `separator` is `,` (default), `;` or a tab; lines end with CRLF. Errors in the input answer 400 before anything is sent; 429 `busy` while two exports already stream in this server process, or while the caller's own other export streams; an export whose client reads nothing for 60 s, or that runs over 15 minutes, is ended. A failure mid-file cuts the connection, so a client never takes a partial file as complete. CLI: `coreline export csv TYPE [--filter JSON] [--sort f,-g] [--columns a,b] [--ids 1,2] | --view ID [--project ID]`, `[--out FILE] [--separator ,|;|tab] [--no-bom] [--tz ZONE]`.
+
+## Client channel (WebSocket, ADR-0098 slice 5)
+
+Client accounts connect to `/api/client/ws` (session cookie from the same host, or `Authorization: Bearer`). A studio account, a session that must change its password, or a client on `/api/ws` gets 403; no session gets 401. The three client GETs (`/api/client/home`, `/api/client/containers/:type/:id`, `/api/client/items/:type/:id/feedback`) carry `seq`: the journal position the body reflects, read before it.
+
+| Direction | Message | Meaning |
+|---|---|---|
+| server | `{ t: "hello" }` | connected; no journal position (a client hears positions only with its own views' changes) |
+| client | `{ t: "sub", sub, view: "home" \| "container" \| "feedback", type?, id?, since? }` | keep a view live; `container` and `feedback` need `type` and `id`; `since` is the `seq` of the body the page holds; at most 8 views per connection |
+| server | `{ t: "view", sub, seq, body }` or `{ t: "view", sub, seq, same: true }` | the view's body exactly as its GET returns it (without `seq`); `same` when nothing that may concern the client happened after `since` |
+| server | `{ t: "delta", sub, seq, set: { key: part }, del: [key], order? }` | the parts that changed, by key: `meta`, `project:ID`, `shared:TYPE:ID` (home), `item:ID` (container), `note:ID` (feedback); `order` when the list order moved. Cut and joined with `packages/shared/src/client-live.ts`. A change of only `updated_at` or a URL signature is no change |
+| server | `{ t: "gone", sub }` | the client may not see the view (any more): unshared, removed from the group, item off the list, container or project in the Trash, or never shared. The view ends |
+| client | `{ t: "unsub", sub }`, `{ t: "ping" }` | `ping` is answered `{ t: "pong" }` |
+| server | `{ t: "error", sub?, message }` | a message that is not a client view (an entity type, a filter, a review) is refused |
+
+The socket closes with 4401 when the session ends (revocation, deactivation, sign-out, expiry). Every body is built by the GET's own code with the client's access read at that moment, so a socket never carries what a GET would not.
 
 ## Realtime (WebSocket, ADR-0010)
 

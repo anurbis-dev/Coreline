@@ -240,3 +240,33 @@ Through the client's own `Access`, as everything else:
 
 No CLI command is added: a client account has no API key (see "Accounts"), and the administrators' `coreline clients` and `coreline client-groups` cover what the studio does. The e2e check creates the client, the group and the share with them.
 
+
+## Amendment: the client channel (slice 5, 2026-12-25)
+
+No new data model, so this amends ADR-0098 rather than taking ADR-0100.
+
+### A separate channel of views, not the studio socket with filters
+
+Client accounts get `/api/client/ws` (`apps/server/src/realtime/client-channel.ts`), owned by the realtime hub and fed by its event pump in the same serialized order, but sharing no message set with `/api/ws`. A client subscribes to the client site's three views by name (`home`, `container` with a type and id, `feedback` with an item), never to an entity type, a filter, a review or a Deck. `/api/ws` still refuses client accounts, and the client channel refuses studio accounts.
+
+Considered: the studio socket with the client's `Access` (the id-list rows of slice 1). It would deliver record deltas, but the client site does not show records. It shows composed bodies: thread notes filtered by `client_notes` and the audience, decisions with "who" reduced to the client's own group, containers with items taken from the scope. Rebuilding those rules on the client, or adding thread and decision logic to the studio hub's message set, would put the leak-sensitive rules in two places.
+
+### Server-side bodies, keyed diffs
+
+Each view is the body its REST route returns, built by the same code (`clients/views.ts`, which the routes now use too, and `FeedbackService.clientFeedback`) with the client's access read at that moment. The channel keeps comparison keys of what it last sent per view. On a batch it builds the view again and sends only the parts that changed, by key (`packages/shared/src/client-live.ts`: `meta`, `project:ID`, `shared:TYPE:ID`, `item:ID`, `note:ID`, plus `order`). The browser applies them with the same module (rule 5: no refetch). The safety property is simple: a socket never carries what a GET would not, because it is the GET's body. Two things in a part are not counted as a change: `updated_at`, which every write of a hidden field moves, and a URL signature, which moves every hour. So a socket does not reveal when the studio edited something hidden.
+
+### Cost (performance budgets)
+
+A batch is filtered first: only events of the shown types (container, item and note types, `_client_note`) in one of the client's projects, or studio-wide ones (`_client_group`, `_user`, `_settings`, `project`, schema), concern clients. A batch that concerns nobody costs one cached settings lookup. For a client account the batch concerns, the scope is read once per account and batch, and each view body is built once per account (its tabs share them). A view the batch's events cannot touch is skipped: for example, a container view is skipped when only items outside its list changed. Delivery measured in the browser check: about 30 ms from the studio write to the client page. Clients are few (ADR-0098), so a per-client rebuild is within the 300 ms delivery budget. The thing to watch is a home with many shared containers (covers are thumbnail reads).
+
+### Revocation and pruning
+
+`_user` events check client sessions again at once: a revoked, deactivated or signed-out session closes with 4401, also on the hub's 60-second recheck. A rebuilt view that is no longer visible (unshare, group removal, item off the list, container or project in the Trash) sends `gone`, and the subscription ends. Media becoming ready (the `files` notification) rebuilds home and container views for new thumbnails.
+
+### Reconnect and states
+
+The client GETs return `seq` (the journal head, read before the body). The page subscribes with it. The server answers `same` when no event that may concern the client happened after it, checked after building the view and without an upper bound, so nothing is missed between the read and the hub's position. Otherwise it sends the body whole, which the page applies in place. The client never hears a bare journal position (no `seq` in `hello` or `pong`), so how busy the studio is stays private. In the browser (`apps/web/src/lib/client-live.js`, one socket per tab): "Connecting…" and "Reconnecting…" show in the header only past 300 ms, "Offline" only after a 10-second grace, and nothing shows while live. Backoff runs from 1 to 30 s, with an immediate retry on `online` and when the tab is shown. A 4401 close, or an upgrade refused without a hello, asks `/api/auth/me`, and a 401 shows the signed-out page.
+
+### CLI
+
+No new HTTP capability: the channel serves only the client site. Revocation (`coreline clients revoke`) already disconnects. `RealtimeHub.stats().clients` counts client sockets for monitoring. A CLI listing of connected clients can follow with an admin route if the owner wants it.

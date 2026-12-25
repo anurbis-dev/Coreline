@@ -1,12 +1,15 @@
 // A client's feedback on one shared item (ADR-0099), in the review player's side panel: the decision (Approve /
 // Request changes, with an optional comment) and the client thread (the client group's notes and the studio's replies
 // marked for the client). Everything comes from and goes to /api/client/items/:type/:id/...; nothing else is read.
+// The thread and the decision stay live over the client channel (slice 5): a studio reply or a colleague's decision
+// is applied by key as it happens.
 
 import { t } from "../../i18n/index.js";
 import { api, errorMessageKey } from "../../lib/api.js";
 import { threads } from "../../lib/client-site.js";
 import { h, render } from "../../lib/dom.js";
 import { waitLabel } from "./ct-client-app.js";
+import { clientLive } from "../../lib/client-live.js";
 
 /** Longest note the server takes (MAX_NOTE_TEXT). */
 const MAX_TEXT = 10_000;
@@ -49,6 +52,8 @@ export class CtClientFeedback extends HTMLElement {
   errorAt = null;
   /** Text kept across draws (a failed send keeps it). */
   drafts = { decision: "", note: "", reply: "" };
+  /** The live view of this item's feedback. @type {{ stop: () => void, replace: (body: any) => void } | null} */
+  live = null;
 
   connectedCallback() {
     this.classList.add("ct-client-feedback");
@@ -57,6 +62,20 @@ export class CtClientFeedback extends HTMLElement {
 
   disconnectedCallback() {
     this.token++;
+    this.live?.stop();
+    this.live = null;
+  }
+
+  /** Keeps the feedback live from the body just read; each change is drawn (drafts, open boxes and focus stay). @param {any} data */
+  follow(data) {
+    this.live?.stop();
+    const token = this.token;
+    const it = /** @type {{ type: string, id: number }} */ (this.item);
+    this.live = clientLive.subscribe({ view: "feedback", type: it.type, id: it.id }, data, (fresh) => {
+      if (token !== this.token) return;
+      this.data = fresh;
+      this.draw();
+    });
   }
 
   get base() {
@@ -73,6 +92,7 @@ export class CtClientFeedback extends HTMLElement {
       if (token !== this.token) return;
       this.data = data;
       this.draw();
+      this.follow(data);
     } catch (e) {
       if (token !== this.token) return;
       render(
@@ -106,6 +126,7 @@ export class CtClientFeedback extends HTMLElement {
       const data = await send();
       if (token !== this.token) return;
       this.data = data;
+      this.live?.replace(data);
       done();
     } catch (e) {
       if (token !== this.token) return;
