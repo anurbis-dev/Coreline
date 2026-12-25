@@ -10,7 +10,7 @@ import type { LoadedSchema } from "../meta/meta.ts";
 import type { User } from "../auth/auth.ts";
 import { PermissionError, type Access } from "../auth/permissions.ts";
 import { applyBatch, type WriteOp, type WriteResult } from "../data/write.ts";
-import { queryRecords } from "../data/query.ts";
+import { MAX_LIMIT, queryRecords } from "../data/query.ts";
 import type { NewEvent } from "../journal.ts";
 import type { ResolvedNotes, ResolvedSharing } from "./config.ts";
 import { clientFeedbackAccess, type ClientScope } from "./access.ts";
@@ -20,6 +20,11 @@ export const CLIENT_NOTE_EVENT = "_client_note";
 /** Longest client note or studio reply to a client. */
 export const MAX_NOTE_TEXT = 10_000;
 const SUBJECT_MAX = 120;
+/**
+ * Items of one container summarized per request: each is a handful of indexed reads (a summary is a studio report,
+ * read on demand by the CLI, not on a screen), so a list is bounded rather than batched.
+ */
+export const MAX_CONTAINER_ITEMS = 200;
 
 export type Decision = "approve" | "changes";
 
@@ -269,26 +274,33 @@ export class FeedbackService {
 
   // --- The studio's side ----------------------------------------------------------------------
 
-  /** The client groups the item is shared with now (through a live shared container that lists it). */
-  async sharedWith(schema: LoadedSchema, sharing: ResolvedSharing, type: string, id: number): Promise<Array<{ id: number; name: string }>> {
+  /**
+   * The client groups that see the item now: shares of a live container of the item's project whose list holds it, by a
+   * group of that project (the rules of loadClientScope, so the studio is never told about a share no client sees).
+   */
+  async sharedWith(schema: LoadedSchema, sharing: ResolvedSharing, type: string, id: number, projectId: number | null): Promise<Array<{ id: number; name: string }>> {
     const kinds = [...sharing.containers.values()].filter((c) => c.itemType === type);
-    if (!kinds.length) return [];
+    if (!kinds.length || projectId === null) return [];
     const shares = (
       await this.pool.query(
-        `SELECT s.entity_type, s.entity_id, g.id, g.name, g.project_id FROM client_shares s JOIN client_groups g ON g.id = s.group_id
-         WHERE s.entity_type = ANY($1::text[]) ORDER BY g.id`,
-        [kinds.map((k) => k.type)],
+        `SELECT s.entity_type, s.entity_id, g.id, g.name FROM client_shares s JOIN client_groups g ON g.id = s.group_id
+         WHERE s.entity_type = ANY($1::text[]) AND g.project_id = $2 ORDER BY g.id`,
+        [kinds.map((k) => k.type), projectId],
       )
     ).rows;
     const out = new Map<number, string>();
     for (const k of kinds) {
       const mine = shares.filter((s) => s.entity_type === k.type);
-      if (!mine.length) continue;
-      const res = await queryRecords(this.pool, schema, { type: k.type, filter: { field: "id", op: "in", value: [...new Set(mine.map((s) => Number(s.entity_id)))] }, limit: 1000 });
-      for (const rec of res.records) {
-        const list = Array.isArray(rec.fields[k.items]) ? (rec.fields[k.items] as EntityRef[]) : [];
-        if (!list.some((x) => x && x.type === type && Number(x.id) === id)) continue;
-        for (const s of mine) if (Number(s.entity_id) === rec.id && Number(s.project_id) === rec.projectId) out.set(Number(s.id), s.name as string);
+      const ids = [...new Set(mine.map((s) => Number(s.entity_id)))];
+      for (let i = 0; i < ids.length; i += MAX_LIMIT) {
+        const page = ids.slice(i, i + MAX_LIMIT);
+        const res = await queryRecords(this.pool, schema, { type: k.type, filter: { field: "id", op: "in", value: page }, limit: page.length });
+        for (const rec of res.records) {
+          if (rec.projectId !== projectId) continue;
+          const list = Array.isArray(rec.fields[k.items]) ? (rec.fields[k.items] as EntityRef[]) : [];
+          if (!list.some((x) => x && x.type === type && Number(x.id) === id)) continue;
+          for (const s of mine) if (Number(s.entity_id) === rec.id) out.set(Number(s.id), s.name as string);
+        }
       }
     }
     return [...out].map(([gid, name]) => ({ id: gid, name })).sort((a, b) => a.id - b.id);
@@ -299,7 +311,7 @@ export class FeedbackService {
     const rec = await readItem(this.pool, schema, type, id, access);
     if (!rec) throw new FeedbackError(404, "not_found", `${type} ${id} does not exist`);
     if (!sharing.items.has(type)) return { enabled: false as const };
-    const groups = await this.sharedWith(schema, sharing, type, id);
+    const groups = await this.sharedWith(schema, sharing, type, id, rec.projectId);
     const groupName = new Map(groups.map((g) => [g.id, g.name]));
     const d = sharing.decisions.get(type);
     let decision: unknown = null;
@@ -364,7 +376,7 @@ export class FeedbackService {
       if (!row || !seen.has(replyTo)) throw new FeedbackError(404, "not_found", "no such client note on this item");
       thread = row.group;
     } else {
-      if (group !== null && !(await this.sharedWith(schema, sharing, type, id)).some((g) => g.id === group)) {
+      if (group !== null && !(await this.sharedWith(schema, sharing, type, id, rec.projectId)).some((g) => g.id === group)) {
         throw new FeedbackError(400, "invalid", "the item is not shared with that client group");
       }
       thread = group;
@@ -381,14 +393,16 @@ export class FeedbackService {
     if (!rec) throw new FeedbackError(404, "not_found", `${type} ${id} does not exist`);
     const list = Array.isArray(rec.fields[spec.items]) ? (rec.fields[spec.items] as EntityRef[]) : [];
     const items = [];
-    for (const ref of list) {
-      if (!ref || ref.type !== spec.itemType) continue;
+    const refs = list.filter((ref) => ref && ref.type === spec.itemType).slice(0, MAX_CONTAINER_ITEMS);
+    for (const ref of refs) {
       try {
         items.push({ type: ref.type, id: Number(ref.id), ...(await this.studioFeedback(schema, sharing, access, ref.type, Number(ref.id))) });
       } catch (e) {
         if (!(e instanceof FeedbackError && e.status === 404)) throw e;
       }
     }
-    return { container: { type, id }, sharedWith: (await this.pool.query("SELECT g.id, g.name FROM client_shares s JOIN client_groups g ON g.id = s.group_id WHERE s.entity_type = $1 AND s.entity_id = $2 ORDER BY g.id", [type, id])).rows.map((g) => ({ id: Number(g.id), name: g.name as string })), items };
+    // The container's own shares, by groups of its project (readItem already read it live).
+    const groups = await this.pool.query("SELECT g.id, g.name FROM client_shares s JOIN client_groups g ON g.id = s.group_id WHERE s.entity_type = $1 AND s.entity_id = $2 AND g.project_id = $3 ORDER BY g.id", [type, id, rec.projectId]);
+    return { container: { type, id }, truncated: refs.length < list.filter((ref) => ref && ref.type === spec.itemType).length, sharedWith: groups.rows.map((g) => ({ id: Number(g.id), name: g.name as string })), items };
   }
 }

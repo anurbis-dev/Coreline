@@ -528,16 +528,20 @@ async function drawSharingBlock(el, schema) {
  * @param {Schema} schema
  */
 async function editSharing(schema) {
-  const stored = /** @type {SharingSetting} */ ((await api("GET", "/settings")).settings[SHARING]);
+  const [settings, resolved] = await Promise.all([api("GET", "/settings"), api("GET", "/admin/client-sharing")]);
+  const stored = /** @type {SharingSetting} */ (settings.settings[SHARING]);
   const candidates = containerCandidates(schema);
   const typeOf = (/** @type {string} */ key) => schema.entityTypes.find((x) => x.key === key);
   /** @type {SharingSetting} */
   const draft = {
     containers: stored.containers.filter((c) => candidates.some((x) => x.type.key === c.type && x.field.key === c.items)).map((c) => ({ ...c, fields: readableKeys(c.fields, typeOf(c.type)) })),
-    // The decision field and client notes (ADR-0099) are not edited here; they are kept as stored.
-    items: Object.fromEntries(Object.entries(stored.items).map(([k, v]) => [k, { fields: readableKeys(v.fields, typeOf(k)), ...(v.decision !== undefined ? { decision: v.decision } : {}) }])),
+    // The decision field and client notes (ADR-0099) are not edited here: kept as stored while they resolve against the
+    // schema, dropped when they do not (a server set up before `client_status` existed), so the setting can still be saved.
+    items: Object.fromEntries(
+      Object.entries(stored.items).map(([k, v]) => [k, { fields: readableKeys(v.fields, typeOf(k)), ...(v.decision && resolved.items?.[k]?.decision ? { decision: v.decision } : {}) }]),
+    ),
     project: { fields: readableKeys(stored.project.fields, typeOf("project")) },
-    ...(stored.notes !== undefined ? { notes: stored.notes } : {}),
+    ...(stored.notes !== undefined ? { notes: stored.notes && resolved.notes ? stored.notes : null } : {}),
   };
   const body = h("div", { class: "ct-clients__editor" });
   /**

@@ -47,7 +47,7 @@ describe("client feedback", { skip: skipWithoutDb }, () => {
     tokens[login] = ok(await call(null, "POST", "/api/client/invite/accept", { token, password: `${login}-password-1`, returnToken: true })).token;
     return Number(r.user.id);
   };
-  const version = async (id: number) => ok(await call("admin", "POST", "/api/query", { type: "version", filter: { field: "id", op: "is", value: id }, limit: 1 })).records[0];
+  const version = async (id: number | undefined) => ok(await call("admin", "POST", "/api/query", { type: "version", filter: { field: "id", op: "is", value: id! }, limit: 1 })).records[0];
 
   before(async () => {
     db = await createTestDb();
@@ -262,5 +262,15 @@ describe("client feedback", { skip: skipWithoutDb }, () => {
       [v.v2, "changes"],
     ]);
     assert.equal((await call("admin", "GET", `/api/client-feedback/containers/version/${v.v1}`)).status, 400);
+  });
+
+  test("the studio is told only about shares a client sees: a list's link to another project's record shares nothing", async () => {
+    const other = ok(await call("admin", "POST", "/api/batch", { ops: [{ op: "create", type: "project", ref: "s", fields: { name: "Sun", code: "sun" } }, { op: "create", type: "version", fields: { project: { type: "project", ref: "s" }, code: "sun v001" } }] }));
+    const sunVersion = other.records[1].id;
+    const list = ok(await call("admin", "POST", "/api/query", { type: "playlist", filter: { field: "id", op: "is", value: ids.acmeList }, limit: 1 })).records[0];
+    ok(await call("admin", "POST", "/api/batch", { ops: [{ op: "update", type: "playlist", id: ids.acmeList, version: list.version, fields: { versions: [...list.fields.versions, { type: "version", id: sunVersion }] } }] }));
+    assert.deepEqual(ok(await call("admin", "GET", `/api/client-feedback/version/${sunVersion}`)).sharedWith, []);
+    assert.equal((await call("admin", "POST", `/api/client-feedback/version/${sunVersion}/replies`, { text: "x", group: ids.acmeGroup })).status, 400);
+    assert.equal((await call("acme", "GET", `/api/client/items/version/${sunVersion}/feedback`)).status, 404);
   });
 });

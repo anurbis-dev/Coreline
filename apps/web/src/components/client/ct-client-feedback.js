@@ -176,15 +176,16 @@ export class CtClientFeedback extends HTMLElement {
             class: "ct-client-feedback__confirm",
             onsubmit: (/** @type {Event} */ e) => {
               e.preventDefault();
-              const comment = this.drafts.decision.trim();
+              const comment = this.data?.notes ? this.drafts.decision.trim() : "";
               void this.send("decision", () => api("PUT", `${this.base}/decision`, { decision: k, comment: comment || null }), () => {
                 this.confirming = null;
                 this.drafts.decision = "";
               });
             },
           },
-          h("label", { class: "ct-client-feedback__label", for: "ct-client-decision-text" }, k === "approve" ? t("client.feedback.approveComment") : t("client.feedback.changesComment")),
-          this.textarea("ct-client-decision-text", "decision", k === "approve" ? t("client.feedback.approvePlaceholder") : t("client.feedback.changesPlaceholder")),
+          // A comment is a client note: only when client notes are set up.
+          this.data?.notes ? h("label", { class: "ct-client-feedback__label", for: "ct-client-decision-text" }, k === "approve" ? t("client.feedback.approveComment") : t("client.feedback.changesComment")) : null,
+          this.data?.notes ? this.textarea("ct-client-decision-text", "decision", k === "approve" ? t("client.feedback.approvePlaceholder") : t("client.feedback.changesPlaceholder")) : null,
           this.errorLine("decision"),
           h(
             "div",

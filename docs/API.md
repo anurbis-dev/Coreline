@@ -67,7 +67,7 @@ The setting `client.sharing`: `{ containers: [{ type, items, fields }], items: {
 |---|---|---|
 | `GET /api/client-feedback/:type/:id` | | `{ enabled, sharedWith: [{ id, name }], decision: { field, label, value, current, labels, at, by: { id, name, client } \| null, automation } \| null, notes: [{ id, type, text, createdAt, replyTo, author: { id, name, client } \| null, group: { id, name } \| null }] \| null, canReply, noteType }`; 404 for a record the reader cannot see |
 | `POST /api/client-feedback/:type/:id/replies` | `{ text, replyTo?, group? }` | 201 with the feedback; a client-visible note in the replied note's thread, or new for `group` (one the item is shared with, else 400) or for every group (null); with the studio user's own create rights |
-| `GET /api/client-feedback/containers/:type/:id` | | `{ container, sharedWith, items: [{ type, id, ...feedback }] }` for a container type of `client.sharing` (else 400) |
+| `GET /api/client-feedback/containers/:type/:id` | | `{ container, truncated, sharedWith, items: [{ type, id, ...feedback }] }` for a container type of `client.sharing` (else 400); at most 200 items |
 
 ## Data
 

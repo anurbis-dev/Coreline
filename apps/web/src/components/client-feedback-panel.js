@@ -46,6 +46,8 @@ export class CtClientFeedbackPanel extends HTMLElement {
     this.failure = null;
     this.replying = null;
     this.draft = "";
+    this.group = null;
+    this.sendError = null;
     this.signature = "";
     this.hidden = true;
     void this.load();
@@ -264,7 +266,7 @@ export class CtClientFeedbackPanel extends HTMLElement {
         this.replying = null;
       }
     } catch (e) {
-      this.sendError = t(errorMessageKey(e) === "error.network" ? "clientFeedback.sendNetwork" : "clientFeedback.sendFailed");
+      if (token === this.token) this.sendError = t(errorMessageKey(e) === "error.network" ? "clientFeedback.sendNetwork" : "clientFeedback.sendFailed");
     } finally {
       this.sending = false;
     }
