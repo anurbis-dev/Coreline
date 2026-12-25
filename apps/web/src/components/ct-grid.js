@@ -21,6 +21,7 @@ import { markFirstRows } from "../lib/timing.js";
 import { saveField } from "../lib/save.js";
 import { choicesOf, entityType, loadSchema, rereadFields, volatileFields } from "../lib/schema.js";
 import { clickSelection } from "../lib/selection.js";
+import { canSendToClient } from "./entity/send-to-client.js";
 import { currentUser } from "../lib/session.js";
 import { THUMBNAIL_COLUMN, THUMBNAIL_KEY, isLatestRecord, linkPicture, linkThumbnailColumn } from "../lib/thumbnails.js";
 import { createStaleWatch } from "../lib/stale-watch.js";
@@ -507,6 +508,8 @@ export class CtGrid extends HTMLElement {
     this.schema = schema;
     this.type = type;
     links.setTypes(schema.entityTypes);
+    // The row menu is drawn at once: whether "Send to client" applies is asked now (administrators only, ADR-0098).
+    if (type.projectScoped) canSendToClient(type.key);
     this.fieldCtx = {
       schema,
       projectId: this.projectId,

@@ -11456,3 +11456,154 @@ button.ct-badge {
     border-radius: 0;
   }
 }
+
+/* --- Clients (ADR-0098): the admin section and "Send to client" ------------------------------------------------ */
+
+.ct-clients__block {
+  margin-block-end: 2rem;
+}
+
+.ct-clients__shares {
+  display: grid;
+  gap: var(--ct-space-1);
+  margin: var(--ct-space-2) 0 0;
+  padding: 0;
+  list-style: none;
+  flex-basis: 100%;
+}
+
+.ct-clients__share {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ct-space-2);
+  font-size: var(--ct-text-sm);
+}
+
+.ct-clients__sharing {
+  display: grid;
+  grid-template-columns: minmax(8rem, max-content) 1fr;
+  gap: var(--ct-space-1) var(--ct-space-4);
+  margin: var(--ct-space-2) 0;
+}
+
+.ct-clients__sharing dt {
+  font-weight: 600;
+}
+
+.ct-clients__sharing dd {
+  margin: 0;
+  color: var(--ct-muted);
+}
+
+.ct-clients__problems {
+  padding: var(--ct-space-2) var(--ct-space-3);
+  border: 1px solid var(--ct-danger);
+  border-radius: var(--ct-radius);
+}
+
+.ct-clients__problems p {
+  margin: 0 0 var(--ct-space-1);
+}
+
+.ct-clients__editor {
+  display: grid;
+  gap: var(--ct-space-3);
+  min-width: min(36rem, 100%);
+}
+
+.ct-clients__checks {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
+  gap: 0 var(--ct-space-2);
+}
+
+.ct-clients__nested {
+  margin-inline-start: 1.75rem;
+}
+
+.ct-record__clients-button--shared {
+  color: var(--ct-text);
+  border-color: var(--ct-accent);
+}
+
+.ct-send-client {
+  display: grid;
+  gap: var(--ct-space-3);
+  min-width: min(30rem, 100%);
+}
+
+.ct-send-client__project {
+  display: grid;
+  gap: var(--ct-space-1);
+}
+
+.ct-send-client__project-name {
+  margin: 0;
+  font-size: var(--ct-text-sm);
+  font-weight: 600;
+  color: var(--ct-muted);
+}
+
+.ct-send-client__group {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--ct-space-2);
+  min-height: var(--ct-touch);
+  padding: var(--ct-space-1) 0;
+  cursor: pointer;
+}
+
+.ct-send-client__group input {
+  margin-block-start: 0.2rem;
+}
+
+.ct-send-client__text {
+  display: grid;
+  min-width: 0;
+}
+
+.ct-send-client__name {
+  font-weight: 600;
+}
+
+.ct-send-client__members,
+.ct-send-client__when {
+  font-size: var(--ct-text-sm);
+  overflow-wrap: anywhere;
+}
+
+.ct-send-client__when--off {
+  color: var(--ct-danger);
+}
+
+.ct-send-client__new {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ct-space-2);
+}
+
+.ct-send-client__new .ct-input {
+  flex: 1 1 12rem;
+  width: auto;
+}
+
+/* On a phone the head's button keeps its icon only, as "Open in" does. */
+@media (max-width: 40rem) {
+  .ct-record__clients-button .ct-tool__text {
+    display: none;
+  }
+}
+
+.ct-clients__title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ct-space-3);
+  margin-block-start: var(--ct-space-6);
+}
+
+.ct-clients__title .ct-admin__subtitle {
+  margin: 0;
+}

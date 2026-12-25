@@ -499,8 +499,17 @@ Client review site (gap #13 / B10, owner 2026-12-25: "a client site, like ShotGr
   - **CLI**: `coreline clients …` and `coreline client-groups …`.
   - **Tests**: negative tests for queries, files, unshared and guessed ids, the studio routes, sockets, roles, admin and API keys, the Trash and list edits, unsharing, removal and revocation.
   - **Not done in this slice:** any web screen. A client who signs in to the studio app at `/` gets 403s until the client site exists (slice 3).
+- **(2) Studio screens (`stage/p43-client-admin`, ADR-0098 amendment "studio screens"), web only, no server change.**
+  - **Admin › Clients** (`components/admin-clients.js`, `/admin/clients?project=ID`):
+    - client accounts with a state badge (link waiting until …, signed in, needs a new link, access revoked); New client (optionally into a group), New or Replace invite link (shown once with Copy), Edit, Revoke and Restore access;
+    - the client groups of one project: clients, shared records with Unshare, rename, remove, clients as check boxes;
+    - "What clients see": the resolved `client.sharing` with its problems, an editor that offers only shareable types and fields clients may read, and Reset to default.
+  - **Send to client** (`components/entity/send-to-client.js`): a head button on a container record's page ("Send to client", "Shared with Acme" or "Shared with N groups"), "Send to client…" in the grid's row menu and batch bar. The dialog has tri-state group boxes per project, creates a group inline, and saves shares and unshares with a result toast; a partial failure stays in the dialog. Administrators only, for the setting's container types.
+  - Users list: a "Client" badge and "Manage in Clients" for client accounts. Studio group members and role assignments offer studio accounts only.
+  - Logic and tests in `lib/clients.js` (invite state, share states, share changes, readable fields, container candidates, the setting from the editor).
+  - Screenshots (1440 px and iPhone 13): `docs/plans/client-site/p43/`. A Playwright run walked creating a client with a group (link shown), sending two playlists from the grid (Acme half-checked, Nova added) and unsharing from the record page, with no page errors.
+  - Not done: group and share changes made by someone else do not show live in the admin section; they show at the next load (slice 5 adds client realtime).
 - **Next slices (ADR-0098):**
-  - (2) studio admin screens: client accounts with the copyable invite link, groups, members, shares, "Send to client" on a playlist, a "shared with" chip;
   - (3) the client site shell `/client`: invite, sign-in, projects, playlists, items, read-only playback in the review screen's client mode, and sending a client who signs in at `/` to `/client`;
   - (4) decisions (a configured decision field written with the client's access, for automation rules to react to) and client notes with an audience marker and annotations;
   - (5) realtime for clients (a client channel that recomputes its scope) and live client actions in the studio;

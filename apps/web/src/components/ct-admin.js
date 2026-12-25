@@ -25,6 +25,7 @@ import { api } from "../lib/api.js";
 import { renderFeeds } from "./admin-feeds.js";
 import { watchListSearch } from "./admin-list-search.js";
 import { renderTrash } from "./ct-trash.js";
+import { renderClients } from "./admin-clients.js";
 
 /** @type {{ key: string, label: string, draw: (el: HTMLElement) => Promise<void> }[]} */
 export const ADMIN_SECTIONS = [
@@ -38,6 +39,7 @@ export const ADMIN_SECTIONS = [
   { key: "users", label: "admin.users", draw: renderUsers },
   { key: "groups", label: "admin.groups", draw: renderGroups },
   { key: "roles", label: "admin.roles", draw: renderRoles },
+  { key: "clients", label: "clients.title", draw: renderClients },
   { key: "rates", label: "admin.rates", draw: renderRates },
   { key: "journal", label: "admin.journal", draw: renderJournal },
   { key: "trash", label: "trash.title", draw: renderTrash },
