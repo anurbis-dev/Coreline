@@ -140,6 +140,8 @@ export async function activity(
     /** Apply the feed rules (ADR-0079), narrowed by the reader's quick filter `show` (notes,statuses,changes). */
     feed?: boolean;
     show?: string;
+    /** Only events of these entity types (ADR-0103 slice 4); a type the reader may not see matches nothing. */
+    types?: string[];
   },
 ): Promise<{ events: ActivityEvent[]; nextBefore: number | null; truncated?: boolean; notes?: boolean }> {
   const limit = Math.min(Math.max(input.limit ?? 50, 1), 200);
@@ -150,8 +152,9 @@ export async function activity(
   const extra = (n: number) =>
     `AND ($${n}::bigint IS NULL OR e.actor_id = $${n}) AND ($${n + 1}::text IS NULL OR e.op = $${n + 1})
      AND ($${n + 2}::timestamptz IS NULL OR e.created_at >= $${n + 2}) AND ($${n + 3}::timestamptz IS NULL OR e.created_at < $${n + 3})
-     AND ($${n + 4}::text IS NULL OR e.changes ? $${n + 4})`;
-  const extraParams = [input.actor ?? null, input.op ?? null, input.from ?? null, input.to ?? null, field];
+     AND ($${n + 4}::text IS NULL OR e.changes ? $${n + 4}) AND ($${n + 5}::text[] IS NULL OR e.entity_type = ANY($${n + 5}::text[]))`;
+  const types = input.types ? input.types.filter((t) => access.schema.types.has(t)) : null;
+  const extraParams = [input.actor ?? null, input.op ?? null, input.from ?? null, input.to ?? null, field, types];
   // With `related`, the record's own events and those of the records linking to it (ADR-0062), as one feed.
   let records: { types: string[]; ids: number[]; truncated: boolean } | null = null;
   if (input.related) {

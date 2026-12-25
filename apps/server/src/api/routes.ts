@@ -28,6 +28,7 @@ import { checkFormulaValues, FORMULA_SAMPLE, type FormulaCheckInput } from "../d
 import { FieldJobs } from "../meta/field-jobs.ts";
 import { recordHistory } from "../data/history.ts";
 import { addHoliday, removeHoliday } from "../calendar.ts";
+import { addEmbedHost, removeEmbedHost } from "../embed-hosts.ts";
 import { checkFeeds, readFeeds, setFeedRule } from "../data/feeds.ts";
 import { holidaysOf, loadSettings, PUBLIC_SETTINGS, SETTINGS, SettingsError, updateSettings } from "../settings.ts";
 import { checkMirrorShape, resolveMirror, type NoteMirrorConfig } from "../review/mirror-config.ts";
@@ -378,6 +379,23 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
         const holidays = await removeHoliday(deps.pool, actor, req.params.date);
         if (!holidays) return reply.code(404).send({ error: { code: "not_found", message: `no holiday on ${req.params.date}` } });
         return { holidays };
+      });
+
+      // Hosts a web page widget may embed (ADR-0103 slice 4): every signed-in user reads them (a page says when a widget's
+      // host is not on the list); administrators add and remove one at a time.
+      api.get("/embed-hosts", async (req) => {
+        signedIn(req);
+        return { hosts: (await loadSettings(deps.pool))["ui.embedHosts"] };
+      });
+      api.post("/embed-hosts", { schema: { body: { type: "object", required: ["host"], additionalProperties: false, properties: { host: { type: "string", maxLength: 300 } } } } }, async (req) => {
+        const actor = requireAdmin(req);
+        return addEmbedHost(deps.pool, actor, (req.body as { host: string }).host);
+      });
+      api.delete<{ Params: { host: string } }>("/embed-hosts/:host", async (req, reply) => {
+        const actor = requireAdmin(req);
+        const hosts = await removeEmbedHost(deps.pool, actor, req.params.host);
+        if (!hosts) return reply.code(404).send({ error: { code: "not_found", message: `"${req.params.host}" is not on the list` } });
+        return { hosts };
       });
 
       api.post(

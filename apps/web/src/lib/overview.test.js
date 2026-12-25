@@ -75,3 +75,14 @@ test("the list an administrator edits: the project's own, or a copy of the studi
   assert.deepEqual(editableWidgets(settings, 8), { widgets: [...W, odd], own: false });
   assert.deepEqual(editableWidgets({}, 8), { widgets: [], own: false });
 });
+
+test("an activity widget narrowed to types watches and refreshes on those only (ADR-0103 slice 4)", () => {
+  const feed = { key: "feed", display: "activity", read: "activity", body: { types: ["task"] } };
+  const types = [
+    { key: "shot", projectScoped: true },
+    { key: "task", projectScoped: true },
+  ];
+  assert.deepEqual(watchedTypes([feed], types), ["task"]);
+  assert.deepEqual(staleWidgets([feed], "shot"), []);
+  assert.deepEqual(staleWidgets([feed], "task"), ["feed"]);
+});

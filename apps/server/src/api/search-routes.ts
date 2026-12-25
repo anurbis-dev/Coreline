@@ -60,11 +60,16 @@ export function registerSearchRoutes(api: FastifyInstance, ctx: Context): void {
             // The feed rules (ADR-0079) and the reader's quick filter.
             feed: { type: "boolean" },
             show: { type: "string", pattern: "^((notes|statuses|changes)(,(notes|statuses|changes))*)?$" },
+            // Only events of these types (a dashboard's activity widget, ADR-0103 slice 4), comma-separated.
+            types: { type: "string", pattern: "^[a-z][a-z0-9_]{0,39}(,[a-z][a-z0-9_]{0,39}){0,19}$" },
           },
         },
       },
     },
-    async (req) => activity(ctx.pool, await ctx.accessOf(req), req.query as Parameters<typeof activity>[2]),
+    async (req) => {
+      const { types, ...q } = req.query as Omit<Parameters<typeof activity>[2], "types"> & { types?: string };
+      return activity(ctx.pool, await ctx.accessOf(req), { ...q, ...(types ? { types: types.split(",") } : {}) });
+    },
   );
 
   // Records linking to a record, and to those (ADR-0062): the record page's rolled-up tabs, activity and notes.

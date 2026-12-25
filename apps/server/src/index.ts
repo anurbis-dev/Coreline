@@ -1,4 +1,6 @@
 import { envVar } from "@coreline/shared/node";
+import { embedSource } from "@coreline/shared";
+import { loadSettings } from "./settings.ts";
 import { pruneRuns } from "./automation/service.ts";
 import { buildApp } from "./app.ts";
 import { parseAllowList } from "./webhooks/net.ts";
@@ -88,6 +90,7 @@ const app = buildApp({
   trustProxy: process.env.TRUST_PROXY === "true",
   webRoot: process.env.WEB_ROOT ?? DEFAULT_WEB_ROOT,
   webConnectSources: storages.directOrigins(),
+  webFrameSources: async () => (await loadSettings(pool))["ui.embedHosts"].map(embedSource),
 });
 
 const shutdown = async () => {

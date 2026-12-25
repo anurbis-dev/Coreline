@@ -46,7 +46,8 @@ import { HEAT_PEOPLE, cellLevel, workloadHref } from "../lib/workload.js";
 import { openWorkloadCell } from "./workload-cell.js";
 import { openWidgetEditor } from "./widget-editor.js";
 import { openMenu } from "../ui/popover.js";
-import { isInPlaceGrid, linkedReadBody, sourceGrouping } from "/shared/widgets.ts";
+import { isInPlaceGrid, isRowSource, linkedReadBody, sourceGrouping, webPageState } from "/shared/widgets.ts";
+import { reviewField, reviewPath, shownFields, webFieldKeys, webFrame } from "../lib/page-widgets.js";
 import { appendPage, gridCell, gridColumns, groupLines, liveSpec, readFilter, refreshLimit } from "../lib/grid-widget.js";
 import { editField, fieldView, isEditable } from "../ui/fields.js";
 import { saveField } from "../lib/save.js";
@@ -136,6 +137,23 @@ export class DashboardPage extends HTMLElement {
   status = h("span", { class: "ct-overview__status ct-muted", role: "status", "aria-live": "polite" });
   /** The notes type, whose records open on the notes pages (ADR-0027). @type {string | null} */
   notesType = null;
+  /** The studio's allow-list of hosts web page widgets frame (ADR-0103 slice 4), once read; null until then. @type {string[] | null} */
+  embedHosts = null;
+  /** Whether reading the allow-list failed (said on the web page cards, with Retry). */
+  embedHostsFailed = false;
+  /** Records whose fields a web page's address reads (`{record.code}`), by "type:id". @type {Map<string, { state: "loading" | "ok" | "gone" | "failed", fields: Record<string, unknown> }>} */
+  webRecords = new Map();
+  /** Origins this page's CSP refused to frame (allowed after the page opened): reloading shows them. @type {Set<string>} */
+  blockedFrames = new Set();
+  onFrameBlocked = (/** @type {SecurityPolicyViolationEvent} */ e) => {
+    if (!/^(frame|child)-src/.test(e.effectiveDirective || e.violatedDirective || "")) return;
+    try {
+      this.blockedFrames.add(new URL(e.blockedURI).origin);
+    } catch {
+      return;
+    }
+    this.redrawWeb();
+  };
   /** Cards drawn with a link name still unknown: only they are redrawn when names arrive. */
   waitingNames = new Set();
   /** The card being drawn, for `waitingNames`. @type {string | null} */
@@ -438,6 +456,7 @@ export class DashboardPage extends HTMLElement {
     this.editPlaces = null;
     this.removed.clear();
     links.removeEventListener(NAMES_EVENT, this.onNames);
+    document.removeEventListener("securitypolicyviolation", /** @type {EventListener} */ (this.onFrameBlocked));
   }
 
   /** Draws the page again from fresh data, after this client changed it. */
@@ -949,7 +968,7 @@ export class DashboardPage extends HTMLElement {
    * @param {unknown} value
    */
   pickedText(source, value) {
-    if (source.display === "grid") {
+    if (isRowSource(/** @type {any} */ (source))) {
       const name = source.type && typeof value === "number" ? links.name({ type: source.type, id: value }) : undefined;
       if (name === undefined && this.drawing) this.waitingNames.add(this.drawing);
       return name ?? `#${String(value)}`;
@@ -986,14 +1005,22 @@ export class DashboardPage extends HTMLElement {
     const card = this.cards.get(w.key);
     if (!card) return;
     card.removeAttribute("aria-busy");
+    render(card, this.header(w), this.waitingLine(r));
+  }
+
+  /**
+   * What a widget waits for, in words: the page's record, or a choice in its source (a row, a picture, a part).
+   * @param {{ wait: string, source?: string }} r
+   */
+  waitingLine(r) {
     const source = r.source ? this.widgets.find((x) => x.key === r.source) : undefined;
     let text;
     if (r.wait === "record") {
       const type = /** @type {string | undefined} */ (this.contextType);
       text = t("linked.needsRecord", { type: (this.schema && type && entityType(this.schema, type)?.label) ?? type ?? "" });
     } else if (!source) text = t("linked.sourceGone");
-    else text = t(source.display === "grid" ? "linked.chooseRow" : "linked.choosePart", { source: this.titleOf(source) });
-    render(card, this.header(w), h("p", { class: "ct-muted ct-overview__state", role: "status" }, text));
+    else text = t(source.display === "grid" ? "linked.chooseRow" : source.display === "strip" ? "linked.choosePicture" : "linked.choosePart", { source: this.titleOf(source) });
+    return h("p", { class: "ct-muted ct-overview__state", role: "status" }, text);
   }
 
   /** The record type the page is about (a dashboard's `context`, ADR-0103), or null. @returns {string | null} */
@@ -1037,6 +1064,9 @@ export class DashboardPage extends HTMLElement {
   titleOf(w) {
     if (w.display === "note" && !w.title && !w.titleKey) return t("noteWidget.title");
     if (w.display === "workload" && !w.title && !w.titleKey) return t("workload.title");
+    if (w.display === "web" && !w.title && !w.titleKey) return t("webWidget.title");
+    if (w.display === "activity" && !w.title && !w.titleKey) return t("activityWidget.title");
+    if (w.display === "fields" && !w.title && !w.titleKey && w.type) return (this.schema && entityType(this.schema, w.type)?.label) ?? w.type;
     return (w.titleKey ? tOptional(w.titleKey) : null) ?? w.title ?? (w.type ? (this.schema && entityType(this.schema, w.type)?.labelPlural) ?? w.type : w.key);
   }
 
@@ -1112,7 +1142,12 @@ export class DashboardPage extends HTMLElement {
     }
     if (w.read === "none") {
       card.removeAttribute("aria-busy");
-      this.drawBody(w, card, null);
+      this.drawing = w.key;
+      try {
+        this.drawBody(w, card, null);
+      } finally {
+        this.drawing = null;
+      }
       return;
     }
     const r = this.results.get(w.key);
@@ -1140,7 +1175,7 @@ export class DashboardPage extends HTMLElement {
     } finally {
       this.drawing = null;
     }
-    if (w.read === "view" || isInPlaceGrid(w)) this.syncRows(w, r.body);
+    if (w.read === "view" || isInPlaceGrid(w) || w.display === "fields") this.syncRows(w, r.body);
   }
 
   /**
@@ -1152,7 +1187,7 @@ export class DashboardPage extends HTMLElement {
    */
   syncRows(w, body) {
     const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    const spec = body ? (isInPlaceGrid(w) ? this.inPlaceSpec(w, body, zone) : rowsSpec(body, zone)) : null;
+    const spec = body ? (isInPlaceGrid(w) || w.display === "fields" ? this.inPlaceSpec(w, body, zone) : rowsSpec(body, zone)) : null;
     const key = spec ? JSON.stringify(spec) : "";
     const old = this.rowSubs.get(w.key);
     if (old?.spec === key) return;
@@ -1227,7 +1262,239 @@ export class DashboardPage extends HTMLElement {
         return render(card, ...this.note(w));
       case "workload":
         return render(card, ...this.heatmap(w, body));
+      case "web": {
+        const nodes = this.webPage(w, card);
+        // The same frame is kept: drawing it again would load the page in it again.
+        return nodes ? render(card, ...nodes) : undefined;
+      }
+      case "fields":
+        return render(card, ...this.recordFields(w, body));
     }
+  }
+
+  /** Draws the web page widgets again (the allow-list or a record they read arrived, a frame was refused). */
+  redrawWeb() {
+    for (const w of this.widgets) if (w.display === "web") this.draw(w);
+    this.dispatchEvent(new Event("ct-widget-async"));
+  }
+
+  /** Reads the allow-list of hosts web pages frame (the public UI settings, cached). */
+  loadEmbedHosts() {
+    if (this.embedHostsLoading) return;
+    this.embedHostsLoading = true;
+    this.embedHostsFailed = false;
+    loadUiSettings().then(
+      (ui) => {
+        const list = /** @type {Record<string, unknown>} */ (ui)['ui.embedHosts'];
+        this.embedHosts = Array.isArray(list) ? list.filter((x) => typeof x === "string") : [];
+        this.embedHostsLoading = false;
+        this.redrawWeb();
+      },
+      () => {
+        this.embedHostsLoading = false;
+        this.embedHostsFailed = true;
+        this.redrawWeb();
+      },
+    );
+  }
+
+  /** Set while the allow-list is read. */
+  embedHostsLoading = false;
+
+  /**
+   * The fields of a record a web page's address reads, read once by the reader's own query (fields they may not see
+   * never come); null while it is read.
+   * @param {{ type: string, id: number }} ref
+   */
+  webRecord(ref) {
+    const key = `${ref.type}:${ref.id}`;
+    const held = this.webRecords.get(key);
+    if (held) return held;
+    const entry = { state: /** @type {"loading" | "ok" | "gone" | "failed"} */ ("loading"), fields: {} };
+    this.webRecords.set(key, entry);
+    api("POST", "/query", { type: ref.type, filter: { field: "id", op: "in", value: [ref.id] }, limit: 1 }).then(
+      (r) => {
+        const rec = Array.isArray(r?.records) ? r.records[0] : null;
+        this.webRecords.set(key, rec ? { state: "ok", fields: rec.fields ?? {} } : { state: "gone", fields: {} });
+        this.redrawWeb();
+      },
+      () => {
+        this.webRecords.set(key, { state: "failed", fields: {} });
+        this.redrawWeb();
+      },
+    );
+    return entry;
+  }
+
+  /**
+   * A web page (ADR-0103 slice 4): its address filled from the page's record, project and selected record (URL-encoded,
+   * by the shared code), framed in a sandbox when its host is on the studio's allow-list. Every other case is said on
+   * the card, the address offered as a link where it is known. Null when the card already shows this frame.
+   * @param {Widget} w
+   * @param {HTMLElement} card
+   * @returns {(Node | string | null)[] | null}
+   */
+  webPage(w, card) {
+    const url = typeof w.options?.url === "string" ? w.options.url : "";
+    const line = (/** @type {string} */ text, /** @type {boolean} */ alert = false, /** @type {Node | null} */ extra = null) =>
+      h("p", { class: `ct-overview__state ${alert ? "ct-form__error" : "ct-muted"}`, role: alert ? "alert" : "status" }, text, extra ? " " : null, extra);
+    const retry = (/** @type {() => void} */ again) => h("button", { type: "button", class: "ct-button ct-button--quiet", onclick: again }, t("overview.retry"));
+    const state = webPageState(/** @type {any} */ (w), { widgets: /** @type {any} */ (this.widgets), selection: this.selection, record: this.pageRecord });
+    delete card.dataset.frame;
+    if (!state.ok) return [this.header(w), this.waitingLine(state)];
+    if (this.embedHostsFailed) return [this.header(w), line(t("webWidget.hostsFailed"), true, retry(() => this.loadEmbedHosts()))];
+    if (this.embedHosts === null) {
+      this.loadEmbedHosts();
+      return [this.header(w), line(t("app.loading"))];
+    }
+    const keys = webFieldKeys(url);
+    const read = (/** @type {{ type: string, id: number } | null} */ ref, /** @type {string[]} */ want) => (ref && want.length ? this.webRecord(ref) : null);
+    const rec = read(state.record, keys.record);
+    const sel = read(state.selection, keys.selection);
+    for (const [entry, ref] of /** @type {const} */ ([
+      [rec, state.record],
+      [sel, state.selection],
+    ])) {
+      if (!entry || !ref) continue;
+      if (entry.state === "loading") return [this.header(w), line(t("app.loading"))];
+      if (entry.state === "failed")
+        return [
+          this.header(w),
+          line(
+            t("webWidget.recordFailed"),
+            true,
+            retry(() => {
+              this.webRecords.delete(`${ref.type}:${ref.id}`);
+              this.redrawWeb();
+            }),
+          ),
+        ];
+      if (entry.state === "gone") return [this.header(w), line(t("webWidget.recordGone"))];
+    }
+    const frame = webFrame(
+      url,
+      {
+        record: state.record ? { ...state.record, fields: rec?.fields ?? {} } : null,
+        project: this.projectId,
+        selection: state.selection ? { ...state.selection, fields: sel?.fields ?? {} } : null,
+      },
+      this.embedHosts,
+      location.origin,
+    );
+    const open = (/** @type {string} */ href) => h("a", { class: "ct-overview__more", href, target: "_blank", rel: "noopener noreferrer" }, t("webWidget.openNew"));
+    if (frame.kind === "missing") return [this.header(w), line(t("webWidget.missing", { token: frame.token }))];
+    if (frame.kind === "self") return [this.header(w), line(t("webWidget.self"))];
+    if (frame.kind === "host") return [this.header(w), line(t("webWidget.notAllowed", { host: frame.host }), false, open(frame.url))];
+    if (this.blockedFrames.has(new URL(frame.url).origin)) return [this.header(w), line(t("webWidget.reload", { host: frame.host }), false, open(frame.url))];
+    // The card already shows this address (a redraw for names, a refresh): the frame keeps its page.
+    const editing = this.editPlaces !== null && !this.previewing;
+    const key = `${frame.url}|${editing}`;
+    if (!this.previewing && card.dataset.frame === key && card.querySelector("iframe")) {
+      // Only the header is drawn again (a name arrived for its chip).
+      const head = card.firstElementChild;
+      if (head && head.tagName !== "IFRAME") head.replaceWith(this.header(w));
+      return null;
+    }
+    if (!this.previewing) card.dataset.frame = key;
+    document.addEventListener("securitypolicyviolation", /** @type {EventListener} */ (this.onFrameBlocked));
+    return [
+      this.header(w),
+      h("iframe", {
+        class: "ct-dash__frame",
+        src: frame.url,
+        title: this.titleOf(w),
+        // Scripts and the site's own origin (it is never Coreline's, `webFrame`), forms, and links that open a new tab;
+        // no top navigation, downloads or device access.
+        sandbox: "allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox",
+        referrerpolicy: "no-referrer",
+        allow: "",
+        loading: "lazy",
+        // Editing the page's layout: the frame does not take the pointer, so a drag over it keeps working.
+        ...(editing ? { inert: true } : {}),
+      }),
+      h("p", { class: "ct-dash__frame-foot ct-muted" }, h("span", { class: "ct-dash__frame-host" }, frame.host), " ", open(frame.url)),
+    ];
+  }
+
+  /**
+   * A record's fields (ADR-0103 slice 4): the context record or the one chosen in a source, its chosen fields as the
+   * record page draws them. Fields the reader may edit are edited in place and saved through the grid's path
+   * (`saveField`: versioned batch, Undo, 409 and 403 said); the card is not redrawn under an open editor.
+   * @param {Widget} w
+   * @param {any} body the query's answer: at most one record
+   */
+  recordFields(w, body) {
+    const type = this.schema && typeof w.type === "string" ? entityType(this.schema, w.type) : null;
+    if (!type || !this.schema) return this.empty(w);
+    const schema = this.schema;
+    const record = Array.isArray(body?.records) ? body.records[0] : null;
+    if (!record) return [this.header(w), h("p", { class: "ct-muted ct-overview__state" }, t("fieldsWidget.none", { type: type.label }))];
+    const fields = shownFields(type, w.options?.fields);
+    const preview = this.previewing;
+    /** @param {any} saved */
+    const onSaved = (saved) => {
+      const res = this.results.get(w.key);
+      if (res?.status !== 200) return;
+      const next = applyRowChanges(res.body, [{ op: "upsert", id: saved.id, record: saved }]);
+      if (next.changed) this.results.set(w.key, { status: 200, body: next.answer });
+    };
+    /** @type {import("../ui/fields.js").FieldContext} */
+    const ctx = {
+      schema,
+      projectId: this.projectId,
+      save: async (rec, field, value) => {
+        this.cellSaving.add(w.key);
+        try {
+          return await saveField(rec, field, value, onSaved);
+        } finally {
+          this.cellSaving.delete(w.key);
+          this.editDone(w);
+        }
+      },
+      editStart: () => (this.cellEditing = w.key),
+      editEnd: () => queueMicrotask(() => !this.cellSaving.has(w.key) && this.editDone(w)),
+    };
+    const readCtx = { schema, projectId: this.projectId };
+    const name = (type.displayField ? String(record.fields[type.displayField] ?? "") : "") || `#${record.id}`;
+    const rows = fields.map((f) => {
+      const editable = !preview && isEditable(f);
+      const value = record.fields[f.key];
+      const empty = value === null || value === undefined || value === "" || (Array.isArray(value) && !value.length);
+      const view = fieldView(f, record, editable ? ctx : readCtx);
+      const shown = empty && view === "" ? h("span", { class: "ct-muted" }, "–") : view;
+      // Chips and checkboxes edit with a tap; other fields open their editor with a tap or Enter (a phone included).
+      const inline = f.type === "status" || f.type === "enum" || f.type === "checkbox";
+      if (!editable || inline) return [h("dt", { class: "ct-fieldswidget__label" }, f.label), h("dd", { class: "ct-fieldswidget__value" }, shown)];
+      const dd = h(
+        "dd",
+        {
+          class: "ct-fieldswidget__value ct-fieldswidget__value--edit",
+          tabindex: "0",
+          role: "button",
+          title: t("grid.change", { field: f.label }),
+          "aria-label": t("grid.change", { field: f.label }),
+          onclick: (/** @type {Event} */ e) => {
+            if (/** @type {HTMLElement} */ (e.target).closest("a, input, textarea, select")) return;
+            this.editCell(dd, w, f, record, ctx);
+          },
+          onkeydown: /** @type {EventListener} */ (
+            (e) => {
+              const k = /** @type {KeyboardEvent} */ (e);
+              if (k.target !== dd || (k.key !== "Enter" && k.key !== "F2")) return;
+              k.preventDefault();
+              this.editCell(dd, w, f, record, ctx);
+            }
+          ),
+        },
+        shown,
+      );
+      return [h("dt", { class: "ct-fieldswidget__label" }, f.label), dd];
+    });
+    return [
+      this.header(w),
+      h("a", { class: "ct-fieldswidget__name", href: recordHref({ type: type.key, id: record.id }, this.projectId, type, this.notesType) }, name),
+      fields.length ? h("dl", { class: "ct-fieldswidget" }, rows.flat()) : h("p", { class: "ct-muted ct-overview__state" }, t("fieldsWidget.noneShown")),
+    ];
   }
 
   /**
@@ -1439,7 +1706,9 @@ export class DashboardPage extends HTMLElement {
   }
 
   /**
-   * The latest records with their pictures (versions).
+   * The latest records with their pictures (versions). A picture opens its file in the review screen (the record's page
+   * when it has no file); in a source (ADR-0103 slice 4) a tap chooses the record for the widgets following it, and
+   * the review opens from the tile's own button.
    * @param {Widget} w
    * @param {any} body
    */
@@ -1449,27 +1718,31 @@ export class DashboardPage extends HTMLElement {
     const type = this.schema && typeof w.body.type === "string" ? entityType(this.schema, w.body.type) : null;
     if (!type) return this.empty(w);
     const thumbKey = Array.isArray(w.body.columns) ? (w.body.columns.find((/** @type {any} */ c) => c?.thumbnail === true)?.key ?? "@thumbnail") : null;
+    const source = !this.previewing && isPageSource(w, this.widgets);
     return [
-      this.header(w),
+      this.header(w, body?.nextCursor ? `${records.length}+` : records.length),
       h(
         "ul",
         { class: "ct-overview__strip" },
         records.map((/** @type {any} */ r) => {
           const pic = thumbKey ? r.columns?.[thumbKey] : null;
           const name = type.displayField ? String(r.fields[type.displayField] ?? "") : `#${r.id}`;
+          const ref = { type: type.key, id: r.id };
+          const field = reviewField(type, r, typeof pic?.file === "number" ? pic.file : null);
+          const href = field ? reviewPath(ref, field) : recordHref(ref, this.projectId, type, this.notesType);
+          const picture = h(
+            "span",
+            { class: "ct-overview__pic", ...(pic?.url ? scrubAttrs(pic) : {}) },
+            pic?.url ? h("img", { src: pic.url, alt: "", loading: "lazy", decoding: "async" }) : pic?.processing ? h("span", { class: "ct-muted" }, t("overview.processing")) : icon("play"),
+          );
+          const label = h("span", { class: "ct-overview__tile-name" }, name || `#${r.id}`);
+          if (!source) return h("li", { class: "ct-overview__tile" }, h("a", { href, class: "ct-overview__tile-link", title: field ? t("stripWidget.review", { name: name || `#${r.id}` }) : null }, picture, label));
+          const on = this.picked(w, r.id);
           return h(
             "li",
-            { class: "ct-overview__tile" },
-            h(
-              "a",
-              { href: recordHref({ type: type.key, id: r.id }, this.projectId, type, this.notesType), class: "ct-overview__tile-link" },
-              h(
-                "span",
-                { class: "ct-overview__pic", ...(pic?.url ? scrubAttrs(pic) : {}) },
-                pic?.url ? h("img", { src: pic.url, alt: "", loading: "lazy", decoding: "async" }) : pic?.processing ? h("span", { class: "ct-muted" }, t("overview.processing")) : icon("play"),
-              ),
-              h("span", { class: "ct-overview__tile-name" }, name || `#${r.id}`),
-            ),
+            { class: `ct-overview__tile${on ? " ct-overview__tile--picked" : ""}` },
+            h("button", { type: "button", class: "ct-overview__tile-link ct-overview__tile-pick", "aria-pressed": String(on), title: t("linked.choose", { name: name || `#${r.id}` }), onclick: () => this.select(w, r.id) }, picture, label),
+            h("a", { class: "ct-overview__tile-open", href, title: field ? t("stripWidget.review", { name: name || `#${r.id}` }) : t("stripWidget.open", { name: name || `#${r.id}` }) }, icon(field ? "play" : "chevron-right"), h("span", { class: "ct-visually-hidden" }, field ? t("stripWidget.review", { name: name || `#${r.id}` }) : t("stripWidget.open", { name: name || `#${r.id}` }))),
           );
         }),
       ),

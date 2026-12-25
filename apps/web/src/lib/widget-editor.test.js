@@ -245,3 +245,38 @@ test("linked settings (ADR-0103): a follow and the record's link are written int
   assert.equal(note.follow, undefined);
   assert.equal(note.filter, undefined);
 });
+
+test("slice 4 widgets: a web page, an activity feed, a record's fields and a strip as the server checks them (ADR-0103)", () => {
+  const types = [{ key: "shot", fields: [] }];
+  const base = { ...newState(types), title: "" };
+  // A web page: its address, checked by the shared template rules.
+  assert.equal(problemOf({ ...base, display: "web" }, []), "webWidget.noUrl");
+  assert.equal(problemOf({ ...base, display: "web", url: "http://a.com" }, []), "webWidget.badUrl");
+  const web = widgetOf({ ...base, display: "web", url: " https://wiki.example.com/{record.id} " }, "wiki");
+  assert.deepEqual(web, { key: "wiki", display: "web", read: "none", body: {}, options: { url: "https://wiki.example.com/{record.id}" } });
+  assert.equal(stateOf(web).url, "https://wiki.example.com/{record.id}");
+  assert.ok(isEditable(web) && fitsEditor(web, []));
+  // An activity feed: kinds and types; every kind is no `show`.
+  const feed = widgetOf({ ...base, display: "activity", activity: { types: ["task"], kinds: ["notes"], related: false, limit: 500 } }, "feed");
+  assert.deepEqual(feed, { key: "feed", display: "activity", read: "activity", body: { types: ["task"], show: "notes", related: false, limit: 100 } });
+  assert.deepEqual(stateOf(feed).activity, { types: ["task"], kinds: ["notes"], related: false, limit: 100 });
+  assert.equal(problemOf({ ...base, display: "activity", activity: { ...base.activity, kinds: [] } }, []), "activityWidget.noKinds");
+  // Its record: the selected row's, or the page's (`of: "record"`).
+  const lookup = typesLookup([]);
+  assert.deepEqual(withLinks(feed, { follow: { source: "shots", path: "x" }, context: null }, lookup).follow, { source: "shots", path: "" });
+  assert.equal(withLinks(feed, { follow: null, context: "" }, lookup).body.of, "record");
+  assert.equal(withLinks({ ...feed, body: { ...feed.body, of: "record" } }, { follow: null, context: null }, lookup).body.of, undefined);
+  // A record's fields: one row, its fields; the page's record as `id is { context: record }`.
+  assert.equal(problemOf({ ...base, display: "fields", type: "shot" }, []), "fieldsWidget.noFields");
+  const fields = widgetOf({ ...base, display: "fields", type: "shot", fields: ["code", "status"] }, "info");
+  assert.deepEqual(fields, { key: "info", display: "fields", read: "query", type: "shot", body: { type: "shot", limit: 1 }, options: { fields: ["code", "status"] } });
+  const onPage = withLinks(fields, { follow: null, context: "" }, lookup);
+  assert.deepEqual(onPage.body.filter, { field: "id", op: "is", value: { context: "record" } });
+  assert.deepEqual(stateOf(onPage).fields, ["code", "status"]);
+  assert.equal(withLinks(fields, { follow: { source: "shots", path: "" }, context: "" }, lookup).body.filter, undefined);
+  // A strip: the newest records with their thumbnails.
+  const strip = widgetOf({ ...base, display: "strip", type: "shot", rows: 8, filter: { field: "status", op: "is", value: "ip" } }, "media");
+  assert.deepEqual(strip.body, { type: "shot", filter: { field: "status", op: "is", value: "ip" }, sort: [{ field: "id", dir: "desc" }], limit: 8, columns: [{ key: "thumb", thumbnail: true }] });
+  assert.equal(stateOf(strip).rows, 8);
+  assert.deepEqual(stateOf(strip).filter, { field: "status", op: "is", value: "ip" });
+});

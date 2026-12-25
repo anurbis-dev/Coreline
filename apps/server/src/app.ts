@@ -15,6 +15,8 @@ export interface AppDeps {
   webRoot?: string;
   /** Origins the web page may fetch from besides its own: object storages' direct links (ADR-0040). */
   webConnectSources?: string[];
+  /** Hosts the web page may frame (ADR-0103 slice 4: the allow-list of web page widgets), as CSP sources; read per page load. */
+  webFrameSources?: () => Promise<string[]>;
 }
 
 export function buildApp(deps: AppDeps): FastifyInstance {
@@ -31,6 +33,6 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   });
 
   if (deps.api) registerApi(app, { ...deps.api, version: deps.version });
-  if (deps.webRoot) registerWeb(app, deps.webRoot, deps.webConnectSources ?? []);
+  if (deps.webRoot) registerWeb(app, deps.webRoot, deps.webConnectSources ?? [], deps.webFrameSources);
   return app;
 }

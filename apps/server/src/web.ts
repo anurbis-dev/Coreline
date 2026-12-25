@@ -37,7 +37,7 @@ const TYPES: Record<string, string> = {
  * @param hashes the `'sha256-…'` sources of the page's inline import maps
  * @param connect origins the page may fetch from besides its own
  */
-export function contentSecurityPolicy(hashes: string[] = [], connect: string[] = []): string {
+export function contentSecurityPolicy(hashes: string[] = [], connect: string[] = [], frames: string[] = []): string {
   return [
     "default-src 'self'",
     ["script-src 'self' 'wasm-unsafe-eval'", ...hashes].join(" "),
@@ -51,6 +51,8 @@ export function contentSecurityPolicy(hashes: string[] = [], connect: string[] =
     "object-src 'none'",
     "base-uri 'self'",
     "form-action 'self'",
+    // Web page widgets (ADR-0103 slice 4) frame only the hosts of the studio's allow-list; nothing frames this page.
+    ...(frames.length ? [["frame-src 'self'", ...frames].join(" ")] : []),
     "frame-ancestors 'none'",
   ].join("; ");
 }
@@ -76,25 +78,31 @@ const etagOf = (info: { size: number; mtimeMs: number }) => `W/"${info.size.toSt
  * so client paths like /login load the app. Pages under /client load the client review site's own entry,
  * client.html (ADR-0098), which loads no studio modules. Test files and dotfiles are never served.
  */
-export function registerWeb(app: FastifyInstance, root: string, connect: string[] = []): void {
+export function registerWeb(app: FastifyInstance, root: string, connect: string[] = [], frameSources?: () => Promise<string[]>): void {
   for (const o of connect) if (!/^https?:\/\/[a-z0-9.-]+(:\d+)?$/i.test(o)) throw new Error(`not an origin for the CSP: ${o}`);
   const base = resolve(root);
 
   // A page's CSP, read again only when the page changed (its etag).
   const policies = new Map<string, { etag: string; csp: string }>();
-  const policyFor = async (file: string, etag: string) => {
+  const policyFor = async (file: string, etag: string, frames: string[]) => {
     const entry = policies.get(file);
     if (entry?.etag === etag) return entry.csp;
-    const csp = contentSecurityPolicy(importMapHashes(await readFile(file, "utf8")), connect);
+    const csp = contentSecurityPolicy(importMapHashes(await readFile(file, "utf8")), connect, frames);
     // Kept only when the page did not change while it was read; otherwise the next request reads it again.
     const now = await stat(file).catch(() => null);
-    if (now && etagOf(now) === etag) policies.set(file, { etag, csp });
+    const base = now ? etagOf(now) : null;
+    if (base && (etag === base || etag.startsWith(`${base.slice(0, -1)}-`))) policies.set(file, { etag, csp });
     return csp;
   };
 
+  // The studio app's page (not the client site's) frames the allow-listed hosts; the list is part of its validator, so a
+  // change is never hidden behind a 304. A failed read frames nothing more than the page's own origin.
+  const appPage = resolve(base, "index.html");
+  const framesFor = async (file: string): Promise<string[]> => (frameSources && file === appPage ? await frameSources().catch(() => []) : []);
   const send = async (reply: FastifyReply, file: string, ifNoneMatch: string | undefined) => {
     const info = await stat(file);
-    const etag = etagOf(info);
+    const frames = await framesFor(file);
+    const etag = frames.length ? etagOf(info).replace(/"$/, `-${createHash("sha256").update(frames.join(" ")).digest("base64url").slice(0, 10)}"`) : etagOf(info);
     const type = TYPES[extname(file)] ?? "application/octet-stream";
     reply
       .header("content-type", type)
@@ -102,7 +110,7 @@ export function registerWeb(app: FastifyInstance, root: string, connect: string[
       .header("cache-control", "no-cache")
       .header("x-content-type-options", "nosniff")
       .header("referrer-policy", "same-origin");
-    if (type.startsWith("text/html")) reply.header("content-security-policy", await policyFor(file, etag));
+    if (type.startsWith("text/html")) reply.header("content-security-policy", await policyFor(file, etag, frames));
     const matches = ifNoneMatch?.split(",").some((tag) => tag.trim() === etag || tag.trim() === "*");
     if (matches) return reply.code(304).send();
     return reply.header("content-length", info.size).send(createReadStream(file));

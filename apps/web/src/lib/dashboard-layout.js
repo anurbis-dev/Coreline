@@ -19,6 +19,8 @@ export function defaultSize(display) {
     case "progress":
     case "strip":
       return { w: 8, h: 3 };
+    case "web":
+      return { w: 6, h: 5 };
     case "list":
     case "activity":
       return { w: 4, h: 4 };

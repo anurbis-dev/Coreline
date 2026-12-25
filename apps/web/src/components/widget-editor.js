@@ -16,6 +16,7 @@ import {
   HEAT_STARTS,
   HEAT_WEEK_CHOICES,
   isChartDisplay,
+  MAX_RECORD_FIELDS,
   MAX_VIEW_ROWS,
   newState,
   NOTE_MAX,
@@ -36,6 +37,9 @@ import { followCandidates, followPaths, splitContext, stripHint } from "../lib/l
 import { choicesOf } from "../lib/schema.js";
 import { MAX_GRID_COLUMNS, MAX_GRID_PAGE, MAX_GRID_SORT, choicesFromView, columnChoices, newGridChoices } from "../lib/grid-widget.js";
 import { loadUiSettings, workloadModelOf } from "../lib/ui-settings.js";
+import { ACTIVITY_KINDS, fieldChoices } from "../lib/page-widgets.js";
+import { followsRecord, isRowSource, MAX_ACTIVITY_LIMIT, MAX_ACTIVITY_TYPES } from "/shared/widgets.ts";
+import { embedTemplateProblem, hostAllowed } from "/shared/embed.ts";
 import { editFilter } from "./ct-filter-dialog.js";
 import { icon } from "../ui/icons.js";
 
@@ -104,7 +108,10 @@ export function openWidgetEditor(page, base) {
   const split = splitContext(s.filter);
   s = { ...s, filter: split.rest };
   /** @type {{ follow: { source: string, path: string } | null, context: string | null }} */
-  const linked = { follow: base?.follow ? { ...base.follow } : null, context: split.path ?? (base?.read === "view" ? splitContext(base.filter ?? null).path : null) };
+  const linked = {
+    follow: base?.follow ? { ...base.follow } : null,
+    context: split.path ?? (base?.read === "view" ? splitContext(base.filter ?? null).path : base?.display === "activity" && base.body.of === "record" ? "" : null),
+  };
   const contextType = page.contextType;
   const uid = ++ids;
   const idOf = (/** @type {string} */ name) => `ct-we-${uid}-${name}`;
@@ -196,8 +203,8 @@ export function openWidgetEditor(page, base) {
       drawColors();
       return;
     }
-    // A note reads nothing: it is drawn as typed.
-    if (s.display === "note") {
+    // A note and a web page read nothing: they are drawn as typed (a web page with the page's record and selection).
+    if (s.display === "note" || s.display === "web") {
       seq++;
       answer = null;
       say("");
@@ -229,6 +236,11 @@ export function openWidgetEditor(page, base) {
 
   const onNames = () => drawAnswer();
   links.addEventListener(NAMES_EVENT, onNames);
+  // A web page's preview waits for the allow-list or a record's fields: drawn again when they arrive.
+  const onAsync = () => {
+    if (s.display === "web") refresh();
+  };
+  page.addEventListener("ct-widget-async", onAsync);
 
   // --- Settings ------------------------------------------------------------------------------------------------
   const title = /** @type {HTMLInputElement} */ (h("input", { class: "ct-input", id: idOf("title"), type: "text", maxlength: "80", placeholder: base ? page.titleOf(base) : t("widgetEditor.titleHint") }));
@@ -323,8 +335,16 @@ export function openWidgetEditor(page, base) {
   const update = (change) => {
     const next = { ...s, ...change };
     // A note or heatmap names no records: a grid or a chart made from one starts with the first type.
-    const list = next.display === "grid" ? gridTypes : types;
-    if ((next.display === "grid" || isChartDisplay(next.display)) && !list.some((x) => x.key === next.type)) next.type = list[0]?.key ?? "";
+    const rows = next.display === "grid" || next.display === "strip" || next.display === "fields";
+    const list = rows ? gridTypes : types;
+    if ((rows || isChartDisplay(next.display)) && !list.some((x) => x.key === next.type)) next.type = list[0]?.key ?? "";
+    // A record's fields of another type start empty; a record follower keeps its source only where it still fits.
+    if (next.display === "fields" && next.type !== s.type) next.fields = [];
+    if (followsRecord(next) && linked.follow) {
+      const src = page.widgets.find((x) => x.key === linked.follow?.source);
+      if (!src || !isRowSource(/** @type {any} */ (src)) || (next.display === "fields" && src.type !== next.type)) linked.follow = null;
+      else linked.follow = { source: src.key, path: "" };
+    }
     // A grid's in-place settings follow its type: another type starts from its own name column.
     if (next.display === "grid" && next.type !== s.type) next.grid = null;
     s = fitState(next, fieldsOf(next.type));
@@ -614,9 +634,156 @@ export function openWidgetEditor(page, base) {
     ];
   }
 
+  /**
+   * The record a web page, an activity feed or a record's fields shows (ADR-0103 slice 4): the one chosen in a grid or a
+   * strip of the page, or the page's own record on a dashboard about a type.
+   */
+  function recordRow() {
+    const candidates = followCandidates(page.widgets, base?.key ?? PREVIEW_KEY).filter((x) => isRowSource(/** @type {any} */ (x)) && (s.display !== "fields" || x.type === s.type));
+    const typeLabel = contextType ? (typeOf(contextType)?.label ?? contextType) : "";
+    const onPage = contextType && (s.display !== "fields" || s.type === contextType);
+    const none = s.display === "activity" ? t(page.projectId === null ? "activityWidget.everywhere" : "activityWidget.project") : s.display === "web" ? t("webWidget.noRecord") : null;
+    const value = linked.follow ? linked.follow.source : linked.context !== null && onPage ? "#record" : "";
+    const el = select(
+      "record",
+      [
+        ...(none !== null || value === "" ? [{ value: "", label: none ?? t("fieldsWidget.pickRecord") }] : []),
+        ...(onPage ? [{ value: "#record", label: t("linked.thisRecord", { type: typeLabel }) }] : []),
+        ...(linked.follow && !candidates.some((x) => x.key === linked.follow?.source) ? [{ value: linked.follow.source, label: linked.follow.source }] : []),
+        ...candidates.map((x) => ({ value: x.key, label: t("linked.chosenIn", { source: page.titleOf(x) }) })),
+      ],
+      value,
+      (v) => {
+        linked.follow = v && v !== "#record" ? { source: v, path: "" } : null;
+        linked.context = v === "#record" ? "" : null;
+      },
+    );
+    return formRow(t(s.display === "activity" ? "activityWidget.of" : "fieldsWidget.record"), el, { id: el.id, hint: candidates.length || onPage ? null : t("linked.noRowSources") });
+  }
+
+  /** The rows a strip shows: how many pictures. */
+  const rowsInput = (/** @type {number} */ max) => {
+    const rows = /** @type {HTMLInputElement} */ (h("input", { class: "ct-input ct-widget-editor__top", id: idOf("rows"), type: "number", min: "1", max: String(max), step: "1" }));
+    rows.value = String(s.rows);
+    rows.addEventListener("change", () => {
+      const n = Math.round(Number(rows.value));
+      s = { ...s, rows: Number.isFinite(n) ? Math.min(max, Math.max(1, n)) : s.rows };
+      rows.value = String(s.rows);
+      refresh();
+    });
+    return rows;
+  };
+
+  /** A type select for the displays that list records of any type the reader may see. */
+  const rowTypeSelect = () =>
+    select("type", gridTypes.map((x) => ({ value: x.key, label: x.labelPlural })), s.type, (v) => {
+      update({ type: v, filter: null });
+    });
+
+  /** The settings of the widgets of slice 4: a web page, an activity feed, a record's fields, a strip of media. */
+  function sliceFourRows() {
+    if (s.display === "web") {
+      const url = /** @type {HTMLInputElement} */ (h("input", { class: "ct-input", id: idOf("url"), type: "url", inputmode: "url", maxlength: "2000", placeholder: "https://", spellcheck: "false" }));
+      url.value = s.url;
+      const status = h("p", { class: "ct-form__hint", role: "status", "aria-live": "polite" });
+      const say = () => {
+        const v = s.url.trim();
+        const problem = v ? embedTemplateProblem(v) : null;
+        let host = "";
+        try {
+          host = v && !problem ? new URL(v.replace(/\{[^}]*\}/g, "x")).host : "";
+        } catch {
+          host = "";
+        }
+        if (problem) render(status, h("span", { class: "ct-form__error" }, t("webWidget.badUrlDetail", { reason: problem })));
+        else if (host && page.embedHosts && !hostAllowed(`https://${host}/`, page.embedHosts)) render(status, h("span", { class: "ct-form__error" }, t("webWidget.notListed", { host })));
+        else render(status, null);
+      };
+      if (page.embedHosts === null) page.loadEmbedHosts();
+      url.addEventListener("input", () => {
+        s = { ...s, url: url.value };
+        say();
+        refresh();
+      });
+      say();
+      // The tokens are read whole, not cut to one line like a hint.
+      return [formRow(t("webWidget.url"), url, { id: url.id, wide: true }), h("p", { class: "ct-form__hint ct-muted" }, t("webWidget.urlHint")), status, recordRow()];
+    }
+    if (s.display === "activity") {
+      const a = s.activity;
+      const all = schema.entityTypes.filter((x) => x.enabled !== false);
+      const setA = (/** @type {Partial<import("../lib/widget-editor.js").ActivityChoices>} */ change, /** @type {string} */ focus) => {
+        s = { ...s, activity: { ...s.activity, ...change } };
+        draw(focus);
+      };
+      const typeBoxes = h(
+        "fieldset",
+        { class: "ct-form__checks ct-widget-editor__checks" },
+        h("legend", { class: "ct-label" }, t("activityWidget.types")),
+        all.map((x, i) => {
+          const on = a.types.includes(x.key);
+          const box = /** @type {HTMLInputElement} */ (h("input", { type: "checkbox", id: idOf(`atype-${i}`), checked: on, disabled: !on && a.types.length >= MAX_ACTIVITY_TYPES }));
+          box.addEventListener("change", () => setA({ types: box.checked ? [...a.types, x.key] : a.types.filter((k) => k !== x.key) }, box.id));
+          return h("label", { class: "ct-check" }, box, x.labelPlural);
+        }),
+      );
+      const kindBoxes = h(
+        "fieldset",
+        { class: "ct-form__checks" },
+        h("legend", { class: "ct-label" }, t("activityWidget.kinds")),
+        ACTIVITY_KINDS.map((k) => {
+          const box = /** @type {HTMLInputElement} */ (h("input", { type: "checkbox", id: idOf(`kind-${k}`), checked: a.kinds.includes(k) }));
+          box.addEventListener("change", () => setA({ kinds: box.checked ? [...a.kinds, k] : a.kinds.filter((x) => x !== k) }, box.id));
+          return h("label", { class: "ct-check" }, box, t(`activityWidget.kind.${k}`));
+        }),
+      );
+      const related = /** @type {HTMLInputElement} */ (h("input", { type: "checkbox", id: idOf("related"), checked: a.related }));
+      related.addEventListener("change", () => setA({ related: related.checked }, related.id));
+      const limit = /** @type {HTMLInputElement} */ (h("input", { class: "ct-input ct-widget-editor__top", id: idOf("limit"), type: "number", min: "1", max: String(MAX_ACTIVITY_LIMIT), step: "1" }));
+      limit.value = String(a.limit);
+      limit.addEventListener("change", () => {
+        const n = Math.round(Number(limit.value));
+        s = { ...s, activity: { ...s.activity, limit: Number.isFinite(n) ? Math.min(MAX_ACTIVITY_LIMIT, Math.max(1, n)) : a.limit } };
+        limit.value = String(s.activity.limit);
+        refresh();
+      });
+      const onRecord = linked.follow !== null || linked.context !== null;
+      return [
+        recordRow(),
+        onRecord ? h("div", { class: "ct-form__field ct-form__field--check" }, h("label", { class: "ct-check" }, related, t("activityWidget.related"))) : null,
+        kindBoxes,
+        typeBoxes,
+        hintLine(t("activityWidget.typesHint", { max: MAX_ACTIVITY_TYPES })),
+        formRow(t("activityWidget.limit"), limit, { id: limit.id }),
+      ];
+    }
+    if (s.display === "fields") {
+      const type = typeOf(s.type);
+      const choices = type ? fieldChoices(/** @type {any} */ (type)) : [];
+      const boxes = h(
+        "fieldset",
+        { class: "ct-form__checks ct-widget-editor__checks" },
+        h("legend", { class: "ct-label" }, t("fieldsWidget.fields")),
+        choices.map((f, i) => {
+          const on = s.fields.includes(f.key);
+          const box = /** @type {HTMLInputElement} */ (h("input", { type: "checkbox", id: idOf(`field-${i}`), checked: on, disabled: !on && s.fields.length >= MAX_RECORD_FIELDS }));
+          box.addEventListener("change", () => {
+            s = { ...s, fields: box.checked ? [...s.fields, f.key] : s.fields.filter((k) => k !== f.key) };
+            draw(box.id);
+          });
+          return h("label", { class: "ct-check" }, box, f.label);
+        }),
+      );
+      return [formRow(t("widgetEditor.type"), rowTypeSelect(), { id: idOf("type") }), recordRow(), boxes, hintLine(t("fieldsWidget.hint", { max: MAX_RECORD_FIELDS }))];
+    }
+    // A strip of media: the newest records of a type with their pictures; follows and the page's record as any list.
+    return [formRow(t("widgetEditor.type"), rowTypeSelect(), { id: idOf("type") }), filterControl(), formRow(t("stripWidget.rows"), rowsInput(MAX_VIEW_ROWS), { id: idOf("rows") })];
+  }
+
   /** The settings of a grid or a note (PR 4): a saved view and its rows, or the note's text. */
   function otherRows() {
     if (s.display === "workload") return heatRows();
+    if (s.display === "web" || s.display === "activity" || s.display === "fields" || s.display === "strip") return sliceFourRows();
     if (s.display === "note") {
       const text = /** @type {HTMLTextAreaElement} */ (h("textarea", { class: "ct-input ct-widget-editor__text", id: idOf("text"), rows: "10", maxlength: String(NOTE_MAX) }));
       text.value = s.text;
@@ -699,12 +866,18 @@ export function openWidgetEditor(page, base) {
   const followChoices = () => {
     const sources = s.type ? followCandidates(page.widgets, base?.key ?? PREVIEW_KEY) : [];
     const source = linked.follow ? sources.find((x) => x.key === linked.follow?.source) : undefined;
-    const paths = source?.type ? followPaths(schema, s.type, source.type, source.display === "grid") : [];
+    const paths = source?.type ? followPaths(schema, s.type, source.type, isRowSource(/** @type {any} */ (source))) : [];
     return { sources, source, paths };
   };
 
   /** What stops the linked settings from saving, as a translation key, or null. */
   const linkProblem = () => {
+    if (s.display === "fields" && !linked.follow && (linked.context === null || s.type !== contextType)) return "fieldsWidget.noRecord";
+    if (followsRecord(s)) {
+      if (!linked.follow) return null;
+      const src = page.widgets.find((x) => x.key === linked.follow?.source);
+      return src && isRowSource(/** @type {any} */ (src)) ? null : "linked.noSource";
+    }
     if (!linked.follow || s.display === "note" || s.display === "workload") return null;
     const { source, paths } = followChoices();
     if (!source) return "linked.noSource";
@@ -716,7 +889,7 @@ export function openWidgetEditor(page, base) {
    * record, the link to that record.
    */
   function linkedRows() {
-    if (!s.type || s.display === "note" || s.display === "workload") return null;
+    if (!s.type || s.display === "note" || s.display === "workload" || followsRecord(s)) return null;
     const { sources, source, paths } = followChoices();
     // A source no longer on the page, or a path that no longer fits, is fixed here rather than saved broken.
     if (linked.follow && source && !paths.some((p) => p.path === linked.follow?.path) && paths[0]) linked.follow = { source: source.key, path: paths[0].path };
@@ -727,7 +900,7 @@ export function openWidgetEditor(page, base) {
       linked.follow?.source ?? "",
       (v) => {
         const next = sources.find((x) => x.key === v);
-        const first = next?.type ? followPaths(schema, s.type, next.type, next.display === "grid")[0] : undefined;
+        const first = next?.type ? followPaths(schema, s.type, next.type, isRowSource(/** @type {any} */ (next)))[0] : undefined;
         linked.follow = v ? { source: v, path: first?.path ?? "" } : null;
       },
     );
@@ -928,5 +1101,6 @@ export function openWidgetEditor(page, base) {
     clearTimeout(timer);
     clearTimeout(quiet);
     links.removeEventListener(NAMES_EVENT, onNames);
+    page.removeEventListener("ct-widget-async", onAsync);
   });
 }

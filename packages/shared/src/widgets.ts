@@ -1,5 +1,7 @@
 // Dashboard widgets (ADR-0074), the part every client shares: the body a widget's read sends.
 
+import { embedUsesRecord } from "./embed.ts";
+
 /** The few widget keys the read depends on. */
 export interface WidgetRead {
   display: string;
@@ -140,6 +142,7 @@ export interface LinkWidget {
   type?: string;
   filter?: unknown;
   follow?: { source: string; path: string };
+  options?: Record<string, unknown>;
 }
 
 /** The placeholder a filter value may hold: the page's record (ADR-0103). */
@@ -221,8 +224,18 @@ export function walkLinkPath(fieldOf: FieldLookup, from: string, path: string): 
   return { ok: false, error: "empty path step" };
 }
 
-/** Displays a widget may be a source with (ADR-0103): a grid (rows, a saved view's or set up in place) and one-grouping bars and pies. */
-export const SOURCE_DISPLAYS = ["grid", "bar", "pie"] as const;
+/**
+ * Displays a widget may be a source with (ADR-0103): a grid (rows, a saved view's or set up in place), a strip of media
+ * (a tile is a record, slice 4) and one-grouping bars and pies.
+ */
+export const SOURCE_DISPLAYS = ["grid", "strip", "bar", "pie"] as const;
+/** Sources whose selection is one record (its id): a grid's row, a strip's tile. */
+export const ROW_SOURCE_DISPLAYS = ["grid", "strip"] as const;
+/**
+ * Widgets about one record (ADR-0103 slice 4): a web page, an activity feed and a record's fields. They follow a row
+ * source's selected record itself (path `""`; a record's fields: of the source's type), never a chart's segment.
+ */
+export const RECORD_FOLLOWERS = ["web", "activity", "fields"] as const;
 /** Reads a follower may narrow: those with a filter in their body, and a saved view's grid. */
 export const FOLLOW_READS = ["aggregate", "query", "count", "group-counts", "view"] as const;
 
@@ -237,10 +250,34 @@ export function sourceGrouping(w: LinkWidget): { field: string; bucket?: string 
   return null;
 }
 
-/** Whether a widget can be a source: a grid of rows (a saved view's or in place), or a one-grouping bar or pie of a type. */
+/** Whether a widget is a source of records: a grid of rows (a saved view's or in place), or a strip of media read by a query. */
+export function isRowSource(w: LinkWidget): boolean {
+  if (typeof w.type !== "string") return false;
+  if (w.display === "grid") return w.read === "view" || w.read === "query";
+  return w.display === "strip" && w.read === "query";
+}
+
+/** Whether a widget follows a selected record rather than narrowing by a condition (a web page, an activity feed, a record's fields). */
+export function followsRecord(w: { display: string }): boolean {
+  return (RECORD_FOLLOWERS as readonly string[]).includes(w.display);
+}
+
+/** Whether a widget can be a source: a row source, or a one-grouping bar or pie of a type. */
 export function isSource(w: LinkWidget): boolean {
   if (typeof w.type !== "string") return false;
-  return w.display === "grid" ? w.read === "view" || w.read === "query" : sourceGrouping(w) !== null;
+  return isRowSource(w) || sourceGrouping(w) !== null;
+}
+
+/**
+ * The record a record follower (`followsRecord`) shows from its source's selection: undefined when it follows nothing,
+ * null while the source has no selected record (or is gone, or is not a row source).
+ */
+export function selectedRecord(w: LinkWidget, widgets: readonly LinkWidget[], selection: Readonly<Record<string, unknown>>): RecordRef | null | undefined {
+  if (!w.follow) return undefined;
+  const source = widgets.find((x) => x.key === w.follow!.source && x.key !== w.key);
+  if (!source || !isRowSource(source) || w.follow.path !== "") return null;
+  const value = selection[source.key];
+  return Number.isSafeInteger(value) && (value as number) > 0 ? { type: source.type as string, id: value as number } : null;
 }
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -281,7 +318,7 @@ export function segmentCondition(field: string, info: FieldInfo | undefined, val
 
 /** A selection as the source's records: a row's id, or a segment's condition. Null when the value cannot be one. */
 export function selectionCondition(source: LinkWidget, value: unknown, fieldOf: FieldLookup): unknown {
-  if (source.display === "grid") return Number.isSafeInteger(value) && (value as number) > 0 ? { field: "id", op: "in", value: [value] } : null;
+  if (isRowSource(source)) return Number.isSafeInteger(value) && (value as number) > 0 ? { field: "id", op: "in", value: [value] } : null;
   const g = sourceGrouping(source);
   if (!g || typeof source.type !== "string") return null;
   return segmentCondition(g.field, leafField(fieldOf, source.type, g.field), value, g.bucket);
@@ -303,7 +340,7 @@ export function followCondition(w: LinkWidget, widgets: readonly LinkWidget[], s
   if (!source || !isSource(source) || !(source.key in selection)) return null;
   const value = selection[source.key];
   const path = w.follow.path;
-  if (source.display === "grid") {
+  if (isRowSource(source)) {
     if (!Number.isSafeInteger(value) || (value as number) <= 0) return null;
     if (!path) return { field: "id", op: "in", value: [value] };
     if (typeof w.type !== "string") return null;
@@ -332,16 +369,33 @@ export interface PageContext {
 /** A widget's read on a page: its body, or what it waits for (a selection in its source, or a record). */
 export type LinkedRead = { ok: true; body: Record<string, unknown> } | { ok: false; wait: "selection"; source: string } | { ok: false; wait: "record" };
 
-/** Whether a widget reads relative to the page's record. */
+/**
+ * Whether a widget reads relative to the page's record: a placeholder in its filters, an activity feed of the record
+ * (`body.of: "record"`), or a web page whose address has a `{record.…}` token (ADR-0103 slice 4).
+ */
 export function usesContext(w: LinkWidget): boolean {
+  if (w.display === "activity" && w.body.of === "record") return true;
+  if (w.display === "web" && embedUsesRecord(w.options?.url)) return true;
   return hasContext(w.filter) || hasContext(w.body.filter);
 }
 
 /**
  * The body a widget reads on a page (ADR-0103): the record placeholder resolved, the follow condition and-ed in (into
  * the body's filter, or the `filter` of a saved view's read with the widget's own filter), then `widgetReadBody`.
+ * An activity feed reads the selected record's events, or the page record's (slice 4).
  */
 export function linkedReadBody(w: LinkWidget, page: PageContext, today?: string): LinkedRead {
+  if (w.display === "activity" && w.read === "activity") {
+    let record: RecordRef | null = null;
+    if (w.follow) {
+      record = selectedRecord(w, page.widgets, page.selection ?? {}) ?? null;
+      if (!record) return { ok: false, wait: "selection", source: w.follow.source };
+    } else if (w.body.of === "record") {
+      if (!page.record) return { ok: false, wait: "record" };
+      record = page.record;
+    }
+    return { ok: true, body: activityReadBody(w.body, record) };
+  }
   let body = w.body;
   let own = w.filter;
   if (usesContext(w)) {
@@ -356,4 +410,40 @@ export function linkedReadBody(w: LinkWidget, page: PageContext, today?: string)
     if (filter !== undefined && filter !== null) body = { ...body, filter };
   } else if (cond !== undefined) body = { ...body, filter: and(body.filter, cond) };
   return { ok: true, body: widgetReadBody({ display: w.display, body }, today) };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The activity feed widget with a filter (ADR-0103 slice 4): `display: "activity"`, `read: "activity"`, a stored body
+// `{ types?, show?, related?, of?: "record", limit? }` turned into `GET /api/activity`'s parameters (with the feed
+// rules, ADR-0079).
+
+/** The kinds of events a feed may be narrowed to (the feed's quick filter, ADR-0079). */
+export const ACTIVITY_SHOW = ["notes", "statuses", "changes"] as const;
+/** Types an activity widget may be narrowed to at most; events it shows at most. */
+export const MAX_ACTIVITY_TYPES = 20;
+export const MAX_ACTIVITY_LIMIT = 100;
+
+/**
+ * An activity widget's read from its stored body and the record it is about (null: the page's project, or every
+ * project on a studio page): the record's own events and, unless `related` is false, those of the records linking to
+ * it; narrowed to `types` and the kinds in `show`.
+ */
+export function activityReadBody(body: Record<string, unknown>, record: RecordRef | null): Record<string, unknown> {
+  const { of: _of, related, types, ...rest } = body;
+  return {
+    ...rest,
+    ...(Array.isArray(types) && types.length ? { types } : {}),
+    ...(record ? { type: record.type, id: record.id, related: related !== false } : related === true && rest.type && rest.id ? { related } : {}),
+  };
+}
+
+/** What a web page widget shows from: the page's record and the selected record, or what it waits for (slice 4). */
+export type WebPageState = { ok: true; record: RecordRef | null; selection: RecordRef | null } | { ok: false; wait: "selection"; source: string } | { ok: false; wait: "record" };
+
+/** The records a web page widget's address is filled from on a page. */
+export function webPageState(w: LinkWidget, page: PageContext): WebPageState {
+  if (usesContext(w) && !page.record) return { ok: false, wait: "record" };
+  const selection = selectedRecord(w, page.widgets, page.selection ?? {});
+  if (selection === null) return { ok: false, wait: "selection", source: w.follow!.source };
+  return { ok: true, record: usesContext(w) ? (page.record ?? null) : null, selection: selection ?? null };
 }

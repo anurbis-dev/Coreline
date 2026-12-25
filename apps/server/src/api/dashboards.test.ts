@@ -390,4 +390,104 @@ describe("dashboards (ADR-0074)", { skip: skipWithoutDb }, () => {
     // Studio-wide types too.
     assert.equal((await post("ann", [{ key: "people", display: "grid", read: "query", type: "person", body: { type: "person", columns: ["name", "department.name"] } }])).status, 201);
   });
+
+  test("slice 4 widgets (ADR-0103): a web page, an activity feed, a record's fields, a strip of media", async () => {
+    const post = (who: string, widgets: unknown[], extra: Record<string, unknown> = {}) => call(who, "POST", "/api/dashboards", { scope: "project", project: ids.p1, name: "Slice 4", visibility: "shared", definition: { widgets, ...extra } });
+    const refused = async (widgets: unknown[], re: RegExp, extra: Record<string, unknown> = {}) => {
+      const r = await post("ann", widgets, extra);
+      assert.equal(r.status, 400, JSON.stringify(r.body));
+      assert.match(r.body.error?.message ?? "", re);
+    };
+    const web = (url: string, extra: Record<string, unknown> = {}) => ({ key: "wiki", display: "web", read: "none", body: {}, options: { url }, ...extra });
+    const tasks = { key: "tasks", display: "grid", read: "query", type: "task", body: { type: "task", columns: ["name"] } };
+    const byStatus = { ...statusBars, key: "by_status" };
+    const shotCtx = { context: { type: "shot" } };
+
+    // A web page: https only, tokens after the host, known tokens, a record token on a page about a type, a selection
+    // token with a follow, fields that exist.
+    await refused([web("http://wiki.example.com/")], /only https/);
+    await refused([web("https://{record.code}.example.com/")], /follow the host/);
+    await refused([web("https://wiki.example.com/{shot.id}")], /unknown token/);
+    await refused([web("https://wiki.example.com/{record.id}")], /about no type/);
+    await refused([web("https://wiki.example.com/{selection.id}")], /must follow a grid or a strip/);
+    await refused([web("https://wiki.example.com/{record.nope}")], /not a field of shot/, shotCtx);
+    await refused([tasks, web("https://wiki.example.com/{selection.nope}", { follow: { source: "tasks", path: "" } })], /not a field of task/);
+    await refused([byStatus, web("https://wiki.example.com/{selection.id}", { follow: { source: "by_status", path: "" } })], /not a chart/);
+    await refused([tasks, web("https://wiki.example.com/{selection.id}", { follow: { source: "tasks", path: "entity:shot" } })], /path ""/);
+    await refused([web("https://wiki.example.com/", { type: "task" })], /not a valid widget/);
+    const page = await post("ann", [web("https://wiki.example.com/s/{record.code}?id={record.id}&p={project.id}")], shotCtx);
+    assert.equal(page.status, 201, JSON.stringify(page.body));
+
+    // A record's fields: a record to show (followed or this page's), its own fields; cut per reader, kept on save.
+    const fields = (extra: Record<string, unknown> = {}) => ({ key: "info", display: "fields", read: "query", type: "task", body: { type: "task", limit: 1 }, options: { fields: ["name", "bid", "status"] }, ...extra });
+    await refused([fields()], /must follow a grid or a strip of media, or show this page's record/);
+    await refused([tasks, fields({ follow: { source: "tasks", path: "" }, options: { fields: ["name", "nope"] } })], /unknown field "nope"/);
+    await refused([tasks, fields({ follow: { source: "tasks", path: "" }, options: { fields: [] } })], /not a valid widget/);
+    const shotsGrid = { key: "shots", display: "grid", read: "query", type: "shot", body: { type: "shot", columns: ["code"] } };
+    await refused([shotsGrid, fields({ follow: { source: "shots", path: "" } })], /shows task fields but follows "shots"/);
+    const linked = await post("ann", [tasks, fields({ follow: { source: "tasks", path: "" } }), web("https://wiki.example.com/t/{selection.bid}", { follow: { source: "tasks", path: "" } })]);
+    assert.equal(linked.status, 201, JSON.stringify(linked.body));
+    // Bob may not see the bid: the fields widget lists name and status for him, and the web page naming the bid is not his.
+    const asBob = await call("bob", "GET", `/api/dashboards/${linked.body.id}`);
+    assert.deepEqual(asBob.body.definition.widgets.map((w: { key: string }) => w.key), ["tasks", "info"]);
+    assert.deepEqual(asBob.body.definition.widgets[1].options.fields, ["name", "status"]);
+    // A save by Bob keeps the field he cannot see: an administrator added it to Bob's own dashboard.
+    const bobs = await post("bob", [tasks, fields({ follow: { source: "tasks", path: "" }, options: { fields: ["name"] } })]);
+    assert.equal(bobs.status, 201, JSON.stringify(bobs.body));
+    await call("admin", "PATCH", `/api/dashboards/${bobs.body.id}`, { definition: { widgets: [tasks, fields({ follow: { source: "tasks", path: "" }, options: { fields: ["name", "bid"] } })] } });
+    const bobGot = await call("bob", "GET", `/api/dashboards/${bobs.body.id}`);
+    assert.deepEqual(bobGot.body.definition.widgets[1].options.fields, ["name"]);
+    const bobSaved = await call("bob", "PATCH", `/api/dashboards/${bobs.body.id}`, { definition: bobGot.body.definition });
+    assert.equal(bobSaved.status, 200, JSON.stringify(bobSaved.body));
+    const stored = (await db.pool.query("SELECT definition FROM dashboards WHERE id = $1", [bobs.body.id])).rows[0].definition;
+    assert.deepEqual(stored.widgets[1].options.fields, ["name", "bid"]);
+    const onPage = { ...fields({ body: { type: "task", limit: 1, filter: { field: "id", op: "is", value: { context: "record" } } } }) };
+    assert.equal((await post("ann", [onPage], { context: { type: "task" } })).status, 201);
+
+    // A strip of media is a row source: a record's fields and an activity feed follow its tile.
+    const strip = { key: "media", display: "strip", read: "query", type: "version", body: { type: "version", sort: [{ field: "id", dir: "desc" }], limit: 12, columns: [{ key: "thumb", thumbnail: true }] } };
+    const versionInfo = { key: "vinfo", display: "fields", read: "query", type: "version", body: { type: "version", limit: 1 }, options: { fields: ["code"] }, follow: { source: "media", path: "" } };
+    const feed = (extra: Record<string, unknown> = {}) => ({ key: "feed", display: "activity", read: "activity", body: { types: ["task"], show: "changes", limit: 20 }, ...extra });
+    const withStrip = await post("ann", [strip, versionInfo, feed({ follow: { source: "media", path: "" } })]);
+    assert.equal(withStrip.status, 201, JSON.stringify(withStrip.body));
+    // An activity feed: known types and kinds, one record at a time.
+    await refused([feed({ body: { types: ["nope"] } })], /unknown entity type "nope"/);
+    await refused([feed({ body: { show: "everything" } })], /not a valid widget/);
+    await refused([tasks, feed({ body: { of: "record" }, follow: { source: "tasks", path: "" } })], /choose one/, { context: { type: "task" } });
+    await refused([feed({ body: { of: "record" } })], /about no type/);
+
+    // The feed's read narrows to its types: a task change shows, a shot change does not.
+    const made = await call("admin", "POST", "/api/batch", {
+      ops: [
+        { op: "create", type: "shot", fields: { code: "SH900", project: { type: "project", id: ids.p1 } } },
+        { op: "create", type: "task", fields: { name: "Feed task", project: { type: "project", id: ids.p1 } } },
+      ],
+    });
+    assert.equal(made.status, 200, JSON.stringify(made.body));
+    const read = await call("ann", "POST", "/api/read-many", { project: ids.p1, requests: [{ key: "f", read: "activity", body: { types: ["task"], limit: 50 } }] });
+    assert.equal(read.body.results.f.status, 200, JSON.stringify(read.body));
+    const kinds = new Set(read.body.results.f.body.events.map((e: { type: string }) => e.type));
+    assert.deepEqual([...kinds], ["task"]);
+    const taskId = made.body.records[1].id as number;
+    const recordFeed = await call("ann", "POST", "/api/read-many", { project: ids.p1, requests: [{ key: "f", read: "activity", body: { types: ["task"], type: "task", id: taskId, related: true } }] });
+    assert.ok(recordFeed.body.results.f.body.events.every((e: { type: string; id: number }) => e.type === "task" && e.id === taskId));
+    assert.equal((await call("ann", "GET", "/api/activity?types=Task")).status, 400);
+  });
+
+  test("the hosts web pages may embed: read by everyone, changed by administrators, journaled (ADR-0103 slice 4)", async () => {
+    assert.deepEqual((await call("ann", "GET", "/api/embed-hosts")).body, { hosts: [] });
+    assert.equal((await call("ann", "POST", "/api/embed-hosts", { host: "wiki.example.com" })).status, 403);
+    const added = await call("admin", "POST", "/api/embed-hosts", { host: " https://Wiki.Example.com/page " });
+    assert.equal(added.status, 200, JSON.stringify(added.body));
+    assert.deepEqual(added.body, { hosts: ["wiki.example.com"], added: true });
+    assert.deepEqual((await call("admin", "POST", "/api/embed-hosts", { host: "wiki.example.com" })).body.added, false);
+    assert.equal((await call("admin", "POST", "/api/embed-hosts", { host: "*.com" })).status, 400);
+    await call("admin", "POST", "/api/embed-hosts", { host: "*.grafana.net" });
+    assert.deepEqual((await call("ann", "GET", "/api/ui-settings")).body.settings["ui.embedHosts"], ["*.grafana.net", "wiki.example.com"]);
+    assert.equal((await call("ann", "DELETE", "/api/embed-hosts/wiki.example.com")).status, 403);
+    assert.equal((await call("admin", "DELETE", "/api/embed-hosts/nope.example.com")).status, 404);
+    assert.deepEqual((await call("admin", "DELETE", "/api/embed-hosts/wiki.example.com")).body, { hosts: ["*.grafana.net"] });
+    const evs = (await db.pool.query("SELECT changes FROM events WHERE entity_type = '_settings' ORDER BY seq")).rows.map((r) => r.changes["ui.embedHosts"]).filter(Boolean);
+    assert.deepEqual(evs.at(-1), [["*.grafana.net", "wiki.example.com"], ["*.grafana.net"]]);
+  });
 });

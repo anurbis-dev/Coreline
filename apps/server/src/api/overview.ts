@@ -1,7 +1,22 @@
 // The project overview as data (ADR-0062): widgets that each name an existing read and a display, studio-wide with
 // per-project overrides; and the reads `POST /api/read-many` may run in one request.
 
-import { MAX_GRID_COLUMNS, MAX_GRID_PAGE, MAX_GRID_SORT, resolveContext, usesContext, validateFilter, type ResolvedCondition } from "@coreline/shared";
+import {
+  ACTIVITY_SHOW,
+  embedTemplateProblem,
+  embedTokens,
+  isFieldToken,
+  MAX_ACTIVITY_LIMIT,
+  MAX_ACTIVITY_TYPES,
+  MAX_EMBED_URL,
+  MAX_GRID_COLUMNS,
+  MAX_GRID_PAGE,
+  MAX_GRID_SORT,
+  resolveContext,
+  usesContext,
+  validateFilter,
+  type ResolvedCondition,
+} from "@coreline/shared";
 import type { Access } from "../auth/permissions.ts";
 import { SORTABLE } from "../data/query.ts";
 
@@ -12,6 +27,8 @@ export type ReadKind = (typeof READS)[number];
 export type WidgetRead = ReadKind | "none";
 
 export const MAX_WIDGETS = 20;
+/** Fields a record's fields widget shows at most (ADR-0103 slice 4). */
+export const MAX_RECORD_FIELDS = 30;
 /** Chart displays (ADR-0063, ADR-0074): an aggregate read drawn as a chart, checked by shape when saved. */
 export const CHART_DISPLAYS = ["bar", "pie", "line", "kpi", "pivot", "burnup", "burndown"] as const;
 const CHART_OPS = ["count", "sum", "avg", "min", "max"];
@@ -91,6 +108,10 @@ const OPTION_CHECKS: Record<string, (v: unknown) => boolean> = {
   sort: (v) => typeof v === "string" && SORTS.includes(v),
   compare: (v) => typeof v === "string" && COMPARES.includes(v),
   text: (v) => typeof v === "string" && v.length <= 4000,
+  // A web page widget's address template (ADR-0103 slice 4), checked whole with the widget (`isWidget`).
+  url: (v) => typeof v === "string" && v.length <= MAX_EMBED_URL,
+  // A record's fields widget's fields, in order (ADR-0103 slice 4): own field keys.
+  fields: (v) => Array.isArray(v) && v.length >= 1 && v.length <= MAX_RECORD_FIELDS && v.every((k) => typeof k === "string" && KEY.test(k)) && new Set(v).size === v.length,
   colors: (v) =>
     v !== null && typeof v === "object" && !Array.isArray(v) && Object.keys(v).length <= 50 && Object.entries(v).every(([k, c]) => k.length <= 200 && typeof c === "string" && COLOR.test(c)),
 };
@@ -133,12 +154,36 @@ export function isWidget(v: unknown): v is Widget {
     if (o.read === "view") return isViewBody(body);
     return o.read === "query" && isGridBody(body) && body.type === o.type;
   }
+  // Slice 4 of ADR-0103: a web page (reads nothing; its address in the options), an activity feed with a filter, and a
+  // record's fields (one record by a query).
+  if (o.display === "web") return o.read === "none" && Object.keys(body).length === 0 && o.type === undefined && o.filter === undefined && embedTemplateProblem((o.options as Obj | undefined)?.url) === null;
+  if (o.display === "activity") return o.read === "activity" && isActivityBody(body);
+  if (o.display === "fields") return o.read === "query" && typeof o.type === "string" && isFieldsBody(body) && body.type === o.type && Array.isArray((o.options as Obj | undefined)?.fields);
   if (o.display === "workload" || o.read === "workload") return o.display === "workload" && o.read === "workload" && isWorkloadBody(body);
   if (o.read === "none" || o.display === "note") return o.display === "note" && o.read === "none" && Object.keys(body).length === 0;
   return !(CHART_DISPLAYS as readonly string[]).includes(o.display) || isChart(o.display, o.read, o.body as Record<string, unknown>);
 }
 
 type Obj = Record<string, unknown>;
+
+/**
+ * An activity widget's stored body (ADR-0062, ADR-0103 slice 4): the overview's `{ project?, type?, id?, related?,
+ * before?, limit? }`, and for a dashboard `types` (up to 20 type keys), `show` (kinds of events) and `of: "record"`
+ * (the page's record). Types are checked per reader (`bodyOk`).
+ */
+export function isActivityBody(b: Obj): boolean {
+  if (!only(b, ["project", "type", "id", "related", "before", "limit", "types", "show", "of"])) return false;
+  if (b.types !== undefined && (!Array.isArray(b.types) || b.types.length > MAX_ACTIVITY_TYPES || !b.types.every((t) => typeof t === "string" && KEY.test(t)) || new Set(b.types).size !== b.types.length)) return false;
+  if (b.show !== undefined && (typeof b.show !== "string" || !b.show.split(",").every((k) => (ACTIVITY_SHOW as readonly string[]).includes(k)))) return false;
+  if (b.of !== undefined && b.of !== "record") return false;
+  if (b.related !== undefined && typeof b.related !== "boolean") return false;
+  return b.limit === undefined || isInt(b.limit, 1, MAX_ACTIVITY_LIMIT);
+}
+
+/** A record's fields widget's body (ADR-0103 slice 4): its type, the condition that finds the record, one row. */
+function isFieldsBody(b: Obj): boolean {
+  return only(b, ["type", "filter", "limit"]) && typeof b.type === "string" && KEY.test(b.type) && (b.filter === undefined || b.filter === null || isObj(b.filter)) && b.limit === 1;
+}
 
 /** A grid widget's body (ADR-0074): a saved view's id and how many rows (1–50). */
 function isViewBody(b: Obj): boolean {
@@ -358,8 +403,9 @@ function bodyOk(schema: Schema, read: WidgetRead, b: Obj, display?: string): boo
   if (read === "view") return isViewBody(b);
   if (read === "activity")
     return (
-      only(b, ["project", "type", "id", "related", "before", "limit"]) &&
+      isActivityBody(b) &&
       (b.type === undefined || (typeof b.type === "string" && schema.types.has(b.type))) &&
+      (b.types === undefined || (b.types as string[]).every((t) => schema.types.has(t))) &&
       (b.related === undefined || b.related === false || (b.related === true && b.type !== undefined && typeof b.id === "number"))
     );
   const type = b.type;
@@ -413,6 +459,12 @@ export function withStandIn(w: Widget, contextType: string | null): Widget | nul
  */
 export function widgetVisible(access: Access, widget: Widget, contextType: string | null = null): boolean {
   const schema = access.schema;
+  // A web page's `{record.<field>}` tokens name fields of the page's record type (selection tokens: `readerDefinition`).
+  if (widget.display === "web") {
+    const url = widget.options?.url;
+    if (typeof url !== "string") return false;
+    for (const t of embedTokens(url)) if (t.scope === "record" && isFieldToken(t) && (!contextType || !schema.types.get(contextType)?.fields.has(t.key))) return false;
+  }
   if (contextType !== null && !schema.types.has(contextType)) return false;
   const w = withStandIn(widget, contextType);
   if (!w) return false;
@@ -422,11 +474,22 @@ export function widgetVisible(access: Access, widget: Widget, contextType: strin
 }
 
 /**
+ * A visible widget as this reader gets it: a record's fields widget lists only the fields they may see (ADR-0103
+ * slice 4), so a field's key never reaches a reader it is hidden from.
+ */
+export function readerWidget(access: Access, w: Widget): Widget {
+  if (w.display !== "fields" || !Array.isArray(w.options?.fields) || typeof w.type !== "string") return w;
+  const fields = access.schema.types.get(w.type)?.fields;
+  const shown = (w.options.fields as string[]).filter((k) => fields?.has(k));
+  return { ...w, options: { ...w.options, fields: shown } };
+}
+
+/**
  * The overview as this reader sees it (rule 3): widgets naming a type or field they may not see are left out, and
  * so are the overrides of projects they may not see (`visibleProjects`: their ids).
  */
 export function overviewFor(setting: OverviewSetting, access: Access, visibleProjects: ReadonlySet<number>): OverviewSetting {
-  const keep = (list: Widget[]) => list.filter((w) => widgetVisible(access, w));
+  const keep = (list: Widget[]) => list.filter((w) => widgetVisible(access, w)).map((w) => readerWidget(access, w));
   return {
     widgets: keep(setting.widgets),
     projects: Object.fromEntries(Object.entries(setting.projects).filter(([id]) => visibleProjects.has(Number(id))).map(([id, p]) => [id, { widgets: keep(p.widgets) }])),
@@ -455,7 +518,7 @@ export function inContext(schema: Schema, read: ReadKind, body: Obj, ctx: { proj
 export function readRequest(read: ReadKind, body: Record<string, unknown>): { method: "GET" | "POST"; url: string; payload?: Record<string, unknown> } {
   if (read === "activity") {
     const q = new URLSearchParams();
-    for (const k of ["project", "type", "id", "related", "before", "limit"]) if (body[k] !== undefined && body[k] !== null) q.set(k, String(body[k]));
+    for (const k of ["project", "type", "id", "related", "before", "limit", "types", "show"]) if (body[k] !== undefined && body[k] !== null) q.set(k, String(body[k]));
     // An overview feed shows what the feed rules show (ADR-0079).
     q.set("feed", "true");
     return { method: "GET", url: `/api/activity?${q}` };

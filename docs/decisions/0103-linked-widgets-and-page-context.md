@@ -346,3 +346,87 @@ CREATE UNIQUE INDEX dashboard_slots_pin ON dashboard_slots (dashboard_id, coales
 0047 is additive (one table, three indexes; no existing row changes), so it is instant and needs no backfill; the
 usual backup before migrating applies (`deploy/backup.sh`, deploy/README.md). Tested on a copy of a populated database (recorded in the
 PR).
+
+## Amendment: slice 4, more widgets (2026-12-25)
+
+Four widgets from the roadmap, built without a migration: the shapes live in the dashboard definition (JSON) and one
+setting. Where this differs from the roadmap above, this section wins.
+
+### Record followers
+
+Slice 1's followers narrow a read by a filter. The new widgets instead show *one record*: the row chosen in a grid or
+the tile chosen in a media strip. So `strip` becomes a source like `grid` (`ROW_SOURCE_DISPLAYS`); its tiles are
+selection buttons (`aria-pressed`) with a corner link to the review screen. A **record follower** (`web`, `activity`,
+`fields`) follows only a row source, with `path: ""` (the chosen record itself); `selectedRecord` gives it the
+record, null when nothing is chosen (the card says what to choose), or undefined when it follows nothing. Saving
+refuses (400, a sentence each) a chart source, another path, a `fields` widget of another type than its source, an
+activity feed that both follows and reads the page's record, and `{selection.<field>}` for a field the source's type
+lacks. Record followers are not sources themselves.
+
+### `web`: a page in a frame
+
+`{ display: "web", read: "none", body: {}, options: { url } }`. The URL template (≤ 2000 characters) is `https` only,
+with no user name, password or spaces, and tokens only after the host: `{record.id|type|<field>}` (the page's record),
+`{project.id}`, `{selection.id|type|<field>}` (the followed source's record). Values are URL-encoded; a link value
+uses its name, a list joins with commas; a token with no value draws "this page has no value for …", not a broken
+address. Field tokens are read once per record through `/api/query` as the reader (so a hidden field never fills),
+and a token naming a field hidden from the reader hides the widget like any other hidden field (`widgetVisible`).
+Shared code: `packages/shared/src/embed.ts` (template checks, `fillEmbedUrl`, host matching); web and CLI use the
+same functions.
+
+**Allow-list.** Setting `ui.embedHosts`: up to 50 entries, each a host, `host:port`, or `*.domain` (two labels at
+least, no port). It is public to signed-in users (`/api/ui-settings`, `GET /api/embed-hosts`) because every reader
+needs it to decide what to draw; changing it is admin-only, one entry at a time (`POST /api/embed-hosts {host}`,
+`DELETE /api/embed-hosts/:host`) under the settings lock, journaled as a `_settings` event in the same transaction
+(`updateSettingsIn`). A host not on the list draws an honest sentence and a link to open the page in a new tab.
+
+**CSP.** The app page (`index.html` only, not the client portal) gets `frame-src 'self' https://<each host>` built
+from the list on each request; the list's hash is part of the page's ETag so a cached page never carries an old
+policy. If the list cannot be read the page is served with no extra `frame-src`, never a wider one.
+`frame-ancestors 'none'` stays: Coreline itself is never framed. A host added after the page opened is still blocked
+by the page's policy; the card catches the `securitypolicyviolation` and says "reload the page to show it".
+
+**Frame.** `sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox"`
+(wider than the roadmap's two flags: wikis and dashboards need forms and links that open a tab; still no top
+navigation, downloads or modals), `referrerpolicy="no-referrer"`, `allow=""` (no camera, microphone or similar),
+`loading="lazy"`. `allow-same-origin` is safe only because a frame of Coreline's own origin is refused (`webFrame`
+answers `self`); otherwise a same-origin framed page with scripts could escape its sandbox. A redraw that keeps the
+address keeps the frame (the page inside does not reload); in layout editing the frame is `inert` so a drag over it
+works.
+
+### `activity`: a filtered feed
+
+`{ display: "activity", read: "activity", body: { types?, show?, related?, of?: "record", limit? } }`: types (≤ 20,
+each visible to the editor on save and cut to the reader's on read), the kinds of event (`notes`, `status`,
+`changes`), whether records linked to the chosen one count (default yes), and either the page's record
+(`of: "record"`) or a followed source. `activityReadBody` maps this to `/api/activity`, which gained `types` (a comma
+list, filtered to the reader's visible types in the query). The existing permission cut and live refresh apply: a
+journal event of one of the feed's types marks the card stale (`staleWidgets`/`watchedTypes`).
+
+### `fields`: one record's fields
+
+`{ display: "fields", read: "query", type, body: { type, filter?, limit: 1 }, options: { fields: [≤ 30 keys] } }`.
+The record is the page's record (`filter: id is {context: "record"}`) or the followed source's. Fields are drawn and
+edited as on the record page (`fieldView`, `editField`, `saveField` → `/api/batch` with versions, Undo, 409/403 said),
+only where the reader may edit; rows update live by key (`syncRows`). Per reader, `options.fields` is cut to the
+fields they can see (`readerWidget`); when an editor who cannot see some fields saves, the hidden ones are put back
+(`keepHiddenFields`), so a narrower editor never deletes them.
+
+### Media strip instead of `versions`
+
+The roadmap's `versions` display is the existing overview `strip` (a query with a thumbnail column), now a source and a
+follower: a version strip that follows a shot grid by `entity:shot` shows that shot's versions; a tile opens the
+review screen (`reviewField`/`reviewPath`). No new display was needed.
+
+### Editor, phones, CLI
+
+The widget editor offers the four displays (desktop); reading works on a phone (cards stack; the frame keeps its
+aspect). Admin → Web pages edits the allow-list. CLI: `coreline dashboards embed-hosts [list] | add HOST | remove HOST`;
+`dashboards show ID --data` prints a web widget as `{url, allowed}`, `{missing}` or `{waiting}`, and the activity and
+fields reads like any other widget.
+
+### Known limits
+
+- A field token's value is read once per record and not refreshed live; reselecting or reloading reads it again.
+- An allow-list change reaches open pages only after a reload (said on the card).
+- `web`, `activity` and `fields` are not sources.
