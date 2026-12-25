@@ -1,7 +1,7 @@
 // The client review site's API and its administration (ADR-0098). Client routes run with the client's own Access,
 // built from what is shared with its groups; admin routes are for administrators only.
 
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type pg from "pg";
 import { PROJECT_TYPE, type LoadedSchema } from "../meta/meta.ts";
 import type { Authenticated, AuthService } from "../auth/auth.ts";
@@ -12,6 +12,7 @@ import { loadSettings } from "../settings.ts";
 import { resolveSharing } from "../clients/config.ts";
 import { clientAccess } from "../clients/access.ts";
 import { ClientService, type Invite } from "../clients/service.ts";
+import { FeedbackError, FeedbackService, MAX_NOTE_TEXT, type Decision } from "../clients/feedback.ts";
 import { LoginLimiter, sessionCookieHeaders, signedInBody } from "./auth-routes.ts";
 import { SESSION_DAYS } from "../auth/auth.ts";
 
@@ -41,6 +42,7 @@ const inviteBody = (invite: Invite) => ({ ...invite, path: `${INVITE_PATH}#${inv
 
 export function registerClientRoutes(api: FastifyInstance, deps: ClientRouteDeps): void {
   const clients = new ClientService(deps.pool, deps.auth);
+  const feedback = new FeedbackService(deps.pool);
   // Invite links are 256-bit, so this only brakes a runaway client: 10 failures per address in 15 minutes.
   const inviteLimiter = new LoginLimiter(10);
 
@@ -180,6 +182,104 @@ export function registerClientRoutes(api: FastifyInstance, deps: ClientRouteDeps
     };
   });
 
+  // --- Client feedback (ADR-0099) ------------------------------------------------------------
+
+  const itemParams = { type: "object", properties: { type: KEY, id: ID } } as const;
+  const TEXT = { type: "string", minLength: 1, maxLength: MAX_NOTE_TEXT } as const;
+  /** Answers a feedback refusal with its status and code. */
+  const answer = async <T>(reply: FastifyReply, fn: () => Promise<T>) => {
+    try {
+      return await fn();
+    } catch (e) {
+      if (e instanceof FeedbackError) return reply.code(e.status).send({ error: { code: e.code, message: e.message } });
+      throw e;
+    }
+  };
+
+  // The decision and the client thread on one shared item.
+  api.get("/client/items/:type/:id/feedback", { schema: { params: itemParams } }, async (req, reply) => {
+    const { type, id } = req.params as { type: string; id: number };
+    const v = await view(req);
+    return answer(reply, () => feedback.clientFeedback(v.schema, v.sharing, v.scope, v.access.user, type, id));
+  });
+
+  // Approve or request changes, with an optional comment; the latest decision counts, and it can be changed.
+  api.put(
+    "/client/items/:type/:id/decision",
+    {
+      schema: {
+        params: itemParams,
+        body: { type: "object", required: ["decision"], additionalProperties: false, properties: { decision: { enum: ["approve", "changes"] }, comment: { type: ["string", "null"], maxLength: MAX_NOTE_TEXT } } },
+      },
+    },
+    async (req, reply) => {
+      const { type, id } = req.params as { type: string; id: number };
+      const b = req.body as { decision: Decision; comment?: string | null };
+      const v = await view(req);
+      return answer(reply, async () => {
+        await feedback.decide(v.schema, v.sharing, v.scope, v.access, type, id, b.decision, b.comment ?? null);
+        return feedback.clientFeedback(v.schema, v.sharing, v.scope, v.access.user, type, id);
+      });
+    },
+  );
+
+  // A client note on a shared item, or a reply in a thread the client sees.
+  api.post(
+    "/client/items/:type/:id/notes",
+    { schema: { params: itemParams, body: { type: "object", required: ["text"], additionalProperties: false, properties: { text: TEXT, replyTo: { anyOf: [ID, { type: "null" }] } } } } },
+    async (req, reply) => {
+      const { type, id } = req.params as { type: string; id: number };
+      const b = req.body as { text: string; replyTo?: number | null };
+      const v = await view(req);
+      return answer(reply, async () => {
+        await feedback.addClientNote(v.schema, v.sharing, v.scope, v.access, type, id, b.text, b.replyTo ?? null);
+        return reply.code(201).send(await feedback.clientFeedback(v.schema, v.sharing, v.scope, v.access.user, type, id));
+      });
+    },
+  );
+
+  /** A studio reader: their own Access and the sharing setting. */
+  const studio = async (req: FastifyRequest) => {
+    const user = deps.signedIn(req).user;
+    if (user.kind === "client") throw new PermissionError("studio accounts only");
+    const schema = await deps.schema();
+    return { schema, access: await deps.perms.accessFor(user, schema), sharing: resolveSharing(schema, (await loadSettings(deps.pool))["client.sharing"]) };
+  };
+
+  // What clients said about one item: the decision and every client thread note the reader may see.
+  api.get("/client-feedback/:type/:id", { schema: { params: itemParams } }, async (req, reply) => {
+    const { type, id } = req.params as { type: string; id: number };
+    const s = await studio(req);
+    return answer(reply, () => feedback.studioFeedback(s.schema, s.sharing, s.access, type, id));
+  });
+
+  // A studio reply to the client: always client-visible, in the replied note's thread or for a group (null: every group).
+  api.post(
+    "/client-feedback/:type/:id/replies",
+    {
+      schema: {
+        params: itemParams,
+        body: { type: "object", required: ["text"], additionalProperties: false, properties: { text: TEXT, replyTo: { anyOf: [ID, { type: "null" }] }, group: { anyOf: [ID, { type: "null" }] } } },
+      },
+    },
+    async (req, reply) => {
+      const { type, id } = req.params as { type: string; id: number };
+      const b = req.body as { text: string; replyTo?: number | null; group?: number | null };
+      const s = await studio(req);
+      return answer(reply, async () => {
+        await feedback.studioReply(s.schema, s.sharing, s.access, type, id, b.text, b.replyTo ?? null, b.group ?? null);
+        return reply.code(201).send(await feedback.studioFeedback(s.schema, s.sharing, s.access, type, id));
+      });
+    },
+  );
+
+  // Per item of a shared container: decisions and client notes (the CLI's `coreline client-feedback`).
+  api.get("/client-feedback/containers/:type/:id", { schema: { params: itemParams } }, async (req, reply) => {
+    const { type, id } = req.params as { type: string; id: number };
+    const s = await studio(req);
+    return answer(reply, () => feedback.containerFeedback(s.schema, s.sharing, s.access, type, id));
+  });
+
   // --- Administration ------------------------------------------------------------------------
 
   // The sharing setting as it resolves against the schema now, with what it leaves out.
@@ -188,7 +288,8 @@ export function registerClientRoutes(api: FastifyInstance, deps: ClientRouteDeps
     const r = resolveSharing(await deps.schema(), (await loadSettings(deps.pool))["client.sharing"]);
     return {
       containers: [...r.containers.values()].map((c) => ({ type: c.type, items: c.items, itemType: c.itemType, fields: [...c.fields] })),
-      items: Object.fromEntries([...r.items].map(([t, f]) => [t, { fields: [...f] }])),
+      items: Object.fromEntries([...r.items].map(([t, f]) => [t, { fields: [...f], decision: r.decisions.get(t) ?? null }])),
+      notes: r.notes,
       project: { fields: [...r.project] },
       problems: r.problems,
     };

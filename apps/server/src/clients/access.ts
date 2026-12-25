@@ -122,7 +122,7 @@ export async function loadClientScope(db: pg.Pool | pg.ClientBase, schema: Loade
 }
 
 /** An `id in [...]` row condition, in chunks; "deny" for no ids. */
-function idCondition(schema: LoadedSchema, type: string, ids: ReadonlySet<number> | undefined): ResolvedFilter | "deny" {
+export function idCondition(schema: LoadedSchema, type: string, ids: ReadonlySet<number> | undefined): ResolvedFilter | "deny" {
   if (!ids || !ids.size) return "deny";
   const all = [...ids].sort((a, b) => a - b);
   const parts: ResolvedFilter[] = [];
@@ -178,5 +178,48 @@ export function clientAccess(user: User, schema: LoadedSchema, sharing: Resolved
       if (!f || (f.def.type !== "file" && f.def.type !== "image")) return "deny";
       return conditions.get(entityType) ?? "deny";
     },
+  };
+}
+
+/**
+ * A client's Access for one feedback write (ADR-0099): the client's own access, plus edit of the one decision field on
+ * the one item, and creating a note of the configured type with the configured fields. Built per request around the
+ * operations the server composes, so a client never names a field or a record of its own choosing.
+ */
+export function clientFeedbackAccess(
+  base: Access,
+  schema: LoadedSchema,
+  sharing: ResolvedSharing,
+  write: { itemType: string; itemId: number; decision?: string; note?: { fields: ReadonlySet<string>; replyTo: number | null } },
+): Access {
+  const types = new Map(base.schema.types);
+  const widen = (key: string, extra: Iterable<string>) => {
+    const full = schema.types.get(key);
+    if (!full) return;
+    const fields = new Map(types.get(key)?.fields ?? []);
+    for (const [fk, f] of full.fields) if (f.builtin) fields.set(fk, f);
+    for (const fk of extra) {
+      const f = full.fields.get(fk);
+      if (f) fields.set(fk, f);
+    }
+    types.set(key, { ...full, fields });
+  };
+  if (write.decision) widen(write.itemType, [write.decision]);
+  const noteType = write.note && sharing.notes ? sharing.notes.type : null;
+  if (noteType && write.note) widen(noteType, write.note.fields);
+  const restricted: Record<string, EntityTypeDef> = {};
+  for (const t of types.values()) restricted[t.key] = { key: t.key, fields: [...t.fields.values()].map((f) => f.def) };
+  const item = idCondition(schema, write.itemType, new Set([write.itemId]));
+  const replyTo = noteType && write.note?.replyTo ? idCondition(schema, noteType, new Set([write.note.replyTo])) : "deny";
+  return {
+    ...base,
+    schema: { ...base.schema, types, schema: restricted },
+    rows: (entityType, op) => {
+      if (write.decision && entityType === write.itemType && op === "edit") return item;
+      if (noteType && entityType === noteType) return op === "create" ? null : op === "view" ? replyTo : "deny";
+      return base.rows(entityType, op);
+    },
+    canEditField: (entityType, field) =>
+      (!!write.decision && entityType === write.itemType && field === write.decision) || (!!noteType && entityType === noteType && !!write.note?.fields.has(field)),
   };
 }

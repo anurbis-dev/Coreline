@@ -4,6 +4,7 @@
 import { initI18n } from "./i18n/index.js";
 import { CtClientApp, CtClientNotFound } from "./components/client/ct-client-app.js";
 import { CtClientContainer } from "./components/client/ct-client-container.js";
+import { CtClientFeedback } from "./components/client/ct-client-feedback.js";
 import { CtClientHome } from "./components/client/ct-client-home.js";
 import { CtClientInvite } from "./components/client/ct-client-invite.js";
 import { CtClientPassword } from "./components/client/ct-client-password.js";
@@ -17,5 +18,6 @@ customElements.define("ct-client-password", CtClientPassword);
 customElements.define("ct-client-home", CtClientHome);
 customElements.define("ct-client-container", CtClientContainer);
 customElements.define("ct-client-review", CtClientReview);
+customElements.define("ct-client-feedback", CtClientFeedback);
 customElements.define("ct-client-not-found", CtClientNotFound);
 customElements.define("ct-client-app", CtClientApp);

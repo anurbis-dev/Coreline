@@ -195,3 +195,25 @@ export function neighbours(items, id) {
 export function isClientAccount(user) {
   return user?.kind === "client";
 }
+
+/**
+ * Threads in order: each root note, then its replies (a reply to a reply stays under the root it belongs to).
+ * @param {{ id: number, replyTo: number | null }[]} notes
+ */
+export function threads(notes) {
+  const byId = new Map(notes.map((n) => [n.id, n]));
+  const rootOf = (/** @type {{ id: number, replyTo: number | null }} */ n) => {
+    let at = n;
+    for (let i = 0; i < 50 && at.replyTo !== null && byId.has(at.replyTo); i++) at = /** @type {any} */ (byId.get(at.replyTo));
+    return at.id;
+  };
+  /** @type {Map<number, any[]>} */
+  const replies = new Map();
+  const roots = [];
+  for (const n of notes) {
+    const root = rootOf(n);
+    if (root === n.id) roots.push(n);
+    else replies.set(root, [...(replies.get(root) ?? []), n]);
+  }
+  return roots.map((r) => ({ root: r, replies: replies.get(r.id) ?? [] }));
+}

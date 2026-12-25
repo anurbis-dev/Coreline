@@ -1263,6 +1263,13 @@ describe("coreline tasks on the starter setup (ADR-0059)", { skip: skipWithoutDb
     assert.deepEqual(shared.shares.map((s: { id: number }) => s.id), [playlist]);
     assert.deepEqual(shared.members.map((m: { login: string }) => m.login), ["acme"]);
     assert.equal((await cli(["client-groups", "rename", String(group.id), "--name", "Acme"])).group.name, "Acme");
+    // Client feedback (ADR-0099): a client-visible note for the group, then the container's summary.
+    const version = w.records[0]!.id;
+    const replied = await cli(["client-feedback", "reply", "version", String(version), "--text", "Here is v001", "--group", String(group.id)]);
+    assert.deepEqual(replied.notes.map((n: { text: string; group: { id: number } }) => [n.text, n.group.id]), [["Here is v001", group.id]]);
+    assert.deepEqual((await cli(["client-feedback", "show", "version", String(version)])).sharedWith, [{ id: group.id, name: "Acme" }]);
+    const listed = await cli(["client-feedback", "list", "playlist", String(playlist)]);
+    assert.deepEqual(listed.items.map((i: { id: number; notes: unknown[]; decision: { current: unknown } }) => [i.id, i.notes.length, i.decision.current]), [[version, 1, null]]);
     assert.deepEqual((await cli(["client-groups", "list", "--project", String(ids.project)])).groups.map((g: { id: number }) => g.id), [group.id]);
     assert.deepEqual((await cli(["client-groups", "unshare", String(group.id), "playlist", String(playlist)])).group.shares, []);
     assert.deepEqual((await cli(["client-groups", "remove", String(group.id), "acme"])).group.members, []);

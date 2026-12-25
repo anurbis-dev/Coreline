@@ -1,0 +1,303 @@
+// A client's feedback on one shared item (ADR-0099), in the review player's side panel: the decision (Approve /
+// Request changes, with an optional comment) and the client thread (the client group's notes and the studio's replies
+// marked for the client). Everything comes from and goes to /api/client/items/:type/:id/...; nothing else is read.
+
+import { t } from "../../i18n/index.js";
+import { api, errorMessageKey } from "../../lib/api.js";
+import { threads } from "../../lib/client-site.js";
+import { h, render } from "../../lib/dom.js";
+import { waitLabel } from "./ct-client-app.js";
+
+/** Longest note the server takes (MAX_NOTE_TEXT). */
+const MAX_TEXT = 10_000;
+
+/** @param {string} iso */
+function when(iso) {
+  return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(iso));
+}
+
+/**
+ * Who a note or decision is from, as the client may know it: themself, a member of their group by name, the studio, or
+ * another client.
+ * @param {any} by
+ */
+export function whoLabel(by) {
+  if (!by) return "";
+  if (by.you) return t("client.feedback.you");
+  if (by.studio) return t("client.feedback.studio");
+  if (by.otherClient) return t("client.feedback.otherClient");
+  return String(by.name ?? "");
+}
+
+export class CtClientFeedback extends HTMLElement {
+  /** @type {{ type: string, id: number } | null} */
+  item = null;
+  /** @type {any} the last answer of the server */
+  data = null;
+  token = 0;
+  /** A send in flight: the buttons wait for it. */
+  busy = false;
+  /** @type {"decision" | "note" | "reply" | null} where the send in flight was started */
+  sendingAt = null;
+  /** @type {"approve" | "changes" | null} the decision whose confirm box is open */
+  confirming = null;
+  /** @type {number | null} the note a reply box is open for */
+  replying = null;
+  /** @type {string | null} the last send's error, shown where it happened */
+  error = null;
+  /** @type {"decision" | "note" | "reply" | null} */
+  errorAt = null;
+  /** Text kept across draws (a failed send keeps it). */
+  drafts = { decision: "", note: "", reply: "" };
+
+  connectedCallback() {
+    this.classList.add("ct-client-feedback");
+    void this.load();
+  }
+
+  disconnectedCallback() {
+    this.token++;
+  }
+
+  get base() {
+    const it = /** @type {{ type: string, id: number }} */ (this.item);
+    return `/client/items/${encodeURIComponent(it.type)}/${it.id}`;
+  }
+
+  async load() {
+    const token = ++this.token;
+    if (!this.item) return;
+    if (!this.data) render(this, waitLabel(t("client.feedback.loading")));
+    try {
+      const data = await api("GET", `${this.base}/feedback`);
+      if (token !== this.token) return;
+      this.data = data;
+      this.draw();
+    } catch (e) {
+      if (token !== this.token) return;
+      render(
+        this,
+        h(
+          "div",
+          { class: "ct-client-feedback__failed", role: "alert" },
+          h("p", {}, t(errorMessageKey(e) === "error.network" ? "client.serverUnreachable" : "client.feedback.loadFailed")),
+          h("button", { type: "button", class: "ct-button", onclick: () => void this.load() }, t("client.retry")),
+        ),
+      );
+    }
+  }
+
+  /**
+   * Sends one change; on success the server's fresh answer is drawn, on failure the error shows where it happened and
+   * the typed text stays.
+   * @param {"decision" | "note" | "reply"} at
+   * @param {() => Promise<any>} send
+   * @param {() => void} done
+   */
+  async send(at, send, done) {
+    if (this.busy) return;
+    this.busy = true;
+    this.sendingAt = at;
+    this.error = null;
+    this.errorAt = null;
+    this.draw();
+    const token = this.token;
+    try {
+      const data = await send();
+      if (token !== this.token) return;
+      this.data = data;
+      done();
+    } catch (e) {
+      if (token !== this.token) return;
+      const key = errorMessageKey(e);
+      this.error = t(key === "error.network" ? "client.feedback.sendNetwork" : /** @type {any} */ (e)?.status === 404 ? "client.feedback.sendGone" : "client.feedback.sendFailed");
+      this.errorAt = at;
+    } finally {
+      this.busy = false;
+      this.sendingAt = null;
+    }
+    if (token === this.token) this.draw();
+  }
+
+  /** @param {"decision" | "note" | "reply"} at */
+  errorLine(at) {
+    return this.errorAt === at && this.error ? h("p", { class: "ct-form__error", role: "alert" }, this.error) : null;
+  }
+
+  draw() {
+    const d = this.data;
+    if (!d || (!d.decision && !d.notes)) {
+      render(this);
+      this.hidden = true;
+      return;
+    }
+    this.hidden = false;
+    const focus = document.activeElement instanceof HTMLElement && this.contains(document.activeElement) ? document.activeElement.dataset.focus : undefined;
+    render(this, d.decision ? this.drawDecision(d.decision) : null, d.notes ? this.drawNotes(d.notes) : null);
+    if (focus) /** @type {HTMLElement | null} */ (this.querySelector(`[data-focus="${focus}"]`))?.focus();
+  }
+
+  /** @param {any} decision */
+  drawDecision(decision) {
+    const current = /** @type {"approve" | "changes" | null} */ (decision.current);
+    const label = (/** @type {"approve" | "changes"} */ k) => String(decision.labels?.[k] ?? k);
+    const state = current
+      ? h(
+          "p",
+          { class: `ct-client-feedback__state ct-client-feedback__state--${current}` },
+          h("strong", {}, label(current)),
+          decision.by ? ` · ${t("client.feedback.decidedBy", { name: whoLabel(decision.by) })}` : "",
+          decision.at ? ` · ${when(decision.at)}` : "",
+        )
+      : h("p", { class: "ct-client-feedback__state ct-muted" }, t("client.feedback.noDecision"));
+    const choose = (/** @type {"approve" | "changes"} */ k) =>
+      h(
+        "button",
+        {
+          type: "button",
+          class: `ct-button ct-client-feedback__choice ct-client-feedback__choice--${k}${this.confirming === k ? " ct-button--primary" : ""}`,
+          "aria-pressed": String(current === k),
+          "data-focus": `choose-${k}`,
+          disabled: this.busy,
+          onclick: () => {
+            this.confirming = this.confirming === k ? null : k;
+            this.error = null;
+            this.draw();
+            /** @type {HTMLElement | null} */ (this.querySelector("[data-focus=decision-text]"))?.focus();
+          },
+        },
+        k === "approve" ? t("client.feedback.approve") : t("client.feedback.requestChanges"),
+      );
+    const k = this.confirming;
+    const confirm = k
+      ? h(
+          "form",
+          {
+            class: "ct-client-feedback__confirm",
+            onsubmit: (/** @type {Event} */ e) => {
+              e.preventDefault();
+              const comment = this.data?.notes ? this.drafts.decision.trim() : "";
+              void this.send("decision", () => api("PUT", `${this.base}/decision`, { decision: k, comment: comment || null }), () => {
+                this.confirming = null;
+                this.drafts.decision = "";
+              });
+            },
+          },
+          // A comment is a client note: only when client notes are set up.
+          this.data?.notes ? h("label", { class: "ct-client-feedback__label", for: "ct-client-decision-text" }, k === "approve" ? t("client.feedback.approveComment") : t("client.feedback.changesComment")) : null,
+          this.data?.notes ? this.textarea("ct-client-decision-text", "decision", k === "approve" ? t("client.feedback.approvePlaceholder") : t("client.feedback.changesPlaceholder")) : null,
+          this.errorLine("decision"),
+          h(
+            "div",
+            { class: "ct-client-feedback__actions" },
+            h("button", { type: "submit", class: "ct-button ct-button--primary", disabled: this.busy }, this.sendingAt === "decision" ? t("client.feedback.saving") : k === "approve" ? t("client.feedback.confirmApprove") : t("client.feedback.confirmChanges")),
+            h("button", { type: "button", class: "ct-button", disabled: this.busy, onclick: () => ((this.confirming = null), (this.error = null), this.draw()) }, t("client.feedback.cancel")),
+          ),
+        )
+      : null;
+    return h(
+      "section",
+      { class: "ct-client-feedback__decision", "aria-label": t("client.feedback.decisionTitle") },
+      h("h3", { class: "ct-client-feedback__title" }, t("client.feedback.decisionTitle")),
+      state,
+      h("div", { class: "ct-client-feedback__choices" }, choose("approve"), choose("changes")),
+      current && !k ? h("p", { class: "ct-client-feedback__hint ct-muted" }, t("client.feedback.canChange")) : null,
+      confirm,
+    );
+  }
+
+  /**
+   * @param {string} id
+   * @param {"decision" | "note" | "reply"} key
+   * @param {string} placeholder
+   */
+  textarea(id, key, placeholder) {
+    const area = /** @type {HTMLTextAreaElement} */ (h("textarea", { id, class: "ct-input ct-client-feedback__text", rows: "3", maxlength: String(MAX_TEXT), placeholder, "data-focus": `${key}-text` }));
+    area.value = this.drafts[key];
+    area.addEventListener("input", () => (this.drafts[key] = area.value));
+    return area;
+  }
+
+  /** @param {any[]} notes */
+  drawNotes(notes) {
+    const list = threads(notes);
+    const note = (/** @type {any} */ n, /** @type {boolean} */ reply) =>
+      h(
+        "li",
+        { class: `ct-client-feedback__note${reply ? " ct-client-feedback__note--reply" : ""}${n.author?.studio ? " ct-client-feedback__note--studio" : ""}` },
+        h("p", { class: "ct-client-feedback__by" }, h("strong", {}, whoLabel(n.author)), " · ", h("time", { datetime: n.createdAt }, when(n.createdAt))),
+        h("p", { class: "ct-client-feedback__body" }, n.text),
+      );
+    const replyBox = (/** @type {number} */ root) =>
+      this.replying === root
+        ? h(
+            "form",
+            {
+              class: "ct-client-feedback__reply",
+              onsubmit: (/** @type {Event} */ e) => {
+                e.preventDefault();
+                const text = this.drafts.reply.trim();
+                if (!text) return;
+                const last = list.find((x) => x.root.id === root)?.replies.at(-1)?.id ?? root;
+                void this.send("reply", () => api("POST", `${this.base}/notes`, { text, replyTo: last }), () => {
+                  this.replying = null;
+                  this.drafts.reply = "";
+                });
+              },
+            },
+            h("label", { class: "ct-visually-hidden", for: "ct-client-reply-text" }, t("client.feedback.replyLabel")),
+            this.textarea("ct-client-reply-text", "reply", t("client.feedback.replyPlaceholder")),
+            this.errorLine("reply"),
+            h(
+              "div",
+              { class: "ct-client-feedback__actions" },
+              h("button", { type: "submit", class: "ct-button ct-button--primary", disabled: this.busy }, this.sendingAt === "reply" ? t("client.feedback.sending") : t("client.feedback.sendReply")),
+              h("button", { type: "button", class: "ct-button", disabled: this.busy, onclick: () => ((this.replying = null), (this.error = null), this.draw()) }, t("client.feedback.cancel")),
+            ),
+          )
+        : h(
+            "button",
+            {
+              type: "button",
+              class: "ct-link-button ct-client-feedback__reply-link",
+              "data-focus": `reply-${root}`,
+              onclick: () => {
+                this.replying = root;
+                this.error = null;
+                this.draw();
+                /** @type {HTMLElement | null} */ (this.querySelector("[data-focus=reply-text]"))?.focus();
+              },
+            },
+            t("client.feedback.reply"),
+          );
+    return h(
+      "section",
+      { class: "ct-client-feedback__notes", "aria-label": t("client.feedback.notesTitle") },
+      h("h3", { class: "ct-client-feedback__title" }, t("client.feedback.notesTitle"), notes.length ? h("span", { class: "ct-client-feedback__count" }, String(notes.length)) : null),
+      list.length
+        ? h(
+            "ol",
+            { class: "ct-client-feedback__thread", "aria-live": "polite" },
+            ...list.map((x) => h("li", { class: "ct-client-feedback__topic" }, h("ol", { class: "ct-client-feedback__topic-notes" }, note(x.root, false), ...x.replies.map((r) => note(r, true))), replyBox(x.root.id))),
+          )
+        : h("p", { class: "ct-client-feedback__empty ct-muted" }, t("client.feedback.noNotes")),
+      h(
+        "form",
+        {
+          class: "ct-client-feedback__new",
+          onsubmit: (/** @type {Event} */ e) => {
+            e.preventDefault();
+            const text = this.drafts.note.trim();
+            if (!text) return;
+            void this.send("note", () => api("POST", `${this.base}/notes`, { text }), () => (this.drafts.note = ""));
+          },
+        },
+        h("label", { class: "ct-client-feedback__label", for: "ct-client-note-text" }, t("client.feedback.newNote")),
+        this.textarea("ct-client-note-text", "note", t("client.feedback.notePlaceholder")),
+        h("p", { class: "ct-client-feedback__hint ct-muted" }, t("client.feedback.whoSees")),
+        this.errorLine("note"),
+        h("div", { class: "ct-client-feedback__actions" }, h("button", { type: "submit", class: "ct-button ct-button--primary", disabled: this.busy }, this.sendingAt === "note" ? t("client.feedback.sending") : t("client.feedback.addNote"))),
+      ),
+    );
+  }
+}

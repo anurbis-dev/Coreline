@@ -126,7 +126,9 @@ Later slices add the review routes in client mode, by name. A route that does no
 - Administrators only for now. A "client manager" role ability can come later if producers need it.
 - CLI (ADR-0012): `coreline clients list | create LOGIN --name N [--email E] | invite LOGIN|ID | revoke LOGIN|ID | sharing`, `coreline client-groups list [--project ID] | show ID | create PROJECT_ID --name N | rename ID --name N | delete ID | add ID LOGIN|ID | remove ID LOGIN|ID | share ID TYPE RECORD_ID | unshare ID TYPE RECORD_ID`. `create` and `invite` print the full `link` (server address plus the path).
 
-### Decisions and notes (slice 4, decided here)
+### Decisions and notes (slice 4, decided here; refined by ADR-0099)
+
+ADR-0099 settles the details: client notes are note records written directly by the server (not review rows through the mirror), a `client_notes` thread table says which client group reads them, and the client author lives there (a client is not a person). Annotations come in the next slice.
 
 - **A decision is a field value, not new logic.** `client.sharing.items[type].decision` names an enum or status field of the item type (for example a new `client_status`: Approved / Changes requested), and its values come from the field.
   - A client's decision writes that field through `applyBatch` with the client's `Access`: edit on shared items, that one field only.

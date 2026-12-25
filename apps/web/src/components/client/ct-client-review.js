@@ -2,8 +2,8 @@
 // player (the image and video viewers and the video bar the studio's review screen uses, ADR-0038), the item's shared
 // fields, and the container's items to step through. It shows only what the client's access returns: the item must be
 // in the shared container, its file comes from GET /api/records/:type/:id/files/:field (signed URLs through the
-// client's access) and nothing links into the studio app. No annotator and no notes yet: decisions and client notes
-// are slice 4, and their place in the side panel is marked (`data-slot="client-feedback"`).
+// client's access) and nothing links into the studio app. The side panel holds the client's decision and notes
+// (ct-client-feedback.js, ADR-0099); drawing on the frame is not here yet.
 // /client/:type/:id/review/:item
 
 import { t, tOptional } from "../../i18n/index.js";
@@ -167,8 +167,8 @@ export class CtClientReview extends HTMLElement {
       fields.length
         ? h("dl", { class: "ct-client-review__fields" }, ...fields.filter((f) => f.text !== itemName).flatMap((f) => [h("dt", {}, f.label), h("dd", { class: f.type === "longtext" ? "ct-client-review__long" : "" }, f.text)]))
         : null,
-      // Slice 4 (ADR-0098): the client's decision and notes on this item go here.
-      h("div", { class: "ct-client-review__feedback", "data-slot": "client-feedback", hidden: true }),
+      // The client's decision and notes on this item (ADR-0099).
+      this.feedbackFor(current.type, current.id),
       h("h3", { class: "ct-client-review__items-title" }, t("client.inThisList", { count: items.length })),
       h(
         "ol",
@@ -305,6 +305,19 @@ export class CtClientReview extends HTMLElement {
         if (token === this.token && this.playThrough && !media.loop && at.next) navigate(hrefOf(at.next), { replace: true });
       });
     }
+  }
+
+  /**
+   * The decision and the client thread of the item on screen (ADR-0099), hidden until the server says they are set up.
+   * @param {string} type
+   * @param {number} id
+   */
+  feedbackFor(type, id) {
+    const el = /** @type {import("./ct-client-feedback.js").CtClientFeedback} */ (document.createElement("ct-client-feedback"));
+    el.item = { type, id };
+    el.dataset.slot = "client-feedback";
+    el.classList.add("ct-client-review__feedback");
+    return el;
   }
 
   /**

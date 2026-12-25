@@ -151,6 +151,11 @@ test("the setting from the editor keeps item lists for the held types only", () 
   );
   assert.deepEqual(out, { containers: [{ type: "playlist", items: "versions", fields: ["code"] }], items: { version: { fields: ["code", "media"] } }, project: { fields: ["name"] } });
   assert.deepEqual(sharingSetting({ containers: [{ type: "playlist", items: "versions", fields: [] }], items: {}, project: { fields: [] } }, s).items, { version: { fields: [] } }, "a newly held type starts with no fields");
+  // The decision field and the client notes part (ADR-0099) survive a save from the editor.
+  const decision = { field: "client_status", approve: "approved", changes: "changes_requested" };
+  const notes = { type: "note", anchor: "about", body: "body", subject: null, replyTo: null, audience: "note_type", client: "client" };
+  const kept = sharingSetting({ containers: [{ type: "playlist", items: "versions", fields: [] }], items: { version: { fields: ["code"], decision } }, project: { fields: [] }, notes }, s);
+  assert.deepEqual([kept.items.version, kept.notes], [{ fields: ["code"], decision }, notes]);
 });
 
 test("readable keys keep the schema's order and drop what clients may not read", () => {

@@ -16,7 +16,8 @@ import { onSessionChange } from "./session.js";
  * @typedef {{ type: string, items: string, itemType: string, fields: string[] }} SharedContainer
  * @typedef {{ containers: SharedContainer[], items: Record<string, { fields: string[] }>, project: { fields: string[] }, problems: string[] }} ResolvedSharing
  *   the setting as GET /admin/client-sharing resolves it against the schema now
- * @typedef {{ containers: { type: string, items: string, fields: string[] }[], items: Record<string, { fields: string[] }>, project: { fields: string[] } }} SharingSetting
+ * @typedef {{ field: string, approve: string, changes: string } | null} DecisionSetting
+ * @typedef {{ containers: { type: string, items: string, fields: string[] }[], items: Record<string, { fields: string[], decision?: DecisionSetting }>, project: { fields: string[] }, notes?: Record<string, unknown> | null }} SharingSetting
  *   the stored setting `client.sharing`
  * @typedef {{ type: string, id: number, projectId: number }} RecordRef
  * @typedef {{ group: ClientGroup, record: RecordRef, op: "share" | "unshare" }} ShareChange
@@ -157,13 +158,14 @@ export function containerCandidates(schema) {
 /**
  * The setting to save from the editor's choices: the chosen containers in the order given, item field lists for the
  * types those containers hold (kept from `items` where chosen, empty otherwise), and the project's fields. Item types
- * no container holds any more are dropped, so the setting says only what is used.
- * @param {{ containers: { type: string, items: string, fields: string[] }[], items: Record<string, { fields: string[] }>, project: { fields: string[] } }} draft
+ * no container holds any more are dropped, so the setting says only what is used. A held type's decision field and the
+ * client notes part (ADR-0099), which the editor does not change, are kept.
+ * @param {SharingSetting} draft
  * @param {Schema} schema
  * @returns {SharingSetting}
  */
 export function sharingSetting(draft, schema) {
-  /** @type {Record<string, { fields: string[] }>} */
+  /** @type {SharingSetting["items"]} */
   const items = {};
   const seen = new Set();
   const containers = [];
@@ -173,9 +175,10 @@ export function sharingSetting(draft, schema) {
     containers.push({ type: c.type, items: c.items, fields: [...c.fields] });
     const field = schema.entityTypes.find((x) => x.key === c.type)?.fields.find((f) => f.key === c.items);
     const target = (field?.targets ?? field?.settings?.targets ?? [])[0];
-    if (target && !items[target]) items[target] = { fields: [...(draft.items[target]?.fields ?? [])] };
+    const decision = target ? draft.items[target]?.decision : undefined;
+    if (target && !items[target]) items[target] = { fields: [...(draft.items[target]?.fields ?? [])], ...(decision !== undefined ? { decision } : {}) };
   }
-  return { containers, items, project: { fields: [...draft.project.fields] } };
+  return { containers, items, project: { fields: [...draft.project.fields] }, ...(draft.notes !== undefined ? { notes: draft.notes } : {}) };
 }
 
 /**
