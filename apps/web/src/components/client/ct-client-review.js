@@ -395,6 +395,8 @@ export class CtClientReview extends HTMLElement {
    * @param {string} [backHref]
    */
   showPage(title, text, retry = false, backHref = clientHref.home()) {
+    // Work still in flight for the page being replaced (a file read) must not mount a player behind this one.
+    this.token++;
     this.teardown();
     document.title = `${title} · ${t("client.siteName")}`;
     render(

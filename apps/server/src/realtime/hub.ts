@@ -203,7 +203,7 @@ export class RealtimeHub {
     await this.listener.query("LISTEN notifications");
     await this.listener.query("LISTEN files");
     await this.listener.query("LISTEN personal");
-    this.recheckTimer = setInterval(() => void this.serialize(async () => (await this.recheckSessions(), await this.clients.recheckSessions())).catch(() => {}), RECHECK_MS);
+    this.recheckTimer = setInterval(() => void this.serialize(async () => (await this.recheckSessions(), await this.clients.recheckSessions(), await this.clients.resign())).catch(() => {}), RECHECK_MS);
     this.recheckTimer.unref();
     server.on("upgrade", (req, socket, head) => {
       const path = new URL(req.url ?? "/", "http://x").pathname;

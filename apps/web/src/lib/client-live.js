@@ -20,6 +20,8 @@ export const RECONNECT_GRACE_MS = 10_000;
 const LINGER_MS = 5_000;
 const PING_MS = 25_000;
 const MAX_BACKOFF_MS = 30_000;
+/** A view the server failed to read is asked for again after this long. */
+const VIEW_RETRY_MS = 5_000;
 
 /**
  * @typedef {"idle" | "connecting" | "live" | "reconnecting" | "offline"} LiveState
@@ -28,7 +30,7 @@ const MAX_BACKOFF_MS = 30_000;
  * @typedef {{ changed: Set<string>, whole: boolean }} LiveInfo `changed`: the keys of the parts that changed
  *   (`meta`, `item:ID`, `note:ID`, `project:ID`, `shared:TYPE:ID`); `whole`: the server sent the view again
  * @typedef {{ spec: LiveSpec, live: import("/shared/client-live.ts").LiveParts, seq: number | null,
- *   onChange: (body: any, info: LiveInfo) => void, onGone: () => void }} Entry
+ *   onChange: (body: any, info: LiveInfo) => void, onGone: () => void, retryTimer?: ReturnType<typeof setTimeout> }} Entry
  */
 
 export class ClientLive extends EventTarget {
@@ -85,6 +87,7 @@ export class ClientLive extends EventTarget {
     else this.connect();
     return {
       stop: () => {
+        clearTimeout(entry.retryTimer);
         if (!this.subs.delete(sub)) return;
         if (this.state === "live") this.send({ t: "unsub", sub });
         if (!this.subs.size) this.lingerTimer = setTimeout(() => this.close(), LINGER_MS);
@@ -221,6 +224,16 @@ export class ClientLive extends EventTarget {
         const { live, changed } = applyDelta(entry.live, msg);
         entry.live = live;
         entry.onChange(joinView(entry.spec.view, live), { changed, whole: false });
+        return;
+      }
+      case "error": {
+        // A view the server could not read (a passing failure): asked for again from where it was, after a pause.
+        const entry = msg.sub ? this.subs.get(msg.sub) : null;
+        if (!entry || !msg.retry) return;
+        clearTimeout(entry.retryTimer);
+        entry.retryTimer = setTimeout(() => {
+          if (this.subs.get(msg.sub) === entry && this.state === "live") this.sendSub(msg.sub);
+        }, VIEW_RETRY_MS);
         return;
       }
       case "gone": {

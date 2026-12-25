@@ -123,3 +123,16 @@ test("an ended session signs the site out instead of reconnecting", async () => 
   assert.equal(live.subs.size, 0);
   assert.equal(sockets.length, 1, "no reconnect");
 });
+
+test("a view the server failed to read is asked for again from where it was", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const { live, sockets } = setup();
+  live.subscribe({ view: "home" }, { seq: 4, projects: [] }, () => {});
+  sockets[0].server({ t: "hello" });
+  sockets[0].sent.length = 0;
+  sockets[0].server({ t: "error", sub: "s1", retry: true, message: "the view could not be read" });
+  assert.equal(sockets[0].sent.length, 0);
+  t.mock.timers.tick(5000);
+  assert.deepEqual(sockets[0].sent, [{ t: "sub", sub: "s1", view: "home", since: 4 }]);
+  live.close();
+});

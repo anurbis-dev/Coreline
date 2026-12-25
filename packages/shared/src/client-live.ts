@@ -100,12 +100,13 @@ export function partKey(value: unknown): string {
  * The delta from `before` (comparison keys by part, as `keysOf` gives) to `after`; null when nothing changed. A new
  * subscription (`before` null) gets every part.
  */
-export function diffParts(before: { keys: Map<string, string>; order: string[] } | null, after: LiveParts): LiveDelta | null {
+export function diffParts(before: HeldKeys | null, after: LiveParts, options: { exact?: boolean } = {}): LiveDelta | null {
   const set: Record<string, unknown> = {};
   const del: string[] = [];
   let changed = false;
   for (const [k, v] of Object.entries(after.parts)) {
-    if (before && before.keys.get(k) === partKey(v)) continue;
+    // `exact`: a fresh signature counts too (the held URLs are getting old and must be replaced before they expire).
+    if (before && (options.exact ? before.raw.get(k) === JSON.stringify(v ?? null) : before.keys.get(k) === partKey(v))) continue;
     set[k] = v;
     changed = true;
   }
@@ -115,9 +116,17 @@ export function diffParts(before: { keys: Map<string, string>; order: string[] }
   return { set, del, ...(orderMoved ? { order: after.order } : {}) };
 }
 
+/** What the sender keeps of a cut it sent: comparison keys, exact JSON, and the order. */
+export interface HeldKeys {
+  keys: Map<string, string>;
+  raw: Map<string, string>;
+  order: string[];
+}
+
 /** The comparison keys of a cut, for the next `diffParts`. */
-export function keysOf(live: LiveParts): { keys: Map<string, string>; order: string[] } {
-  return { keys: new Map(Object.entries(live.parts).map(([k, v]) => [k, partKey(v)])), order: [...live.order] };
+export function keysOf(live: LiveParts): HeldKeys {
+  const entries = Object.entries(live.parts);
+  return { keys: new Map(entries.map(([k, v]) => [k, partKey(v)])), raw: new Map(entries.map(([k, v]) => [k, JSON.stringify(v ?? null)])), order: [...live.order] };
 }
 
 /** Applies a delta to parts held by the client; returns new parts and the keys it touched. */

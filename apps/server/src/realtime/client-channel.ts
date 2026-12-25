@@ -33,6 +33,11 @@ export const CLIENT_CHANNEL_PATH = "/api/client/ws";
 export const MAX_CLIENT_SUBS = 8;
 /** Beyond this many events since a reconnect's `since`, the view is sent whole without looking for a relevant one. */
 const MAX_SINCE_SCAN = 10_000;
+/**
+ * Signed URLs (ADR-0024) last hours; a view whose URLs were signed longer ago than this is built again and its signed
+ * parts are sent with fresh signatures, so a page left open never shows expired pictures.
+ */
+const RESIGN_MS = 2 * 3600_000;
 /** WebSocket close code for an ended session, as on the studio socket. */
 const CLOSE_SESSION_ENDED = 4401;
 const SETTINGS_EVENT = "_settings";
@@ -48,6 +53,8 @@ interface ClientSub {
   id: number | null;
   /** What was last sent: comparison keys per part, and the list order. */
   held: Held;
+  /** When the client's URLs were last signed (0: unknown, they came with a body the client read earlier). */
+  signedAt: number;
 }
 
 interface ClientConn {
@@ -87,6 +94,8 @@ export class ClientChannel {
   private readonly conns = new Set<ClientConn>();
   private readonly views: ClientViews;
   private readonly feedback: FeedbackService;
+  /** The hub position at the last pass of ready files: previews made after a client's `since` are not in the journal. */
+  private picturesSeq = -1;
   /** The sharing setting as it resolved for a schema version; dropped by settings and schema events. */
   private sharing: { version: number; value: ResolvedSharing } | null = null;
 
@@ -168,7 +177,12 @@ export class ClientChannel {
     if (needsTarget && !okTarget) return send(conn, { t: "error", sub: msg.sub, message: `${view} needs type and id` });
     if (!conn.subs.has(msg.sub) && conn.subs.size >= MAX_CLIENT_SUBS) return send(conn, { t: "error", sub: msg.sub, message: `at most ${MAX_CLIENT_SUBS} views per connection` });
     const since = typeof msg.since === "number" && Number.isSafeInteger(msg.since) && msg.since >= 0 ? msg.since : null;
-    await this.subscribe(conn, msg.sub, view, needsTarget ? (msg.type as string) : null, needsTarget ? (msg.id as number) : null, since);
+    try {
+      await this.subscribe(conn, msg.sub, view, needsTarget ? (msg.type as string) : null, needsTarget ? (msg.id as number) : null, since);
+    } catch (e) {
+      console.error("client channel: subscribe", e);
+      this.fail(conn, msg.sub);
+    }
   }
 
   private async subscribe(conn: ClientConn, subId: string, view: ClientLiveView, type: string | null, id: number | null, since: number | null): Promise<void> {
@@ -181,8 +195,13 @@ export class ClientChannel {
     const seq = this.deps.lastSeq();
     // A reconnect whose view nothing has touched since: no body. Checked after the view was read, with no upper bound,
     // so an event the read already reflects but the hub has not processed yet still sends the view.
-    const same = since !== null && since <= seq && !(await this.changedSince(ctx, since));
-    conn.subs.set(subId, { sub: subId, view, type, id, held: keysOf(live) });
+    // Previews made since `since` are not in the journal either: then the body goes too.
+    const same = since !== null && since <= seq && since > this.picturesSeq && !(await this.changedSince(ctx, since));
+    const held = keysOf(live);
+    // With `same`, the client holds URLs signed for its earlier body: its signed parts count as unknown, so the next
+    // re-signing pass (within a minute) sends them with fresh signatures.
+    if (same) for (const [k, raw] of held.raw) if (/[?&]exp=\d+&sig=/.test(raw)) held.raw.set(k, "");
+    conn.subs.set(subId, { sub: subId, view, type, id, held, signedAt: same ? 0 : Date.now() });
     send(conn, same ? { t: "view", sub: subId, seq, same: true } : { t: "view", sub: subId, seq, body });
   }
 
@@ -241,10 +260,11 @@ export class ClientChannel {
    * whose parts changed gets a delta. A batch that changes nothing a client sees sends that client nothing.
    */
   async batch(events: ChannelEvent[], lastSeq: number): Promise<void> {
+    // First, whatever else: a later subscription must never be built with a setting that changed meanwhile.
+    if (events.some((e) => e.entity_type === SETTINGS_EVENT || e.op === "schema")) this.sharing = null;
     if (!this.conns.size || !events.length) return;
     if (events.some((e) => e.entity_type === USER_EVENT)) await this.recheckSessions();
     if (!this.conns.size) return;
-    if (events.some((e) => e.entity_type === SETTINGS_EVENT || e.op === "schema")) this.sharing = null;
     const schema = await this.deps.schemas.get();
     const sharing = await this.resolved(schema);
     const projectTypes = this.projectTypes(sharing);
@@ -270,24 +290,41 @@ export class ClientChannel {
       if (!global && ![...conn.projects].some((p) => touched.has(p))) continue;
       let ctxP = contexts.get(conn.user.id);
       if (!ctxP) contexts.set(conn.user.id, (ctxP = this.context(conn.user, schema)));
-      const ctx = await ctxP;
-      conn.projects = new Set(ctx.scope.projects);
       for (const sub of [...conn.subs.values()]) {
-        if (!global && !this.concerns(sub, shown, containerTypes, sharing)) continue;
-        const key = `${conn.user.id}:${sub.view}:${sub.type}:${sub.id}`;
-        let bodyP = bodies.get(key);
-        if (!bodyP) bodies.set(key, (bodyP = this.build(ctx, sub.view, sub.type, sub.id)));
-        this.push(conn, sub, await bodyP, lastSeq);
+        // One client's failure must not cost the others their updates: that view is asked for again by the page.
+        try {
+          const ctx = await ctxP;
+          conn.projects = new Set(ctx.scope.projects);
+          if (!global && !this.concerns(sub, shown, containerTypes, sharing, ctx)) continue;
+          const key = `${conn.user.id}:${sub.view}:${sub.type}:${sub.id}`;
+          let bodyP = bodies.get(key);
+          if (!bodyP) bodies.set(key, (bodyP = this.build(ctx, sub.view, sub.type, sub.id)));
+          this.push(conn, sub, await bodyP, lastSeq);
+        } catch (e) {
+          console.error("client channel: view", e);
+          this.fail(conn, sub.sub);
+        }
       }
     }
   }
 
+  /** A view that could not be built: it ends with an error the page answers by subscribing again. */
+  private fail(conn: ClientConn, subId: string): void {
+    conn.subs.delete(subId);
+    send(conn, { t: "error", sub: subId, retry: true, message: "the view could not be read; subscribe again" });
+  }
+
   /** Whether a batch's events of shown types may change one view (the scope already moved with global events). */
-  private concerns(sub: ClientSub, shown: ChannelEvent[], containerTypes: Set<string>, sharing: ResolvedSharing): boolean {
+  private concerns(sub: ClientSub, shown: ChannelEvent[], containerTypes: Set<string>, sharing: ResolvedSharing, ctx: ClientContext): boolean {
     // A container's list edit or Trash move changes which items (and so which feedback) the client sees.
     if (shown.some((e) => containerTypes.has(e.entity_type))) return true;
     if (sub.view === "home") return true;
-    if (sub.view === "container") return shown.some((e) => sub.held.keys.has(`item:${e.entity_id}`) && e.entity_type === sharing.containers.get(sub.type!)?.itemType);
+    if (sub.view === "container") {
+      // An item shown now, or one listed that may show now (restored from the Trash, moved into the project).
+      const listed = new Set(ctx.scope.containers.find((c) => c.type === sub.type && c.id === sub.id)?.items ?? []);
+      const itemType = sharing.containers.get(sub.type!)?.itemType;
+      return shown.some((e) => e.entity_type === itemType && (sub.held.keys.has(`item:${e.entity_id}`) || listed.has(Number(e.entity_id))));
+    }
     // Feedback: the item itself (its decision, a Trash move), or any thread note or thread row of the project.
     const noteType = sharing.notes?.type;
     return shown.some((e) => (e.entity_type === sub.type && Number(e.entity_id) === sub.id) || e.entity_type === CLIENT_NOTE_EVENT || e.entity_type === noteType);
@@ -302,23 +339,54 @@ export class ClientChannel {
       return;
     }
     const live = splitView(sub.view, body);
-    const delta = diffParts(sub.held, live);
+    const resign = Date.now() - sub.signedAt > RESIGN_MS;
+    const delta = diffParts(sub.held, live, { exact: resign });
+    if (resign) sub.signedAt = Date.now();
     if (!delta) return;
     sub.held = keysOf(live);
     send(conn, { t: "delta", sub: sub.sub, seq, ...delta });
   }
 
+  /**
+   * Views whose URLs are getting old (or came with an earlier body) are built again, and their signed parts sent with
+   * fresh signatures. Run with the hub's session recheck, once a minute.
+   */
+  async resign(): Promise<void> {
+    if (!this.conns.size) return;
+    const schema = await this.deps.schemas.get();
+    const contexts = new Map<number, Promise<ClientContext>>();
+    for (const conn of [...this.conns]) {
+      for (const sub of [...conn.subs.values()]) {
+        if (sub.view === "feedback" || Date.now() - sub.signedAt <= RESIGN_MS) continue;
+        try {
+          let ctxP = contexts.get(conn.user.id);
+          if (!ctxP) contexts.set(conn.user.id, (ctxP = this.context(conn.user, schema)));
+          this.push(conn, sub, await this.build(await ctxP, sub.view, sub.type, sub.id), this.deps.lastSeq());
+        } catch (e) {
+          console.error("client channel: resign", e);
+          this.fail(conn, sub.sub);
+        }
+      }
+    }
+  }
+
   /** Files got their previews (ADR-0061): thumbnails and covers on homes and containers may have appeared. */
   async refreshPictures(): Promise<void> {
+    this.picturesSeq = this.deps.lastSeq();
     if (!this.conns.size) return;
     const schema = await this.deps.schemas.get();
     const contexts = new Map<number, Promise<ClientContext>>();
     for (const conn of [...this.conns]) {
       for (const sub of [...conn.subs.values()]) {
         if (sub.view === "feedback") continue;
-        let ctxP = contexts.get(conn.user.id);
-        if (!ctxP) contexts.set(conn.user.id, (ctxP = this.context(conn.user, schema)));
-        this.push(conn, sub, await this.build(await ctxP, sub.view, sub.type, sub.id), this.deps.lastSeq());
+        try {
+          let ctxP = contexts.get(conn.user.id);
+          if (!ctxP) contexts.set(conn.user.id, (ctxP = this.context(conn.user, schema)));
+          this.push(conn, sub, await this.build(await ctxP, sub.view, sub.type, sub.id), this.deps.lastSeq());
+        } catch (e) {
+          console.error("client channel: pictures", e);
+          this.fail(conn, sub.sub);
+        }
       }
     }
   }

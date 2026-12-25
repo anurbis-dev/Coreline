@@ -55,9 +55,38 @@ export class CtClientFeedback extends HTMLElement {
   /** The live view of this item's feedback. @type {{ stop: () => void, replace: (body: any) => void } | null} */
   live = null;
 
+  /** A live change arrived while the client was typing: drawn once the text box is left. */
+  pending = false;
+  /** A press is under way in the panel (its click must reach the button it started on before a redraw). */
+  pressing = false;
+
   connectedCallback() {
     this.classList.add("ct-client-feedback");
+    if (!this.dataset.liveWired) {
+      this.dataset.liveWired = "1";
+      this.addEventListener(
+        "pointerdown",
+        () => {
+          this.pressing = true;
+          window.addEventListener("pointerup", () => setTimeout(() => (this.pressing = false), 0), { once: true });
+        },
+        true,
+      );
+      this.addEventListener("focusout", () => {
+        if (!this.pending) return;
+        // After the press that moved focus has clicked (a Send or Cancel button redraws by itself).
+        const flush = () => setTimeout(() => this.pending && !this.typing() && this.draw(), 0);
+        if (this.pressing) window.addEventListener("pointerup", flush, { once: true });
+        else flush();
+      });
+    }
     void this.load();
+  }
+
+  /** Whether the client is typing in one of the panel's text boxes (a redraw would replace it and close a phone's keyboard). */
+  typing() {
+    const el = document.activeElement;
+    return el instanceof HTMLTextAreaElement && this.contains(el);
   }
 
   disconnectedCallback() {
@@ -74,7 +103,8 @@ export class CtClientFeedback extends HTMLElement {
     this.live = clientLive.subscribe({ view: "feedback", type: it.type, id: it.id }, data, (fresh) => {
       if (token !== this.token) return;
       this.data = fresh;
-      this.draw();
+      if (this.typing()) this.pending = true;
+      else this.draw();
     });
   }
 
@@ -146,6 +176,7 @@ export class CtClientFeedback extends HTMLElement {
   }
 
   draw() {
+    this.pending = false;
     const d = this.data;
     if (!d || (!d.decision && !d.notes)) {
       render(this);

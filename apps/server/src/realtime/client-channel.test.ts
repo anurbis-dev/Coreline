@@ -290,6 +290,40 @@ describe("client channel", { skip: skipWithoutDb }, () => {
     s.ws.close();
   });
 
+  test("an item restored from the Trash shows again in an open list", async () => {
+    const s = await open("acme");
+    await sub(s, "list", "container", { type: "playlist", id: ids.acmeList });
+    await trash("version", v.v2, "delete");
+    assert.deepEqual((await s.first()).del, [`item:${v.v2}`]);
+    await trash("version", v.v2, "restore");
+    const back = await s.first();
+    assert.ok(back.set[`item:${v.v2}`], "the restored item is sent although the view did not hold it");
+    s.ws.close();
+  });
+
+  test("a sharing setting narrowed while no client was connected applies to the next subscription", async () => {
+    const s = await open("acme");
+    const before = await sub(s, "list", "container", { type: "playlist", id: ids.acmeList });
+    assert.ok("description" in before.body.items[0].fields);
+    s.ws.close();
+    await new Promise((r) => setTimeout(r, 200));
+    const r = ok(await call("admin", "GET", "/api/admin/client-sharing"));
+    const narrowed = {
+      containers: r.containers.map((c: any) => ({ type: c.type, items: c.items, fields: c.fields })),
+      items: Object.fromEntries(Object.entries(r.items).map(([t, x]: [string, any]) => [t, { fields: x.fields.filter((f: string) => f !== "description"), decision: x.decision ? { field: x.decision.field, approve: x.decision.approve, changes: x.decision.changes } : null }])),
+      project: r.project,
+      notes: r.notes,
+    };
+    ok(await call("admin", "PATCH", "/api/settings", { "client.sharing": narrowed }));
+    // The settings event is processed by the hub with no client socket open.
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const s2 = await open("acme");
+    const after = await sub(s2, "list", "container", { type: "playlist", id: ids.acmeList });
+    assert.ok(!("description" in after.body.items[0].fields), "the narrowed setting holds on the socket as on GET");
+    ok(await call("admin", "PATCH", "/api/settings", { "client.sharing": null }));
+    s2.ws.close();
+  });
+
   test("sharing and unsharing show on the home; unsharing ends the container and feedback views", async () => {
     const s = await open("acme");
     const home = await sub(s, "home", "home");

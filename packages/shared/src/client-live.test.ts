@@ -30,6 +30,7 @@ test("only changed parts travel, a fresh URL signature is no change, and the cli
   resigned.projects[0]!.shared[0]!.cover.url = "/api/media/3/thumb?exp=200&sig=xyz";
   resigned.projects[1]!.fields = { ...resigned.projects[1]!.fields, updated_at: "2026-02-02T00:00:00Z" } as never;
   assert.equal(diffParts(keysOf(before), splitView("home", resigned)), null, "a new signature or updated_at alone is no change");
+  assert.deepEqual(Object.keys(diffParts(keysOf(before), splitView("home", resigned), { exact: true })!.set).sort(), ["project:2", "shared:playlist:7"], "unless the URLs are being renewed");
 
   const after = structuredClone(home);
   after.projects[0]!.shared = [];
