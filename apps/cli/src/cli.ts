@@ -161,9 +161,10 @@ Feeds        feeds show [--type T] [--project ID]      (activity feed rules per 
 Overview     overview PROJECT                          (ADR-0062: the project's overview widgets with their data, one request)
              overview PROJECT --set FILE|- | --reset   (ADR-0063: the project's own widget list, such as charts; --reset: the studio's)
 Dashboards   dashboards list --project ID | --studio [--context TYPE]   (ADR-0074: pages of widgets you may see; --context: pages about a TYPE record, ADR-0103)
-             dashboards show ID [--project ID] [--data [--sel KEY:VALUE]... [--record TYPE:ID]]
+             dashboards show ID [--project ID] [--data [--sel KEY:VALUE]... [--record TYPE:ID] [--widget KEY [--cursor C]]]
                                                        (--data: every widget's answer, one read-many; --project: the project to read in;
-                                                        --sel: a source's selection, a row id or a segment's JSON value; --record: the page's record)
+                                                        --sel: a source's selection, a row id or a segment's JSON value; --record: the page's record;
+                                                        --widget: that widget only; --cursor: a grid's next page, from its last answer's nextCursor)
              dashboards create --name N (--project ID | --all-projects | --studio) [--shared | --role KEY...] FILE|-
              dashboards update ID [--name N] [--shared | --private | --role KEY...] [--version N] [FILE|-]
              dashboards delete ID                      (FILE: { "widgets": [...] }, widgets as in the overview with grid and options)
@@ -1122,6 +1123,8 @@ async function dashboards(rest: string[], io: Io): Promise<unknown> {
     context: { type: "string" },
     sel: { type: "string", multiple: true },
     record: { type: "string" },
+    widget: { type: "string" },
+    cursor: { type: "string" },
   });
   const api = await client(io);
   const visibility = (): Record<string, unknown> => {
@@ -1143,12 +1146,12 @@ async function dashboards(rest: string[], io: Io): Promise<unknown> {
       return api.call("GET", values.studio ? `/api/dashboards?scope=studio${context}` : `/api/dashboards?scope=project&project=${int(values.project!, "--project")}${context}`);
     }
     case "show": {
-      const [id] = need(positionals, 1, "dashboards show ID [--project ID] [--data [--sel KEY:VALUE]... [--record TYPE:ID]]");
+      const [id] = need(positionals, 1, "dashboards show ID [--project ID] [--data [--sel KEY:VALUE]... [--record TYPE:ID] [--widget KEY [--cursor C]]]");
       const project = values.project ? int(values.project, "--project") : undefined;
       type Widget = LinkWidget & { title?: string; titleKey?: string };
       const d = (await api.call("GET", `/api/dashboards/${int(id, "ID")}${project ? `?project=${project}` : ""}`)) as { scope: string; project: number | null; definition: { widgets: Widget[] } };
       if (!values.data) {
-        if (values.sel?.length || values.record) throw new CliError(EXIT.usage, "--sel and --record go with --data");
+        if (values.sel?.length || values.record || values.widget || values.cursor) throw new CliError(EXIT.usage, "--sel, --record, --widget and --cursor go with --data");
         return d;
       }
       // A dashboard of every project reads in the project given; the server limits each read to it (ADR-0062).
@@ -1156,6 +1159,11 @@ async function dashboards(rest: string[], io: Io): Promise<unknown> {
       if (d.scope === "project" && where === undefined) throw new CliError(EXIT.usage, "this dashboard is for every project: --data needs --project ID");
       const { selection, record } = pageSelection(values.sel ?? [], values.record);
       const widgets = d.definition.widgets;
+      // One widget (ADR-0103 slice 2): a grid's next page with the cursor of its last answer.
+      if (values.cursor && !values.widget) throw new CliError(EXIT.usage, "--cursor goes with --widget KEY");
+      const only = values.widget ? widgets.find((w) => w.key === values.widget) : undefined;
+      if (values.widget && !only) throw new CliError(EXIT.usage, `no widget "${values.widget}" on this dashboard (or not one you may see)`);
+      if (values.cursor && only?.read !== "query") throw new CliError(EXIT.usage, "--cursor pages a grid widget set up in place (read: query)");
       // Linked widgets (ADR-0103) need the reader's fields to build a follower's condition.
       const linked = widgets.some((w) => w.follow);
       const fieldOf = linked
@@ -1165,9 +1173,9 @@ async function dashboards(rest: string[], io: Io): Promise<unknown> {
       // its source's selection, a page about a record that record, ADR-0103). Widgets still waiting say what for.
       const waiting: Record<string, unknown> = {};
       const requests: Array<{ key: string; read: string; body: Record<string, unknown> }> = [];
-      for (const w of widgets.filter((x) => x.read !== "none")) {
+      for (const w of widgets.filter((x) => x.read !== "none" && (!only || x.key === only.key))) {
         const r = linkedReadBody(w, { widgets, selection, record, fieldOf });
-        if (r.ok) requests.push({ key: w.key, read: w.read, body: r.body });
+        if (r.ok) requests.push({ key: w.key, read: w.read, body: values.cursor ? { ...r.body, cursor: values.cursor } : r.body });
         else waiting[w.key] = r.wait === "selection" ? { waiting: "selection", source: r.source } : { waiting: "record" };
       }
       if (!requests.length) return { ...d, data: waiting };

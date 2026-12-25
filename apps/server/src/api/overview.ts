@@ -1,8 +1,9 @@
 // The project overview as data (ADR-0062): widgets that each name an existing read and a display, studio-wide with
 // per-project overrides; and the reads `POST /api/read-many` may run in one request.
 
-import { resolveContext, usesContext, validateFilter } from "@coreline/shared";
+import { MAX_GRID_COLUMNS, MAX_GRID_PAGE, MAX_GRID_SORT, resolveContext, usesContext, validateFilter, type ResolvedCondition } from "@coreline/shared";
 import type { Access } from "../auth/permissions.ts";
+import { SORTABLE } from "../data/query.ts";
 
 /** Reads a widget, or a read-many request, may name, and the route each one runs through. */
 export const READS = ["query", "count", "aggregate", "group-counts", "columns", "activity", "members", "view", "workload"] as const;
@@ -125,8 +126,13 @@ export function isWidget(v: unknown): v is Widget {
   if (o.follow !== undefined && (!isFollow(o.follow) || o.follow.source === o.key)) return false;
   // Displays tied to one read (ADR-0074): a saved view's grid, the workload heatmap, and a note that reads nothing.
   const body = o.body as Record<string, unknown>;
-  // A grid names its view's type (what the page watches for new rows); the view itself is checked when read.
-  if (o.display === "grid" || o.read === "view") return o.display === "grid" && o.read === "view" && typeof o.type === "string" && isViewBody(body);
+  // A grid names its type (what the page watches for new rows): a saved view's (the view itself is checked when read),
+  // or its own, set up in place (ADR-0103 slice 2: `read: "query"`, the type also in the body).
+  if (o.display === "grid" || o.read === "view") {
+    if (o.display !== "grid" || typeof o.type !== "string") return false;
+    if (o.read === "view") return isViewBody(body);
+    return o.read === "query" && isGridBody(body) && body.type === o.type;
+  }
   if (o.display === "workload" || o.read === "workload") return o.display === "workload" && o.read === "workload" && isWorkloadBody(body);
   if (o.read === "none" || o.display === "note") return o.display === "note" && o.read === "none" && Object.keys(body).length === 0;
   return !(CHART_DISPLAYS as readonly string[]).includes(o.display) || isChart(o.display, o.read, o.body as Record<string, unknown>);
@@ -137,6 +143,63 @@ type Obj = Record<string, unknown>;
 /** A grid widget's body (ADR-0074): a saved view's id and how many rows (1–50). */
 function isViewBody(b: Obj): boolean {
   return Object.keys(b).every((k) => k === "view" || k === "limit") && isInt(b.view, 1, Number.MAX_SAFE_INTEGER) && (b.limit === undefined || isInt(b.limit, 1, 50));
+}
+
+/** A field path as filters write it: link fields joined by dots, each optionally `field:type`. */
+const FIELD_PATH = /^[a-z][a-z0-9_]{0,39}(?::[a-z][a-z0-9_]{0,39})?(?:\.[a-z][a-z0-9_]{0,39}(?::[a-z][a-z0-9_]{0,39})?){0,3}$/;
+
+/** A grid widget's sort or group keys: `{ field, dir? }`, at most `max`. */
+function isGridKeys(v: unknown, max: number): boolean {
+  return Array.isArray(v) && v.length <= max && v.every((k) => isObj(k) && only(k, ["field", "dir"]) && typeof k.field === "string" && FIELD_PATH.test(k.field) && (k.dir === undefined || k.dir === "asc" || k.dir === "desc"));
+}
+
+/**
+ * An in-place grid's stored body (ADR-0103 slice 2): its type, 1–12 distinct column paths, and optionally a filter, up
+ * to three sort keys, one group level and a page size (1–50). What the paths name is checked per reader.
+ */
+export function isGridBody(b: Obj): boolean {
+  if (!only(b, ["type", "columns", "filter", "sort", "groupBy", "limit"])) return false;
+  if (typeof b.type !== "string" || !KEY.test(b.type)) return false;
+  const cols = b.columns;
+  if (!Array.isArray(cols) || cols.length < 1 || cols.length > MAX_GRID_COLUMNS || new Set(cols).size !== cols.length) return false;
+  if (!cols.every((c) => typeof c === "string" && FIELD_PATH.test(c))) return false;
+  if (b.filter !== undefined && b.filter !== null && !isObj(b.filter)) return false;
+  if (b.sort !== undefined && !isGridKeys(b.sort, MAX_GRID_SORT)) return false;
+  if (b.groupBy !== undefined && !isGridKeys(b.groupBy, 1)) return false;
+  return b.limit === undefined || isInt(b.limit, 1, MAX_GRID_PAGE);
+}
+
+/**
+ * Why an in-place grid's body does not fit this reader's schema, or null when it does (ADR-0103 slice 2): its type,
+ * filter, columns (own fields or paths through single links), sort and group keys (sortable fields, ADR-0048) must all
+ * be what they may see. The saver gets the reason (400); a reader's page leaves the widget out.
+ */
+export function gridProblem(schema: Schema, b: Obj): string | null {
+  const type = b.type;
+  if (typeof type !== "string" || !schema.types.has(type)) return `unknown entity type "${String(type)}"`;
+  if (b.filter !== undefined && b.filter !== null) {
+    const r = validateFilter(b.filter, schema.schema, type);
+    if (!r.ok) return `filter: ${r.errors[0]?.message ?? "invalid"}`;
+  }
+  const resolve = (path: string, what: string): ResolvedCondition | string => {
+    const r = validateFilter({ field: path, op: "is_null" }, schema.schema, type);
+    if (!r.ok) return `${what} "${path}": ${r.errors[0]?.message ?? "unknown field"}`;
+    const c = r.filter as ResolvedCondition;
+    if (c.steps.some((s) => s.field.type === "multi_entity")) return `${what} "${path}" goes through a link to several records`;
+    return c;
+  };
+  for (const col of b.columns as string[]) {
+    const c = resolve(col, "column");
+    if (typeof c === "string") return c;
+  }
+  for (const [what, keys] of [["sort", b.sort], ["group", b.groupBy]] as const) {
+    for (const k of (keys ?? []) as Array<{ field: string }>) {
+      const c = resolve(k.field, what);
+      if (typeof c === "string") return c;
+      if (!SORTABLE.has(c.field.type)) return `${what} "${k.field}": cannot sort by a ${c.field.type} field`;
+    }
+  }
+  return null;
 }
 
 /**
@@ -286,8 +349,9 @@ function columnOk(schema: Schema, type: string, c: unknown): boolean {
  * Whether a read's body names only types and fields this reader may see. Each read's body is walked by its known
  * shape; a key this code does not know makes the widget not shown, so nothing new can slip through (rule 3).
  */
-function bodyOk(schema: Schema, read: WidgetRead, b: Obj): boolean {
+function bodyOk(schema: Schema, read: WidgetRead, b: Obj, display?: string): boolean {
   if (read === "none") return Object.keys(b).length === 0;
+  if (display === "grid" && read === "query") return isGridBody(b) && gridProblem(schema, b) === null;
   if (read === "members") return only(b, ["project"]);
   // The saved view itself is checked when its rows are read (404 when not visible, 403 when it does not fit).
   if (read === "workload") return isWorkloadBody(b);
@@ -354,7 +418,7 @@ export function widgetVisible(access: Access, widget: Widget, contextType: strin
   if (!w) return false;
   if (w.type !== undefined && (!schema.types.has(w.type) || !filterOk(schema, w.type, w.filter))) return false;
   if (w.type === undefined && w.filter !== undefined && w.filter !== null) return false;
-  return bodyOk(schema, w.read, w.body);
+  return bodyOk(schema, w.read, w.body, w.display);
 }
 
 /**

@@ -34,6 +34,7 @@ import { NAMES_EVENT, links } from "../lib/links.js";
 import { MAX_WIDGETS, readManyBody } from "../lib/overview.js";
 import { followCandidates, followPaths, splitContext, stripHint } from "../lib/linked-widgets.js";
 import { choicesOf } from "../lib/schema.js";
+import { MAX_GRID_COLUMNS, MAX_GRID_PAGE, MAX_GRID_SORT, choicesFromView, columnChoices, newGridChoices } from "../lib/grid-widget.js";
 import { loadUiSettings, workloadModelOf } from "../lib/ui-settings.js";
 import { editFilter } from "./ct-filter-dialog.js";
 import { icon } from "../ui/icons.js";
@@ -88,13 +89,16 @@ export function openWidgetEditor(page, base) {
   if (!found) return;
   const schema = found;
   const types = [...page.chartTypes()];
+  // A grid lists any type the reader may see, studio-wide ones too (ADR-0103 slice 2).
+  const gridTypes = [...page.gridTypes()];
   const typeOf = (/** @type {string} */ key) => schema.entityTypes.find((x) => x.key === key) ?? null;
   const fieldsOf = (/** @type {string} */ key) => typeOf(key)?.fields ?? [];
   /** @type {EditorState} */
   let s = base ? fitState(stateOf(base), fieldsOf(stateOf(base).type)) : newState(types, page.widgets.find((w) => w.read === "aggregate" && w.type)?.type ?? null);
   // A widget of a type this page would not offer now (switched off for new charts) keeps it in the list.
   const own = typeOf(s.type);
-  if (own && !types.includes(own)) types.push(own);
+  if (own && !types.includes(own) && s.display !== "grid") types.push(own);
+  if (own && !gridTypes.includes(own)) gridTypes.push(own);
   // Linked settings (ADR-0103): kept beside the choices; "this record through" is split off the filter, which the
   // filter dialog shows without it.
   const split = splitContext(s.filter);
@@ -319,7 +323,10 @@ export function openWidgetEditor(page, base) {
   const update = (change) => {
     const next = { ...s, ...change };
     // A note or heatmap names no records: a grid or a chart made from one starts with the first type.
-    if ((next.display === "grid" || isChartDisplay(next.display)) && !types.some((x) => x.key === next.type)) next.type = types[0]?.key ?? "";
+    const list = next.display === "grid" ? gridTypes : types;
+    if ((next.display === "grid" || isChartDisplay(next.display)) && !list.some((x) => x.key === next.type)) next.type = list[0]?.key ?? "";
+    // A grid's in-place settings follow its type: another type starts from its own name column.
+    if (next.display === "grid" && next.type !== s.type) next.grid = null;
     s = fitState(next, fieldsOf(next.type));
   };
 
@@ -333,6 +340,177 @@ export function openWidgetEditor(page, base) {
     });
     return h("div", { class: "ct-form__field ct-form__field--check" }, h("label", { class: "ct-check" }, box, t(spec.label)));
   };
+
+  /**
+   * The filter in the one filter language (the grid's own dialog), with a way to clear it.
+   * @returns {HTMLElement}
+   */
+  const filterControl = () => {
+    const type = typeOf(s.type);
+    const conditions = s.filter ? countConditions(s.filter) : 0;
+    const button = h(
+      "button",
+      {
+        type: "button",
+        class: `ct-button${conditions ? " ct-facets__advanced--on" : ""}`,
+        id: idOf("filter"),
+        disabled: !type,
+        onclick: async () => {
+          if (!type) return;
+          const next = await editFilter({ schema, type, filter: s.filter });
+          if (next === undefined) return;
+          s = { ...s, filter: next };
+          draw(idOf("filter"));
+        },
+      },
+      icon("filter"),
+      conditions ? t("widgetEditor.filterCount", { count: conditions }) : t("widgetEditor.filterNone"),
+    );
+    const clear = conditions
+      ? h(
+          "button",
+          {
+            type: "button",
+            class: "ct-button ct-button--quiet",
+            onclick: () => {
+              s = { ...s, filter: null };
+              draw(idOf("filter"));
+            },
+          },
+          t("widgetEditor.filterClear"),
+        )
+      : null;
+    return formRow(t("widgetEditor.filter"), h("span", { class: "ct-widget-editor__inline" }, button, clear), { id: button.id });
+  };
+
+  /** A saved view's settings being copied into a grid set up here: loading, or why it failed. @type {{ state: "loading" | "failed", message?: string } | null} */
+  let copying = null;
+  /**
+   * Turns a saved view's grid into one set up here: the view's columns, filter, sort and first group level as this
+   * reader gets them (ADR-0103 slice 2).
+   * @param {number} id
+   * @param {string} type
+   */
+  const copyView = async (id, type) => {
+    copying = { state: "loading" };
+    draw();
+    try {
+      const v = await api("GET", `/views/${id}`);
+      if (s.source !== "here" || s.type !== type) return;
+      const { choices, filter } = choicesFromView(schema, type, v?.definition ?? {}, s.rows);
+      s = { ...s, grid: choices, filter: v?.fits === false ? null : filter };
+      copying = null;
+    } catch (e) {
+      if (s.source !== "here" || s.type !== type) return;
+      copying = { state: "failed", message: t(errorMessageKey(e)) };
+      s = { ...s, grid: newGridChoices(schema, type) };
+    }
+    draw();
+  };
+
+  /** The settings of a grid set up here: columns, filter, sort, group and rows per page. */
+  function inPlaceRows() {
+    const grid = s.grid ?? newGridChoices(schema, s.type);
+    if (!s.grid) s = { ...s, grid };
+    const choices = columnChoices(schema, s.type);
+    const labelOf = (/** @type {string} */ path) => choices.find((c) => c.path === path)?.label ?? path;
+    /** @param {Partial<import("../lib/grid-widget.js").GridChoices>} change @param {string} [focus] */
+    const setGrid = (change, focus) => {
+      s = { ...s, grid: { ...grid, ...change } };
+      draw(focus);
+    };
+    const move = (/** @type {number} */ i, /** @type {number} */ by) => {
+      const cols = [...grid.columns];
+      const [c] = cols.splice(i, 1);
+      cols.splice(i + by, 0, /** @type {string} */ (c));
+      setGrid({ columns: cols }, idOf(`col-${i + by}-${by < 0 ? "up" : "down"}`));
+    };
+    const tool = (/** @type {string} */ id, /** @type {string} */ name, /** @type {string} */ label, /** @type {boolean} */ disabled, /** @type {() => void} */ onclick) =>
+      h("button", { type: "button", class: "ct-tool", id: idOf(id), title: label, "aria-label": label, disabled, onclick }, icon(name));
+    const columnList = h(
+      "ol",
+      { class: "ct-widget-editor__columns" },
+      grid.columns.map((path, i) =>
+        h(
+          "li",
+          { class: "ct-widget-editor__column" },
+          h("span", { class: "ct-widget-editor__column-label" }, labelOf(path)),
+          tool(`col-${i}-up`, "arrow-up", t("gridWidget.moveUp", { column: labelOf(path) }), i === 0, () => move(i, -1)),
+          tool(`col-${i}-down`, "arrow-down", t("gridWidget.moveDown", { column: labelOf(path) }), i === grid.columns.length - 1, () => move(i, 1)),
+          tool(`col-${i}-remove`, "x", t("gridWidget.removeColumn", { column: labelOf(path) }), false, () => setGrid({ columns: grid.columns.filter((_, j) => j !== i) }, idOf("add-column"))),
+        ),
+      ),
+    );
+    const left = choices.filter((c) => !grid.columns.includes(c.path));
+    const add = /** @type {HTMLSelectElement} */ (
+      h(
+        "select",
+        { class: "ct-input", id: idOf("add-column"), disabled: grid.columns.length >= MAX_GRID_COLUMNS || !left.length },
+        h("option", { value: "" }, grid.columns.length >= MAX_GRID_COLUMNS ? t("gridWidget.columnsFull", { max: MAX_GRID_COLUMNS }) : t("gridWidget.addColumn")),
+        left.map((c) => h("option", { value: c.path }, c.label)),
+      )
+    );
+    add.addEventListener("change", () => add.value && setGrid({ columns: [...grid.columns, add.value] }, idOf("add-column")));
+    const sortable = choices.filter((c) => c.sortable);
+    const dirSelect = (/** @type {string} */ name, /** @type {"asc" | "desc"} */ dir, /** @type {(d: "asc" | "desc") => void} */ on) => {
+      const el = select(name, [{ value: "asc", label: t("gridWidget.asc") }, { value: "desc", label: t("gridWidget.desc") }], dir, (v) => on(v === "desc" ? "desc" : "asc"));
+      el.setAttribute("aria-label", t("gridWidget.direction"));
+      return el;
+    };
+    const sortRows = grid.sort.map((k, i) => {
+      const field = select(`sort-${i}`, [...(sortable.some((c) => c.path === k.field) ? [] : [{ value: k.field, label: k.field }]), ...sortable.map((c) => ({ value: c.path, label: c.label }))], k.field, (v) => {
+        s = { ...s, grid: { ...grid, sort: grid.sort.map((x, j) => (j === i ? { ...x, field: v } : x)) } };
+      });
+      const dir = dirSelect(`sort-dir-${i}`, k.dir, (d) => {
+        s = { ...s, grid: { ...grid, sort: grid.sort.map((x, j) => (j === i ? { ...x, dir: d } : x)) } };
+      });
+      return formRow(
+        i === 0 ? t("gridWidget.sort") : t("gridWidget.thenBy"),
+        h("span", { class: "ct-widget-editor__inline" }, field, dir, tool(`sort-${i}-remove`, "x", t("gridWidget.removeSort"), false, () => setGrid({ sort: grid.sort.filter((_, j) => j !== i) }, idOf("add-sort")))),
+        { id: field.id },
+      );
+    });
+    const addSort =
+      grid.sort.length < MAX_GRID_SORT && sortable.length
+        ? h(
+            "button",
+            { type: "button", class: "ct-button ct-button--quiet", id: idOf("add-sort"), onclick: () => setGrid({ sort: [...grid.sort, { field: sortable.find((c) => !grid.sort.some((k) => k.field === c.path))?.path ?? sortable[0]?.path ?? "", dir: "asc" }] }, idOf(`sort-${grid.sort.length}`)) },
+            grid.sort.length ? t("gridWidget.addThenBy") : t("gridWidget.addSort"),
+          )
+        : null;
+    const groupable = grid.columns.filter((p) => sortable.some((c) => c.path === p));
+    const groupField = select("group", [{ value: "", label: t("widgetEditor.none") }, ...groupable.map((p) => ({ value: p, label: labelOf(p) }))], grid.group && groupable.includes(grid.group.field) ? grid.group.field : "", (v) => {
+      s = { ...s, grid: { ...grid, group: v ? { field: v, dir: grid.group?.dir ?? "asc" } : null } };
+    });
+    const groupDir = grid.group && groupable.includes(grid.group.field)
+      ? dirSelect("group-dir", grid.group.dir, (d) => {
+          s = { ...s, grid: { ...grid, group: grid.group ? { ...grid.group, dir: d } : null } };
+        })
+      : null;
+    const rows = /** @type {HTMLInputElement} */ (h("input", { class: "ct-input ct-widget-editor__top", id: idOf("page"), type: "number", min: "1", max: String(MAX_GRID_PAGE), step: "1" }));
+    rows.value = String(grid.rows);
+    rows.addEventListener("change", () => {
+      const n = Math.round(Number(rows.value));
+      const next = Number.isFinite(n) ? Math.min(MAX_GRID_PAGE, Math.max(1, n)) : grid.rows;
+      s = { ...s, grid: { ...grid, rows: next } };
+      rows.value = String(next);
+      refresh();
+    });
+    return [
+      copying?.state === "loading" ? hintLine(t("gridWidget.copying")) : null,
+      copying?.state === "failed" ? h("p", { class: "ct-form__error", role: "alert" }, t("gridWidget.copyFailed"), " ", copying.message ?? "") : null,
+      formRow(t("gridWidget.columns"), h("div", { class: "ct-widget-editor__column-box" }, grid.columns.length ? columnList : h("p", { class: "ct-muted" }, t("gridWidget.noColumns")), add), {
+        id: add.id,
+        wide: true,
+        hint: t("gridWidget.columnsHint", { max: MAX_GRID_COLUMNS }),
+      }),
+      filterControl(),
+      ...sortRows,
+      addSort ? formRow(sortRows.length ? "" : t("gridWidget.sort"), addSort, { id: addSort.id }) : null,
+      formRow(t("gridWidget.group"), h("span", { class: "ct-widget-editor__inline" }, groupField, groupDir), { id: groupField.id, hint: t("gridWidget.groupHint") }),
+      formRow(t("gridWidget.rows"), rows, { id: rows.id, hint: t("gridWidget.rowsHint", { max: MAX_GRID_PAGE }) }),
+    ];
+  }
 
   /** Saved views per type, for a grid widget: loading, failed, or the ones this reader may use. @type {Map<string, { views: { id: number, name: string, shared: boolean }[] | null, failed: boolean }>} */
   const viewLists = new Map();
@@ -448,9 +626,22 @@ export function openWidgetEditor(page, base) {
       });
       return [formRow(t("noteWidget.text"), text, { id: text.id, wide: true, hint: t("noteWidget.hint") })];
     }
-    const typeSelect = select("type", types.map((x) => ({ value: x.key, label: x.labelPlural })), s.type, (v) => {
-      s = { ...s, type: v, view: null };
+    const typeSelect = select("type", gridTypes.map((x) => ({ value: x.key, label: x.labelPlural })), s.type, (v) => {
+      s = { ...s, type: v, view: null, grid: null, filter: null };
+      copying = null;
     });
+    // Where the rows come from (ADR-0103 slice 2): set up here, or a saved view. Leaving a view copies its settings.
+    const sourceSelect = select("source", [{ value: "here", label: t("gridWidget.here") }, { value: "view", label: t("gridWidget.fromView") }], s.source, (v) => {
+      const from = s.source === "view" ? s.view : null;
+      s = { ...s, source: v === "view" ? "view" : "here" };
+      copying = null;
+      if (s.source === "here" && from !== null) {
+        s = { ...s, grid: null };
+        void copyView(from, s.type);
+      }
+    });
+    const head = [formRow(t("gridWidget.source"), sourceSelect, { id: sourceSelect.id, hint: t(s.source === "here" ? "gridWidget.hereHint" : "gridWidget.viewHint") }), formRow(t("widgetEditor.type"), typeSelect, { id: typeSelect.id })];
+    if (s.source === "here") return [...head, ...inPlaceRows()];
     const list = viewLists.get(s.type);
     if (s.type && !list) loadViews(s.type);
     /** @type {HTMLElement} */
@@ -492,7 +683,7 @@ export function openWidgetEditor(page, base) {
       refresh();
     });
     return [
-      formRow(t("widgetEditor.type"), typeSelect, { id: typeSelect.id }),
+      ...head,
       formRow(t("viewWidget.view"), viewControl, { id: idOf("view"), hint: t("viewWidget.viewHint") }),
       formRow(t("viewWidget.rows"), rows, { id: rows.id, hint: t("viewWidget.rowsHint", { max: MAX_VIEW_ROWS }) }),
     ];
@@ -666,41 +857,6 @@ export function openWidgetEditor(page, base) {
       );
     }
 
-    const type = typeOf(s.type);
-    const conditions = s.filter ? countConditions(s.filter) : 0;
-    const filterButton = h(
-      "button",
-      {
-        type: "button",
-        class: `ct-button${conditions ? " ct-facets__advanced--on" : ""}`,
-        id: idOf("filter"),
-        disabled: !type,
-        onclick: async () => {
-          if (!type) return;
-          const next = await editFilter({ schema, type, filter: s.filter });
-          if (next === undefined) return;
-          s = { ...s, filter: next };
-          draw(idOf("filter"));
-        },
-      },
-      icon("filter"),
-      conditions ? t("widgetEditor.filterCount", { count: conditions }) : t("widgetEditor.filterNone"),
-    );
-    const clearFilter = conditions
-      ? h(
-          "button",
-          {
-            type: "button",
-            class: "ct-button ct-button--quiet",
-            onclick: () => {
-              s = { ...s, filter: null };
-              draw(idOf("filter"));
-            },
-          },
-          t("widgetEditor.filterClear"),
-        )
-      : null;
-
     const groupCount = s.groups.filter((g) => g.field).length;
     const keys = optionKeys(s.display, groupCount, s.op);
     if (keys.includes("top")) top.value = s.options.top === undefined ? "" : String(s.options.top);
@@ -733,7 +889,7 @@ export function openWidgetEditor(page, base) {
       ...groupRows,
       formRow(t("widgetEditor.measure"), h("span", { class: "ct-widget-editor__inline" }, op, measure), { id: op.id }),
       doneRows,
-      formRow(t("widgetEditor.filter"), h("span", { class: "ct-widget-editor__inline" }, filterButton, clearFilter), { id: filterButton.id }),
+      filterControl(),
       linkedRows(),
       optionRows.length ? formSection(t("widgetEditor.options"), optionRows) : null,
       keys.includes("colors") ? formSection(t("widgetEditor.colors"), [colorsBox]) : null,

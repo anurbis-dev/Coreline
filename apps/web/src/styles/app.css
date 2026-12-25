@@ -12008,3 +12008,79 @@ button.ct-chart__legend-pick {
 .ct-record__dashboard {
   display: block;
 }
+
+/* A grid set up in place on a dashboard (ADR-0103 slice 2): group headings among the rows, cells that edit in place,
+   "Show more" under the table. Rows stay still unless the grid is a source (a tap chooses the row). */
+.ct-gridwidget .ct-viewgrid__row {
+  cursor: default;
+}
+
+.ct-gridwidget__group th {
+  background: var(--ct-bg-subtle, var(--ct-row-hover));
+  font-weight: 600;
+  text-align: left;
+}
+
+.ct-gridwidget__group-label {
+  color: var(--ct-text-muted);
+  font-weight: 400;
+}
+
+.ct-gridwidget__group .ct-count {
+  margin-inline-start: var(--ct-space-1);
+}
+
+.ct-gridwidget__cell--edit {
+  cursor: text;
+}
+
+.ct-gridwidget__cell--edit:hover {
+  box-shadow: inset 0 0 0 1px var(--ct-border-strong, var(--ct-border));
+}
+
+.ct-gridwidget__cell--edit:focus-visible {
+  outline: 2px solid var(--ct-focus, var(--ct-accent));
+  outline-offset: -2px;
+}
+
+.ct-gridwidget__cell .ct-input {
+  min-width: 8rem;
+  font-size: inherit;
+  padding-block: 0;
+}
+
+.ct-gridwidget__note {
+  margin: var(--ct-space-1) 0 0;
+  font-size: var(--ct-text-sm);
+}
+
+/* The widget editor's column list: a column per line with move and remove buttons, then "Add a column". */
+.ct-widget-editor__column-box {
+  display: grid;
+  gap: var(--ct-space-1);
+}
+
+.ct-widget-editor__columns {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 2px;
+}
+
+.ct-widget-editor__column {
+  display: flex;
+  align-items: center;
+  gap: var(--ct-space-1);
+  padding: 2px var(--ct-space-2);
+  border: 1px solid var(--ct-border);
+  border-radius: var(--ct-radius-sm, 4px);
+}
+
+.ct-widget-editor__column-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

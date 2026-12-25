@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { followCondition, hasContext, linkedReadBody, prefixFilter, resolveContext, selectionCondition, typesLookup, walkLinkPath, widgetReadBody, type LinkWidget } from "./widgets.ts";
+import { followCondition, gridReadBody, gridSort, hasContext, isInPlaceGrid, isSource, linkedReadBody, prefixFilter, resolveContext, selectionCondition, typesLookup, walkLinkPath, widgetReadBody, type LinkWidget } from "./widgets.ts";
 
 test("a KPI over a date bucket reads only this period and the previous one", () => {
   const body = { type: "task", groupBy: [{ field: "due", bucket: "week" }], aggregates: [{ op: "count" }] };
@@ -148,4 +148,59 @@ test("a widget's read on a page: waits for a record or a selection, else narrows
   // A widget with neither reads its body unchanged.
   const plain = linkedReadBody(shotsByStatus, { widgets: [shotsByStatus] });
   assert.equal(plain.ok && plain.body, shotsByStatus.body);
+});
+
+// The grid widget set up in place (ADR-0103, slice 2).
+
+const inPlace: LinkWidget = {
+  key: "open_tasks",
+  display: "grid",
+  read: "query",
+  type: "task",
+  body: { type: "task", columns: ["status", "entity.code", "due"], filter: { field: "status", op: "is", value: "ip" }, sort: [{ field: "due" }], groupBy: [{ field: "status", dir: "desc" }], limit: 10 },
+};
+
+test("an in-place grid reads as a query: group key first, path columns as specs, its page size", () => {
+  assert.ok(isInPlaceGrid(inPlace));
+  assert.ok(!isInPlaceGrid(shotsGrid));
+  assert.deepEqual(widgetReadBody(inPlace), {
+    type: "task",
+    filter: { field: "status", op: "is", value: "ip" },
+    sort: [
+      { field: "status", dir: "desc" },
+      { field: "due", dir: "asc" },
+    ],
+    limit: 10,
+    columns: [{ key: "entity.code", path: "entity.code" }],
+  });
+  // A field sorted twice keeps the group's direction; no group, no columns through links, the default page.
+  assert.deepEqual(gridSort({ groupBy: [{ field: "due" }], sort: [{ field: "due", dir: "desc" }, { field: "status", dir: "desc" }] }), [
+    { field: "due", dir: "asc" },
+    { field: "status", dir: "desc" },
+  ]);
+  assert.deepEqual(gridReadBody({ type: "task", columns: ["status"] }), { type: "task", limit: 25 });
+  // The next page by cursor; a refresh keeps the rows held, never more than a card holds.
+  assert.equal(gridReadBody(inPlace.body, { cursor: "abc" }).cursor, "abc");
+  assert.equal(gridReadBody(inPlace.body, { limit: 120 }).limit, 120);
+  assert.equal(gridReadBody(inPlace.body, { limit: 9999 }).limit, 500);
+  assert.equal(gridReadBody({ type: "task", columns: ["status"], limit: 999 }).limit, 50);
+  // A saved view's grid body is left as it is.
+  assert.deepEqual(widgetReadBody(shotsGrid), { view: 3 });
+});
+
+test("an in-place grid is a source of rows, follows into its body's filter, and resolves the record", () => {
+  assert.ok(isSource(inPlace));
+  const shots: LinkWidget = { key: "shots_here", display: "grid", read: "query", type: "shot", body: { type: "shot", columns: ["status"] } };
+  const follower: LinkWidget = { ...inPlace, follow: { source: "shots_here", path: "entity:shot" } };
+  const widgets = [shots, follower];
+  assert.deepEqual(linkedReadBody(follower, { widgets, fieldOf: types }), { ok: false, wait: "selection", source: "shots_here" });
+  const r = linkedReadBody(follower, { widgets, selection: { shots_here: 7 }, fieldOf: types });
+  assert.ok(r.ok);
+  assert.deepEqual(r.body.filter, { and: [{ field: "status", op: "is", value: "ip" }, { field: "entity", op: "in", value: [{ type: "shot", id: 7 }] }] });
+  assert.equal(r.body.limit, 10);
+  assert.equal(r.body.groupBy, undefined);
+  const onRecord: LinkWidget = { ...inPlace, body: { ...inPlace.body, filter: { field: "entity", op: "is", value: { context: "record" } } } };
+  const c = linkedReadBody(onRecord, { widgets: [onRecord], record: { type: "shot", id: 4 } });
+  assert.ok(c.ok);
+  assert.deepEqual(c.body.filter, { field: "entity", op: "is", value: { type: "shot", id: 4 } });
 });

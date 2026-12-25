@@ -5,6 +5,7 @@
 import { chartShape, groupFields, measureFields } from "./charts.js";
 import { joinContext, splitContext } from "./linked-widgets.js";
 import { walkLinkPath } from "/shared/widgets.ts";
+import { gridBodyOf, gridChoicesOf } from "./grid-widget.js";
 
 /**
  * @typedef {import("./overview.js").Widget} Widget
@@ -15,10 +16,12 @@ import { walkLinkPath } from "/shared/widgets.ts";
  * @typedef {{
  *   display: string, type: string, title: string, groups: Grouping[], op: string, measure: string | null,
  *   filter: unknown, options: Record<string, any>, done: { field: string | null, values: unknown[] },
- *   view: number | null, rows: number, text: string, weeks: number, start: number, group: number | null
+ *   view: number | null, rows: number, text: string, weeks: number, start: number, group: number | null,
+ *   source: "here" | "view", grid: import("./grid-widget.js").GridChoices | null
  * }} EditorState
  *   `view` and `rows`: a saved view's grid (PR 4); `text`: a note's markdown; `weeks`, `start` (weeks from this one)
- *   and `group`: a workload heatmap.
+ *   and `group`: a workload heatmap; `source`: where a grid's rows come from (ADR-0103 slice 2: set up here, or a
+ *   saved view), `grid`: the in-place settings (null until the editor fills them for the type).
  */
 
 /** The chart displays the editor makes: every chart of ADR-0074. */
@@ -38,7 +41,7 @@ export const MAX_VIEW_ROWS = 50;
 export const NOTE_MAX = 4000;
 
 /** The settings of the widgets that are not charts, as a new widget starts. */
-const OTHER_DEFAULTS = { view: null, rows: VIEW_ROWS, text: "", weeks: HEAT_WEEKS, start: 0, group: null };
+const OTHER_DEFAULTS = { view: null, rows: VIEW_ROWS, text: "", weeks: HEAT_WEEKS, start: 0, group: null, source: /** @type {"here" | "view"} */ ("here"), grid: null };
 
 /**
  * Whether a display is a chart (an aggregate read with groupings and a measure).
@@ -132,7 +135,7 @@ export function doneFields(fields) {
  * @param {{ display: string, read: string }} w
  */
 export function isEditable(w) {
-  if (w.display === "grid") return w.read === "view";
+  if (w.display === "grid") return w.read === "view" || w.read === "query";
   if (w.display === "note") return w.read === "none";
   if (w.display === "workload") return w.read === "workload";
   return w.read === "aggregate" && isChartDisplay(w.display);
@@ -160,6 +163,7 @@ export function newState(types, prefer = null) {
 export function stateOf(w) {
   if (!isChartDisplay(w.display)) {
     const limit = Number(w.body.limit);
+    const here = w.display === "grid" && w.read === "query";
     return {
       display: w.display,
       type: w.type ?? "",
@@ -167,7 +171,7 @@ export function stateOf(w) {
       groups: [],
       op: "count",
       measure: null,
-      filter: null,
+      filter: here && w.body.filter !== undefined ? structuredClone(w.body.filter) : null,
       options: {},
       done: { field: null, values: [] },
       view: w.display === "grid" && typeof w.body.view === "number" ? w.body.view : null,
@@ -176,6 +180,8 @@ export function stateOf(w) {
       weeks: w.display === "workload" && Number.isInteger(w.body.weeks) ? Number(w.body.weeks) : HEAT_WEEKS,
       start: w.display === "workload" && Number.isInteger(w.body.start) ? Number(w.body.start) : 0,
       group: w.display === "workload" && Number.isInteger(w.body.group) ? Number(w.body.group) : null,
+      source: w.display === "grid" && w.read === "view" ? "view" : "here",
+      grid: here ? gridChoicesOf(w.body) : null,
     };
   }
   const shape = chartShape(w);
@@ -246,7 +252,8 @@ export function problemOf(s, fields) {
   if (s.display === "note") return s.text.trim() ? null : "noteWidget.noText";
   if (s.display === "workload") return null;
   if (!s.type) return "widgetEditor.noType";
-  if (s.display === "grid") return s.view === null ? "viewWidget.noView" : null;
+  if (s.display === "grid" && s.source === "view") return s.view === null ? "viewWidget.noView" : null;
+  if (s.display === "grid") return s.grid?.columns.length ? null : "gridWidget.noColumns";
   const levels = groupLevels(s.display);
   for (const [i, level] of levels.entries()) {
     const g = s.groups[i];
@@ -304,8 +311,14 @@ export function widgetOf(s, key, base = null) {
     ...(title ? { title } : base?.titleKey ? { titleKey: base.titleKey } : {}),
   };
   const place = base?.grid ? { grid: { ...base.grid } } : {};
-  if (s.display === "grid")
+  if (s.display === "grid" && s.source === "view")
     return { key, display: "grid", read: "view", type: s.type, ...kept, body: { view: /** @type {number} */ (s.view), limit: Math.min(MAX_VIEW_ROWS, Math.max(1, Math.round(s.rows) || VIEW_ROWS)) }, ...place };
+  // A grid set up here (ADR-0103 slice 2): its own query; the title leads to the type's grid with the same filter.
+  if (s.display === "grid") {
+    const filter = hasFilter(s.filter) ? s.filter : null;
+    const grid = s.grid ?? { columns: [], sort: [], group: null, rows: VIEW_ROWS };
+    return { key, display: "grid", read: "query", type: s.type, ...kept, ...(filter ? { filter } : {}), body: gridBodyOf(s.type, grid, filter), ...place };
+  }
   if (s.display === "workload") {
     const weeks = Math.min(26, Math.max(1, Math.round(s.weeks) || HEAT_WEEKS));
     const start = Math.min(26, Math.max(-26, Math.round(s.start) || 0));

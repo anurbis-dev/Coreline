@@ -46,7 +46,10 @@ import { HEAT_PEOPLE, cellLevel, workloadHref } from "../lib/workload.js";
 import { openWorkloadCell } from "./workload-cell.js";
 import { openWidgetEditor } from "./widget-editor.js";
 import { openMenu } from "../ui/popover.js";
-import { linkedReadBody, sourceGrouping } from "/shared/widgets.ts";
+import { isInPlaceGrid, linkedReadBody, sourceGrouping } from "/shared/widgets.ts";
+import { appendPage, gridCell, gridColumns, groupLines, liveSpec, readFilter, refreshLimit } from "../lib/grid-widget.js";
+import { editField, fieldView, isEditable } from "../ui/fields.js";
+import { saveField } from "../lib/save.js";
 import { choose, fieldLookup, isPageSource, parseSelection, withSelection } from "../lib/linked-widgets.js";
 import { replaceAddress } from "../lib/router.js";
 import { icon } from "../ui/icons.js";
@@ -105,6 +108,14 @@ export class DashboardPage extends HTMLElement {
   workloadTypes = [];
   /** Grid widgets' live rows (ADR-0074): one subscription per widget to its shown rows, by key. @type {Map<string, { spec: string, stop: () => void }>} */
   rowSubs = new Map();
+  /** In-place grids' paging (ADR-0103 slice 2): a page being read, or why the last one failed, by widget key. @type {Map<string, { loading: boolean, error: string | null, full: boolean }>} */
+  paging = new Map();
+  /** The grid widget whose cell editor is open: it is not redrawn under the editor; a change meanwhile waits. @type {string | null} */
+  cellEditing = null;
+  /** Grid widgets with a cell being saved: drawn again once the save answers. @type {Set<string>} */
+  cellSaving = new Set();
+  /** Grid widgets whose redraw waits for a cell editor to close. @type {Set<string>} */
+  pendingDraws = new Set();
   /** Widget keys waiting for a refresh. */
   stale = new Set();
   /** The sources' selections (ADR-0103), by source key; kept in the address (`?sel=key:value`). @type {Record<string, unknown>} */
@@ -206,6 +217,7 @@ export class DashboardPage extends HTMLElement {
   reload() {
     this.disconnectedCallback();
     this.results.clear();
+    this.paging.clear();
     this.readDays.clear();
     this.cards.clear();
     this.waitingNames.clear();
@@ -238,6 +250,11 @@ export class DashboardPage extends HTMLElement {
   /** The types a chart can count on this page: the project's (or, on the studio's page, every project type). */
   chartTypes() {
     return (this.schema?.entityTypes ?? []).filter((x) => x.projectScoped && x.enabled !== false);
+  }
+
+  /** The types a grid widget may list (ADR-0103 slice 2): every type the reader may see, studio-wide ones too. */
+  gridTypes() {
+    return (this.schema?.entityTypes ?? []).filter((x) => x.enabled !== false);
   }
 
   /** The widget editor for a new chart, added to the page's list. */
@@ -566,7 +583,9 @@ export class DashboardPage extends HTMLElement {
       if (!keys.includes(w.key) || w.read === "none") return false;
       const r = this.readOf(w);
       if (r.ok) {
-        bodies.set(w.key, r.body);
+        // An in-place grid read again keeps the rows it holds (ADR-0103 slice 2), so "Show more" is not undone.
+        const held = isInPlaceGrid(w) ? this.results.get(w.key)?.body?.records?.length : undefined;
+        bodies.set(w.key, typeof held === "number" ? { ...r.body, limit: refreshLimit(held, Number(r.body.limit) || 0) } : r.body);
         return true;
       }
       const next = { status: -1, body: r };
@@ -672,7 +691,10 @@ export class DashboardPage extends HTMLElement {
     this.selection = selection;
     replaceAddress(`${location.pathname}${withSelection(location.search, selection)}${location.hash}`);
     this.draw(source);
-    for (const key of changed) this.results.delete(key);
+    for (const key of changed) {
+      this.results.delete(key);
+      this.paging.delete(key);
+    }
     for (const w of this.widgets) if (changed.includes(w.key)) this.draw(w);
     if (!changed.length) return;
     if (this.loading) {
@@ -760,6 +782,7 @@ export class DashboardPage extends HTMLElement {
    */
   retry(w) {
     this.results.delete(w.key);
+    this.paging.delete(w.key);
     this.draw(w);
     if (this.loading) this.stale.add(w.key);
     else void this.load([w.key]);
@@ -852,6 +875,10 @@ export class DashboardPage extends HTMLElement {
   draw(w) {
     const card = this.cards.get(w.key);
     if (!card || this.dragging === w.key) return;
+    if (this.cellEditing === w.key || this.cellSaving.has(w.key)) {
+      this.pendingDraws.add(w.key);
+      return;
+    }
     if (w.read === "none") {
       card.removeAttribute("aria-busy");
       this.drawBody(w, card, null);
@@ -882,7 +909,7 @@ export class DashboardPage extends HTMLElement {
     } finally {
       this.drawing = null;
     }
-    if (w.read === "view") this.syncRows(w, r.body);
+    if (w.read === "view" || isInPlaceGrid(w)) this.syncRows(w, r.body);
   }
 
   /**
@@ -893,7 +920,8 @@ export class DashboardPage extends HTMLElement {
    * @param {any} body the `view` read's answer, or null to stop
    */
   syncRows(w, body) {
-    const spec = body ? rowsSpec(body, Intl.DateTimeFormat().resolvedOptions().timeZone) : null;
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const spec = body ? (isInPlaceGrid(w) ? this.inPlaceSpec(w, body, zone) : rowsSpec(body, zone)) : null;
     const key = spec ? JSON.stringify(spec) : "";
     const old = this.rowSubs.get(w.key);
     if (old?.spec === key) return;
@@ -913,6 +941,21 @@ export class DashboardPage extends HTMLElement {
       } else if (msg.t === "reload" || msg.t === "columns_stale") this.markStale([w.key]);
     });
     this.rowSubs.set(w.key, { spec: key, stop });
+  }
+
+  /**
+   * An in-place grid's live subscription: the filter its read ran with (the follow condition and the record composed
+   * in, the project narrowing a project-scoped type gets) cut to the rows held.
+   * @param {Widget} w
+   * @param {any} body the query's answer, with every row held
+   * @param {string} zone
+   */
+  inPlaceSpec(w, body, zone) {
+    const r = this.readOf(w);
+    const type = typeof w.type === "string" ? w.type : null;
+    if (!r.ok || !type || !Array.isArray(body?.records)) return null;
+    const scoped = (this.schema && entityType(this.schema, type)?.projectScoped) ?? true;
+    return liveSpec(type, readFilter(r.body, this.projectId, scoped), body.records, zone);
   }
 
   /**
@@ -948,7 +991,7 @@ export class DashboardPage extends HTMLElement {
       case "burndown":
         return render(card, ...this.burnChart(w, body));
       case "grid":
-        return render(card, ...this.viewGrid(w, body));
+        return render(card, ...(isInPlaceGrid(w) ? this.inPlaceGrid(w, body) : this.viewGrid(w, body)));
       case "note":
         return render(card, ...this.note(w));
       case "workload":
@@ -1961,6 +2004,244 @@ export class DashboardPage extends HTMLElement {
       ),
       open ? h("a", { class: "ct-overview__more", href: open }, body.nextCursor ? t("viewWidget.openMore") : t("viewWidget.open")) : null,
     ];
+  }
+
+  /**
+   * A grid set up in place (ADR-0103 slice 2): its columns, rows grouped by its group key, "Show more" by cursor up to
+   * what a card holds, and cells the reader may edit, saved through the main grid's path (`saveField`: versioned batch,
+   * Undo). A row's first cell opens its record; in a source, a row is chosen with its button or a tap.
+   * @param {Widget} w
+   * @param {any} body the query's answer, every row held
+   */
+  inPlaceGrid(w, body) {
+    const records = /** @type {import("../lib/grid-widget.js").GridRow[]} */ (Array.isArray(body?.records) ? body.records : []);
+    const type = this.schema && typeof w.type === "string" ? entityType(this.schema, w.type) : null;
+    if (!type || !this.schema) return this.empty(w);
+    const schema = this.schema;
+    const preview = this.previewing;
+    const columns = gridColumns(schema, type.key, w.body.columns, (f) => !preview && isEditable(f));
+    const nameField = type.displayField ? type.fields.find((f) => f.key === type.displayField) : undefined;
+    if (!columns.length && nameField) columns.push({ column: { key: nameField.key }, field: nameField, label: nameField.label, editable: false });
+    const group = Array.isArray(w.body.groupBy) && typeof w.body.groupBy[0]?.field === "string" ? /** @type {string} */ (w.body.groupBy[0].field) : null;
+    const groupColumn = group ? (columns.find((c) => c.column.key === group) ?? null) : null;
+    const paging = this.paging.get(w.key);
+    const more = body?.nextCursor ? `${records.length}+` : records.length;
+    if (!records.length) return [this.header(w, 0), h("p", { class: "ct-muted ct-overview__state" }, t("gridWidget.empty"))];
+    /** @param {any} r */
+    const href = (r) => recordHref({ type: type.key, id: r.id }, this.projectId, type, this.notesType);
+    const name = (/** @type {any} */ r) => (type.displayField ? String(r.fields[type.displayField] ?? "") : "") || `#${r.id}`;
+    const source = !preview && isPageSource(w, this.widgets);
+    /** A saved row shown at once (the delta follows). @param {any} saved */
+    const onSaved = (saved) => {
+      const res = this.results.get(w.key);
+      if (res?.status !== 200) return;
+      const next = applyRowChanges(res.body, [{ op: "upsert", id: saved.id, record: saved }]);
+      if (next.changed) this.results.set(w.key, { status: 200, body: next.answer });
+    };
+    /** @type {import("../ui/fields.js").FieldContext} */
+    const ctx = {
+      schema,
+      projectId: this.projectId,
+      // While a value is saved the cell keeps what was typed; the card is drawn again when the save answers.
+      save: async (record, field, value) => {
+        this.cellSaving.add(w.key);
+        try {
+          return await saveField(record, field, value, onSaved);
+        } finally {
+          this.cellSaving.delete(w.key);
+          this.editDone(w);
+        }
+      },
+      editStart: () => (this.cellEditing = w.key),
+      // An input that commits calls this just before it saves: the save, if one follows, draws when it answers.
+      editEnd: () => queueMicrotask(() => !this.cellSaving.has(w.key) && this.editDone(w)),
+    };
+    const readCtx = { schema, projectId: this.projectId };
+    /** @param {import("../lib/grid-widget.js").GridColumn} c @param {any} r @param {boolean} first */
+    const cell = (c, r, first) => {
+      const value = gridCell(r, c.column);
+      const cls = NUMERIC.has(c.field.type) ? "ct-num" : "";
+      if (first) return h("td", { class: cls }, h("a", { href: href(r), class: "ct-viewgrid__link" }, value === null || value === "" ? name(r) : this.cellText(c.field, value)));
+      if (!c.editable) {
+        if (c.column.path !== undefined) return h("td", { class: cls }, this.cellText(c.field, value));
+        return h("td", { class: cls }, value === null || value === undefined || value === "" ? h("span", { class: "ct-muted" }, "–") : fieldView(c.field, r, readCtx));
+      }
+      // Chips and checkboxes edit with a click or a tap, as on the main grid; other fields with a double click, Enter
+      // or F2 on the focused cell (desktop), in the main grid's inputs and pickers.
+      const inline = c.field.type === "status" || c.field.type === "enum" || c.field.type === "checkbox";
+      const view = fieldView(c.field, r, ctx);
+      if (inline) return h("td", { class: `${cls} ct-gridwidget__cell` }, view === "" ? h("span", { class: "ct-muted" }, "–") : view);
+      const td = h(
+        "td",
+        {
+          class: `${cls} ct-gridwidget__cell ct-gridwidget__cell--edit`,
+          tabindex: "0",
+          title: t("gridWidget.editHint", { field: c.label }),
+          ondblclick: () => this.editCell(td, w, c.field, r, ctx),
+          onkeydown: /** @type {EventListener} */ (
+            (e) => {
+              const k = /** @type {KeyboardEvent} */ (e);
+              if (k.target !== td || (k.key !== "Enter" && k.key !== "F2")) return;
+              k.preventDefault();
+              this.editCell(td, w, c.field, r, ctx);
+            }
+          ),
+        },
+        view === "" || value === null || value === undefined ? h("span", { class: "ct-muted" }, "–") : view,
+      );
+      return td;
+    };
+    /** @param {any} r */
+    const pickCell = (r) => {
+      const on = this.picked(w, r.id);
+      return h(
+        "td",
+        { class: "ct-viewgrid__pick" },
+        h("button", { type: "button", class: "ct-viewgrid__pick-button", "aria-pressed": String(on), "aria-label": t("linked.choose", { name: name(r) }), title: t("linked.choose", { name: name(r) }), onclick: () => this.select(w, r.id) }),
+      );
+    };
+    const span = columns.length + (source ? 1 : 0);
+    const lines = groupLines(records, groupColumn?.column ?? null, Boolean(body.nextCursor));
+    const rows = lines.map((line) => {
+      if (line.kind === "group") {
+        const c = /** @type {import("../lib/grid-widget.js").GridColumn} */ (groupColumn);
+        const text = line.value === null || line.value === "" ? t("gridWidget.noValue") : this.cellText(c.field, line.value);
+        return h(
+          "tr",
+          { class: "ct-gridwidget__group" },
+          h("th", { scope: "colgroup", colspan: String(span) }, h("span", { class: "ct-gridwidget__group-label" }, `${c.label}: `), text, " ", h("span", { class: "ct-count ct-num" }, line.more ? `${line.count}+` : String(line.count))),
+        );
+      }
+      const r = line.record;
+      const on = source && this.picked(w, r.id);
+      return h(
+        "tr",
+        {
+          class: `ct-viewgrid__row${on ? " ct-viewgrid__row--picked" : ""}`,
+          "data-id": String(r.id),
+          // In a source, a tap on the row chooses it; elsewhere the row stays still (its cells may be edited).
+          onclick: source
+            ? /** @type {EventListener} */ (
+                (e) => {
+                  if (/** @type {Element} */ (e.target).closest("a, button, input, textarea, select, .ct-gridwidget__cell--edit")) return;
+                  this.select(w, r.id);
+                }
+              )
+            : null,
+        },
+        source ? pickCell(r) : null,
+        columns.map((c, i) => cell(c, r, i === 0)),
+      );
+    });
+    const href0 = preview ? null : gridHref(w, this.projectId, { notesType: this.notesType });
+    /** @type {(HTMLElement | null)[]} */
+    const foot = [];
+    if (!preview && paging?.full) foot.push(h("p", { class: "ct-muted ct-gridwidget__note" }, t("gridWidget.full", { count: records.length }), href0 ? " " : null, href0 ? h("a", { href: href0 }, t("gridWidget.openGrid")) : null));
+    else if (!preview && body.nextCursor) {
+      if (paging?.loading) foot.push(h("p", { class: "ct-muted ct-gridwidget__note", role: "status" }, t("gridWidget.loadingMore")));
+      else
+        foot.push(
+          h(
+            "p",
+            { class: "ct-gridwidget__note" },
+            paging?.error ? h("span", { class: "ct-form__error", role: "alert" }, paging.error, " ") : null,
+            h("button", { type: "button", class: "ct-button ct-button--quiet", onclick: () => void this.showMore(w) }, paging?.error ? t("overview.retry") : t("gridWidget.more")),
+          ),
+        );
+    }
+    return [
+      this.header(w, more),
+      h(
+        "div",
+        { class: "ct-viewgrid" },
+        h(
+          "table",
+          { class: "ct-viewgrid__table ct-gridwidget" },
+          h("caption", { class: "ct-visually-hidden" }, this.titleOf(w)),
+          h(
+            "thead",
+            {},
+            h("tr", {}, source ? h("th", { scope: "col", class: "ct-viewgrid__pick" }, h("span", { class: "ct-visually-hidden" }, t("linked.chosen"))) : null, columns.map((c) => h("th", { scope: "col", class: NUMERIC.has(c.field.type) ? "ct-num" : "" }, c.label))),
+          ),
+          h("tbody", {}, rows),
+        ),
+      ),
+      ...foot,
+    ];
+  }
+
+  /**
+   * A value as text, as a grid cell shows one read-only: choices as chips, links by name.
+   * @param {import("../lib/schema.js").Field} f
+   * @param {unknown} v
+   * @returns {(string | HTMLElement)[]}
+   */
+  cellText(f, v) {
+    if (v === null || v === undefined || v === "") return [h("span", { class: "ct-muted" }, "–")];
+    if (f.type === "status" || f.type === "enum" || f.type === "multi_enum") return (Array.isArray(v) ? v : [v]).map((x) => this.chip(f, x));
+    if (f.type === "entity" || f.type === "multi_entity") return [(Array.isArray(v) ? v : [v]).map((x) => this.label(f, x).text).join(", ")];
+    return [formatValue(f, v, { linkName: (ref) => this.label(null, ref).text })];
+  }
+
+  /**
+   * Opens a cell's editor (an input in place, or a picker for links); the card is not redrawn until it closes.
+   * @param {HTMLElement} td
+   * @param {Widget} w
+   * @param {import("../lib/schema.js").Field} field
+   * @param {any} record
+   * @param {import("../ui/fields.js").FieldContext} ctx
+   */
+  editCell(td, w, field, record, ctx) {
+    if (this.previewing || td.querySelector("input, textarea")) return;
+    editField(td, field, record, ctx);
+  }
+
+  /**
+   * A cell editor closed (saved or not): the redraw that waited for it runs now.
+   * @param {Widget} w
+   */
+  editDone(w) {
+    if (this.cellEditing === w.key) this.cellEditing = null;
+    this.pendingDraws.delete(w.key);
+    this.draw(w);
+  }
+
+  /**
+   * Reads an in-place grid's next page (its last answer's cursor, the same composed read) and appends it; a card holds
+   * at most 500 rows. The rows stay drawn while it reads; a failure is said under them with Retry.
+   * @param {Widget} w
+   */
+  async showMore(w) {
+    const held = this.results.get(w.key);
+    const r = this.readOf(w);
+    if (held?.status !== 200 || !held.body?.nextCursor || !r.ok || this.paging.get(w.key)?.loading) return;
+    const answer = held.body;
+    this.paging.set(w.key, { loading: true, error: null, full: false });
+    this.draw(w);
+    const generation = this.generation;
+    try {
+      const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      const body = { ...r.body, cursor: answer.nextCursor };
+      const { results } = await api("POST", "/read-many", readManyBody([w], this.projectId, zone, new Map([[w.key, body]])));
+      if (!this.isConnected || generation !== this.generation) return;
+      const page = results?.[w.key];
+      // Read again meanwhile (a refresh, a selection): this page belongs to the old answer.
+      if (this.results.get(w.key)?.body !== answer) {
+        this.paging.delete(w.key);
+        this.draw(w);
+        return;
+      }
+      if (page?.status !== 200) this.paging.set(w.key, { loading: false, error: t(page?.status === 403 ? "overview.forbidden" : "overview.failed"), full: false });
+      else {
+        const next = appendPage(answer, page.body);
+        this.results.set(w.key, { status: 200, body: { ...answer, records: next.records, nextCursor: next.nextCursor } });
+        this.paging.set(w.key, { loading: false, error: null, full: next.full });
+      }
+    } catch (e) {
+      if (!this.isConnected || generation !== this.generation) return;
+      this.paging.set(w.key, { loading: false, error: t(errorMessageKey(e)), full: false });
+    }
+    this.draw(w);
   }
 
   /**

@@ -153,7 +153,7 @@ test("grid and note widgets (PR 4): their own settings, built in the server's sh
   const fields = [{ key: "status", type: "status", label: "Status" }];
   const start = newState([{ key: "shot", fields }]);
   // Switching to a grid keeps the chart's choices for a switch back.
-  const grid = fitState({ ...start, display: "grid" }, fields);
+  const grid = fitState({ ...start, display: "grid", source: "view" }, fields);
   assert.deepEqual(grid.groups, start.groups);
   assert.equal(problemOf(grid, fields), "viewWidget.noView");
   const chosen = { ...grid, view: 12, rows: 80, title: " Shots " };
@@ -165,7 +165,8 @@ test("grid and note widgets (PR 4): their own settings, built in the server's sh
   assert.equal(stateOf({ ...w, body: { view: 12 } }).rows, 25);
   assert.equal(isEditable(w), true);
   assert.equal(fitsEditor(w, []), true);
-  assert.equal(isEditable({ display: "grid", read: "query" }), false);
+  assert.equal(isEditable({ display: "grid", read: "query" }), true);
+  assert.equal(isEditable({ display: "grid", read: "count" }), false);
   // A note: text only, never empty.
   const note = { ...start, display: "note", text: "  " };
   assert.equal(problemOf(note, fields), "noteWidget.noText");
@@ -175,6 +176,36 @@ test("grid and note widgets (PR 4): their own settings, built in the server's sh
   assert.equal(widgetOf({ ...note, text: "x".repeat(5000) }, "n").options?.text?.length, 4000);
   assert.equal(isEditable(n), true);
   assert.equal(isEditable({ display: "note", read: "count" }), false);
+});
+
+test("a grid set up here (ADR-0103 slice 2): columns needed, its query body, read back as choices", () => {
+  const fields = [{ key: "status", type: "status", label: "Status" }];
+  const start = { ...newState([{ key: "task", fields }]), display: "grid" };
+  assert.equal(start.source, "here");
+  assert.equal(problemOf(start, fields), "gridWidget.noColumns");
+  const own = { field: "status", op: "is", value: "ip" };
+  const s = { ...start, filter: own, grid: { columns: ["name", "status"], sort: [{ field: "due", dir: /** @type {const} */ ("asc") }], group: { field: "status", dir: /** @type {const} */ ("desc") }, rows: 10 } };
+  assert.equal(problemOf(s, fields), null);
+  const w = widgetOf(s, "g", { key: "g", display: "grid", read: "view", body: { view: 3 }, grid: { x: 0, y: 0, w: 6, h: 4 } });
+  assert.deepEqual(w, {
+    key: "g",
+    display: "grid",
+    read: "query",
+    type: "task",
+    filter: own,
+    body: { type: "task", columns: ["name", "status"], filter: own, sort: [{ field: "due", dir: "asc" }], groupBy: [{ field: "status", dir: "desc" }], limit: 10 },
+    grid: { x: 0, y: 0, w: 6, h: 4 },
+  });
+  const back = stateOf(w);
+  assert.equal(back.source, "here");
+  assert.deepEqual(back.filter, own);
+  assert.deepEqual(back.grid, s.grid);
+  assert.equal(fitsEditor(w, fields), true);
+  // The record's link goes into both filters, as for charts.
+  const lookup = typesLookup([{ key: "task", fields: [{ key: "entity", type: "entity", targets: ["shot"] }] }]);
+  const linked = withLinks(w, { follow: null, context: "entity" }, lookup);
+  assert.deepEqual(linked.body.filter, { and: [own, { field: "entity", op: "is", value: { context: "record" } }] });
+  assert.deepEqual(linked.filter, linked.body.filter);
 });
 
 test("a workload heatmap (PR 4): weeks, a start from this week, a group", () => {
