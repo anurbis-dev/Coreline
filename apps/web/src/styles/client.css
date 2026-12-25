@@ -59,6 +59,139 @@ ct-client-app {
   white-space: nowrap;
 }
 
+/* Notifications (ADR-0100): a header button with the unread count, and a panel under it. */
+.ct-client-notices {
+  position: relative;
+}
+
+.ct-client-notices__button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ct-space-2);
+  white-space: nowrap;
+}
+
+.ct-client-notices__badge {
+  min-width: 1.25rem;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--ct-accent);
+  color: #fff;
+  font-size: var(--ct-text-sm);
+  line-height: 1.25rem;
+  text-align: center;
+}
+
+.ct-client-notices__panel {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + var(--ct-space-2));
+  right: 0;
+  width: min(24rem, calc(100vw - 2 * var(--ct-space-3)));
+  max-height: min(28rem, 70vh);
+  overflow: auto;
+  box-sizing: border-box;
+  padding: var(--ct-space-3);
+  border: 1px solid var(--ct-border);
+  border-radius: 8px;
+  background: var(--ct-surface);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 40%);
+}
+
+.ct-client-notices__panel[hidden] {
+  display: none;
+}
+
+.ct-client-notices__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--ct-space-3);
+  margin-bottom: var(--ct-space-2);
+}
+
+.ct-client-notices__title {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.ct-client-notices__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ct-client-notices__item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--ct-space-2);
+  border-radius: 6px;
+  color: inherit;
+  text-decoration: none;
+}
+
+.ct-client-notices__item:hover,
+.ct-client-notices__item:focus-visible {
+  background: var(--ct-border);
+}
+
+.ct-client-notices__item--unread .ct-client-notices__text {
+  font-weight: 600;
+}
+
+.ct-client-notices__when {
+  color: var(--ct-muted);
+  font-size: var(--ct-text-sm);
+}
+
+@media (max-width: 600px) {
+  .ct-client-notices__label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
+
+  .ct-client-notices__button::before {
+    content: "";
+    width: 1rem;
+    height: 1rem;
+    background: currentcolor;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 22a2 2 0 0 0 2-2h-4a2 2 0 0 0 2 2zm6-6V11a6 6 0 0 0-5-5.9V4a1 1 0 0 0-2 0v1.1A6 6 0 0 0 6 11v5l-2 2v1h16v-1z'/%3E%3C/svg%3E") center / contain no-repeat;
+  }
+
+  .ct-client-notices__panel {
+    position: fixed;
+    top: 3.5rem;
+    right: var(--ct-space-3);
+    left: var(--ct-space-3);
+    width: auto;
+  }
+}
+
+/* The live channel's state (ADR-0098 slice 5): hidden while live. */
+.ct-client__live {
+  overflow: hidden;
+  padding: 2px var(--ct-space-2);
+  border: 1px solid var(--ct-border);
+  border-radius: 999px;
+  color: var(--ct-muted);
+  font-size: var(--ct-text-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ct-client__live[hidden] {
+  display: none;
+}
+
+.ct-client__live--offline {
+  border-color: var(--ct-hl-orange);
+  color: var(--ct-hl-orange);
+}
+
 .ct-client__who {
   overflow: hidden;
   max-width: 14rem;

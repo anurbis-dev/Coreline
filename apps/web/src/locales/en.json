@@ -3645,6 +3645,31 @@
   "client.signOut": "Sign out",
   "client.signingOut": "Signing out…",
   "client.retry": "Try again",
+  "client.notices.button": "Notifications",
+  "client.notices.title": "Notifications",
+  "client.notices.unread": {
+    "one": "Notifications: {count} unread",
+    "other": "Notifications: {count} unread"
+  },
+  "client.notices.loading": "Loading notifications…",
+  "client.notices.loadFailed": "Notifications could not be loaded. Try again.",
+  "client.notices.empty": "Nothing new yet. You will see here when the studio adds work for you or replies to you.",
+  "client.notices.markAll": "Mark all as read",
+  "client.notices.marking": "Marking…",
+  "client.notices.itemsAdded": {
+    "one": "{count} new {items} in {list}",
+    "other": "{count} new {items} in {list}"
+  },
+  "client.notices.studioReply": {
+    "one": "The studio replied on {item}",
+    "other": "The studio replied {count} times on {item}"
+  },
+  "client.live.connecting": "Connecting…",
+  "client.live.connectingTitle": "Connecting for live updates. The page shows what was read when it opened.",
+  "client.live.reconnecting": "Reconnecting…",
+  "client.live.reconnectingTitle": "The live connection dropped. Trying again; nothing you see is lost.",
+  "client.live.offline": "Offline",
+  "client.live.offlineTitle": "No connection to the studio's server. This page keeps what it shows and updates by itself when the connection is back.",
   "client.toHome": "Back to your reviews",
   "client.toSignIn": "Go to sign-in",
   "client.loadFailedTitle": "Could not open the review site",

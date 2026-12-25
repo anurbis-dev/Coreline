@@ -316,6 +316,57 @@ export class FeedbackService {
     return { decision: d ? decision : null, notes: n ? notes : null, drawings: !!(n?.attachment && this.files) };
   }
 
+  /**
+   * Of these notes, each with the item it is about, the ones the client's thread shows now: the item shared with the
+   * client and live, the note in the thread of one of the client's groups that share it (or of all), still about the
+   * item and client-visible. The same rules as `clientFeedback`, in a few queries whatever the count (ADR-0100).
+   */
+  async clientVisibleNotes(schema: LoadedSchema, sharing: ResolvedSharing, scope: ClientScope, notes: Array<{ item: EntityRef; note: number }>, db: pg.Pool | pg.ClientBase = this.pool): Promise<Set<number>> {
+    const out = new Set<number>();
+    const n = sharing.notes;
+    if (!n) return out;
+    const groups = new Map<string, Set<number>>();
+    for (const x of notes) {
+      const k = `${x.item.type}:${x.item.id}`;
+      if (!groups.has(k)) groups.set(k, new Set(itemGroups(scope, sharing, x.item.type, x.item.id)));
+    }
+    const wanted = notes.filter((x) => groups.get(`${x.item.type}:${x.item.id}`)!.size);
+    if (!wanted.length) return out;
+    const live = new Set<string>();
+    const byType = new Map<string, number[]>();
+    for (const x of wanted) byType.set(x.item.type, [...(byType.get(x.item.type) ?? []), x.item.id]);
+    for (const [type, all] of byType) {
+      const ids = [...new Set(all)];
+      for (let i = 0; i < ids.length; i += 500) {
+        const page = ids.slice(i, i + 500);
+        const res = await queryRecords(db, schema, { type, filter: { field: "id", op: "in", value: page }, limit: page.length });
+        for (const rec of res.records) if (rec.projectId !== null) live.add(`${type}:${rec.id}`);
+      }
+    }
+    const noteIds = [...new Set(wanted.filter((x) => live.has(`${x.item.type}:${x.item.id}`)).map((x) => x.note))];
+    if (!noteIds.length) return out;
+    // The thread row: which item and group the note belongs to.
+    const threads = new Map<number, { item: string; group: number | null }>();
+    const r = await db.query("SELECT note_id, item_type, item_id, group_id FROM client_notes WHERE note_type = $1 AND note_id = ANY($2::bigint[])", [n.type, noteIds]);
+    for (const x of r.rows) threads.set(Number(x.note_id), { item: `${x.item_type}:${Number(x.item_id)}`, group: x.group_id === null ? null : Number(x.group_id) });
+    const inThread = wanted.filter((x) => {
+      const k = `${x.item.type}:${x.item.id}`;
+      const t = threads.get(x.note);
+      return live.has(k) && t && t.item === k && (t.group === null || groups.get(k)!.has(t.group));
+    });
+    const check = [...new Set(inThread.map((x) => x.note))];
+    for (let i = 0; i < check.length; i += 500) {
+      const page = check.slice(i, i + 500);
+      const res = await queryRecords(db, schema, { type: n.type, filter: { field: "id", op: "in", value: page }, limit: page.length });
+      for (const rec of res.records) {
+        const anchor = rec.fields[n.anchor] as EntityRef | null;
+        if (rec.fields[n.audience] !== n.client || !anchor || threads.get(rec.id)?.item !== `${anchor.type}:${Number(anchor.id)}`) continue;
+        out.add(rec.id);
+      }
+    }
+    return out;
+  }
+
   private async groupMembers(groups: number[]): Promise<Set<number>> {
     const r = await this.pool.query("SELECT DISTINCT user_id FROM client_group_members WHERE group_id = ANY($1::bigint[])", [groups]);
     return new Set(r.rows.map((x) => Number(x.user_id)));

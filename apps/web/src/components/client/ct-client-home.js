@@ -1,11 +1,13 @@
 // The client's home (ADR-0098): per project, what the studio shared (playlists by default), newest share first, as
-// cards with a cover, the name, how many items and when it was shared. GET /api/client/home.
+// cards with a cover, the name, how many items and when it was shared. GET /api/client/home, then live over the client
+// channel (slice 5): a playlist shared or unshared meanwhile appears or leaves without a reload.
 
 import { t } from "../../i18n/index.js";
 import { api, errorMessageKey } from "../../lib/api.js";
 import { clientHref, recordName, shownFields } from "../../lib/client-site.js";
 import { h, render } from "../../lib/dom.js";
 import { formatDateTime } from "../../lib/format.js";
+import { clientLive } from "../../lib/client-live.js";
 import { stateCard, waitLabel } from "./ct-client-app.js";
 
 /**
@@ -27,12 +29,22 @@ export function pictureBox(picture, className) {
 }
 
 export class CtClientHome extends HTMLElement {
+  /** @type {{ stop: () => void } | null} */
+  live = null;
+
   connectedCallback() {
     document.title = t("client.siteName");
     void this.load();
   }
 
+  disconnectedCallback() {
+    this.live?.stop();
+    this.live = null;
+  }
+
   async load() {
+    this.live?.stop();
+    this.live = null;
     render(this, waitLabel(t("app.loading")));
     /** @type {any} */
     let home;
@@ -52,6 +64,20 @@ export class CtClientHome extends HTMLElement {
       return;
     }
     if (!this.isConnected) return;
+    this.draw(home);
+    this.live = clientLive.subscribe({ view: "home" }, home, (fresh) => this.draw(fresh));
+  }
+
+  /** Draws the home; again with each change from the client channel. @param {any} home */
+  draw(home) {
+    // A redraw keeps the card that had focus focused (a keyboard user is not sent back to the top).
+    const focused = document.activeElement instanceof HTMLElement && this.contains(document.activeElement) ? document.activeElement.getAttribute("href") : null;
+    this.drawPage(home);
+    if (focused) /** @type {HTMLElement | null} */ (this.querySelector(`a[href="${CSS.escape(focused)}"]`))?.focus();
+  }
+
+  /** @param {any} home */
+  drawPage(home) {
     const projects = /** @type {any[]} */ (home.projects ?? []).filter((p) => (p.shared ?? []).length > 0);
     const greeting = h("div", { class: "ct-client__intro" }, h("h1", { class: "ct-client__page-title", tabindex: "-1" }, t("client.homeTitle")), h("p", { class: "ct-client__muted" }, t("client.homeSubtitle", { name: home.user?.name ?? "" })));
     if (!projects.length) {

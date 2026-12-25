@@ -20,6 +20,8 @@ import { unreadCount } from "../notifications/notifications.ts";
 import { parseNotice, visibleMarks } from "../people/marks.ts";
 import type { FileService } from "../files/files.ts";
 import { DeckRouter } from "./decks.ts";
+import { CLIENT_CHANNEL_PATH, ClientChannel } from "./client-channel.ts";
+import { CLIENT_NOTIFY_CHANNEL } from "../clients/notifications.ts";
 import { loadRows, loadShots, resolveTarget, reviewIdOf, ReviewError, REVIEW_EVENT, shotViews, splitRows, type SeqRange, type Target } from "../review/review.ts";
 
 export const MAX_CATCH_UP_EVENTS = 10_000;
@@ -161,11 +163,22 @@ export class RealtimeHub {
   private closed = false;
   private recheckTimer: NodeJS.Timeout | null = null;
   readonly decks: DeckRouter;
+  /** Client accounts' own channel (ADR-0098, slice 5), fed by this hub's event pump in the same order. */
+  readonly clients: ClientChannel;
   private readonly stopPresence: () => void;
 
   constructor(deps: HubDeps) {
     this.deps = deps;
     this.decks = deps.decks ?? new DeckRouter();
+    this.clients = new ClientChannel({
+      pool: deps.pool,
+      schemas: deps.schemas,
+      auth: deps.auth,
+      perms: deps.perms,
+      ...(deps.files ? { files: deps.files } : {}),
+      serialize: (fn) => this.serialize(fn),
+      lastSeq: () => this.lastSeq,
+    });
     // A Deck came online or went offline: every connection of its user hears it, as a delta by device.
     this.stopPresence = this.decks.onPresence((userId, change) => {
       for (const conn of this.conns) if (conn.user.id === userId) send(conn, { t: "decks", ...change });
@@ -182,6 +195,10 @@ export class RealtimeHub {
       if (n.channel === "notifications") void this.serialize(() => this.pushUnread(n.payload ?? "*")).catch(() => {});
       else if (n.channel === "personal") void this.serialize(() => this.pushMark(n.payload)).catch(() => {});
       else if (n.channel === "files") this.fileReady(Number(n.payload));
+      else if (n.channel === CLIENT_NOTIFY_CHANNEL) {
+        const users = (n.payload ?? "").split(",").map(Number).filter((x) => Number.isSafeInteger(x) && x > 0);
+        this.clients.scheduleUnread(users);
+      }
       else this.schedulePump();
     });
     this.listener.on("error", () => {
@@ -191,11 +208,13 @@ export class RealtimeHub {
     await this.listener.query("LISTEN notifications");
     await this.listener.query("LISTEN files");
     await this.listener.query("LISTEN personal");
-    this.recheckTimer = setInterval(() => void this.serialize(() => this.recheckSessions()).catch(() => {}), RECHECK_MS);
+    await this.listener.query(`LISTEN ${CLIENT_NOTIFY_CHANNEL}`);
+    this.recheckTimer = setInterval(() => void this.serialize(async () => (await this.recheckSessions(), await this.clients.recheckSessions(), await this.clients.resign())).catch(() => {}), RECHECK_MS);
     this.recheckTimer.unref();
     server.on("upgrade", (req, socket, head) => {
-      if (new URL(req.url ?? "/", "http://x").pathname !== "/api/ws") return;
-      this.upgrade(req, socket, head).catch(() => socket.destroy());
+      const path = new URL(req.url ?? "/", "http://x").pathname;
+      if (path === CLIENT_CHANNEL_PATH) this.clients.upgrade(req, socket, head).catch(() => socket.destroy());
+      else if (path === "/api/ws") this.upgrade(req, socket, head).catch(() => socket.destroy());
     });
   }
 
@@ -205,16 +224,17 @@ export class RealtimeHub {
     if (this.recheckTimer) clearInterval(this.recheckTimer);
     for (const c of this.conns) c.ws.terminate();
     this.conns.clear();
+    this.clients.stop();
     await this.chain.catch(() => {});
     await this.listener?.end().catch(() => {});
     this.wss.close();
   }
 
   /** Number of open connections and subscriptions, for monitoring and tests. */
-  stats(): { connections: number; subscriptions: number; lastSeq: number } {
+  stats(): { connections: number; subscriptions: number; lastSeq: number; clients: { connections: number; subscriptions: number } } {
     let subscriptions = 0;
     for (const c of this.conns) subscriptions += c.subs.size + c.reviews.size;
-    return { connections: this.conns.size, subscriptions, lastSeq: this.lastSeq };
+    return { connections: this.conns.size, subscriptions, lastSeq: this.lastSeq, clients: this.clients.stats() };
   }
 
   // --- Connections -----------------------------------------------------------------------------
@@ -233,8 +253,8 @@ export class RealtimeHub {
       socket.end("HTTP/1.1 401 Unauthorized\r\n\r\n");
       return;
     }
-    // A session that must set a new password first gets no live data (ADR-0054), nor does a client account until its
-    // own channel exists (ADR-0098, slice 5): studio realtime, Decks and agent sync are studio tools.
+    // A session that must set a new password first gets no live data (ADR-0054), nor does a client account here: it has
+    // its own channel (ADR-0098, slice 5); studio realtime, Decks and agent sync are studio tools.
     if (authenticated.passwordChangeRequired || authenticated.user.kind === "client") {
       socket.end("HTTP/1.1 403 Forbidden\r\n\r\n");
       return;
@@ -545,6 +565,7 @@ export class RealtimeHub {
   private async filesReady(): Promise<void> {
     const files = [...this.readyFiles].map(String);
     this.readyFiles.clear();
+    if (files.length) await this.clients.refreshPictures().catch((e: unknown) => console.error("client channel: pictures", e));
     if (!files.length || !this.conns.size) return;
     const schema = await this.deps.schemas.get();
     const holders = new Map<string, Set<number>>();
@@ -742,6 +763,8 @@ export class RealtimeHub {
       // After the delta, so a client refreshing columns already holds the new rows.
       for (const m of stale) this.notifyStale(conn, m.sub, m.kind, m.types, m.ids);
     }
+    // Client sockets after studio ones; a failure there must not stop the studio's pump.
+    await this.clients.batch(events, lastSeq).catch((e: unknown) => console.error("client channel: batch", e));
     this.lastSeq = lastSeq;
   }
 

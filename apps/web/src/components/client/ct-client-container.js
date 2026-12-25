@@ -1,6 +1,7 @@
 // One shared container, a playlist by default (ADR-0098): its name and description, then its items in list order with
 // thumbnails and the fields the studio shares; each opens the player. GET /api/client/containers/:type/:id.
-// The list is read when the page opens (realtime for clients is slice 5).
+// The list is read when the page opens, then kept live over the client channel (slice 5): items added, removed or
+// edited by the studio show without a reload, and an unshared list says so.
 
 import { t } from "../../i18n/index.js";
 import { api, ApiError, errorMessageKey } from "../../lib/api.js";
@@ -9,6 +10,7 @@ import { h, render } from "../../lib/dom.js";
 import { stateCard, waitLabel } from "./ct-client-app.js";
 import { currentClient, onClientChange } from "./client-session.js";
 import { pictureBox } from "./ct-client-home.js";
+import { clientLive } from "../../lib/client-live.js";
 
 /** A container read this recently is reused when stepping between its items (its thumbnails' URLs last hours). */
 const CONTAINER_REUSE_MS = 60_000;
@@ -44,6 +46,21 @@ export async function readContainer(type, id) {
 }
 
 /**
+ * Remembers a container as the client channel changed it, so the player opened from the list starts from the latest.
+ * @param {string} type
+ * @param {number} id
+ * @param {any} data
+ */
+export function rememberContainer(type, id, data) {
+  lastContainer = { key: cacheKey(type, id), at: Date.now(), data };
+}
+
+/** Forgets a container that is no longer shared. @param {string} type @param {number} id */
+export function forgetContainer(type, id) {
+  if (lastContainer?.key === cacheKey(type, id)) lastContainer = null;
+}
+
+/**
  * The container as this account read it within the last minute, or null.
  * @param {string} type
  * @param {number} id
@@ -67,12 +84,21 @@ export function trail(data) {
 export class CtClientContainer extends HTMLElement {
   /** @type {{ type?: string, id?: number }} */
   params = {};
+  /** @type {{ stop: () => void } | null} */
+  live = null;
 
   connectedCallback() {
     void this.load();
   }
 
+  disconnectedCallback() {
+    this.live?.stop();
+    this.live = null;
+  }
+
   async load() {
+    this.live?.stop();
+    this.live = null;
     const { type, id } = this.params;
     if (!type || !id) return this.showNotShared();
     render(this, waitLabel(t("app.loading")));
@@ -95,7 +121,39 @@ export class CtClientContainer extends HTMLElement {
     }
     if (!this.isConnected) return;
     if (!data) return this.showNotShared();
+    this.draw(type, id, data);
+    this.live = clientLive.subscribe(
+      { view: "container", type, id },
+      data,
+      (fresh) => {
+        rememberContainer(type, id, fresh);
+        this.draw(type, id, fresh);
+      },
+      () => {
+        forgetContainer(type, id);
+        this.showNotShared();
+      },
+    );
+  }
 
+  /**
+   * Draws the list; again with each change from the client channel, keeping the focused item focused.
+   * @param {string} type
+   * @param {number} id
+   * @param {any} data
+   */
+  draw(type, id, data) {
+    const focused = document.activeElement instanceof HTMLElement && this.contains(document.activeElement) ? document.activeElement.getAttribute("href") : null;
+    this.drawPage(type, id, data);
+    if (focused) /** @type {HTMLElement | null} */ (this.querySelector(`a[href="${CSS.escape(focused)}"]`))?.focus();
+  }
+
+  /**
+   * @param {string} type
+   * @param {number} id
+   * @param {any} data
+   */
+  drawPage(type, id, data) {
     const name = recordName(data.types, type, data.container);
     document.title = `${name} · ${t("client.siteName")}`;
     const items = /** @type {any[]} */ (data.items ?? []);
