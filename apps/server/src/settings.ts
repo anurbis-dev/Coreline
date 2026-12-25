@@ -11,7 +11,7 @@ import { isMoneyModel, type MoneyModel } from "./money/model.ts";
 import { EMPTY_FEEDS, isFeedSetting, type FeedSetting } from "./data/feed-rules.ts";
 import { EMPTY_OVERVIEW, isOverview, MAX_WIDGETS, type OverviewSetting } from "./api/overview.ts";
 import { CHANNEL_RE, SEMVER_RE } from "./deck/release-files.ts";
-import { holidaySet, isHolidayList, MAX_HOLIDAYS, type Holiday, type HolidaySet } from "@coreline/shared";
+import { holidaySet, isEmbedHostList, isHolidayList, MAX_EMBED_HOSTS, MAX_HOLIDAYS, type Holiday, type HolidaySet } from "@coreline/shared";
 import { isVideoPreset, isVideoSize, VIDEO_PRESETS, VIDEO_SIZES } from "./files/media-settings.ts";
 
 const GiB = 1024 ** 3;
@@ -153,6 +153,9 @@ export const SETTINGS = {
     check: isFeedSetting,
     hint: '{ "types": { "<type>": { "notes"?, "lifecycle"?, "statuses"?, "fields"?: "all"|[keys], "cascades"?, "related"?: { "<type>"|"*": { "lifecycle"?, "statuses"?, "fields"?, "cascades"? } } } }, "projects": { "<id>": { "<type>": rule } } }',
   },
+  // Hosts a dashboard's web page widget may embed (ADR-0103 slice 4); the web page's CSP `frame-src` allows the same.
+  // Changed one host at a time through /api/embed-hosts (or here as a whole list).
+  "ui.embedHosts": { default: [] as string[], check: isEmbedHostList, hint: `up to ${MAX_EMBED_HOSTS} distinct hosts in lower case: "host", "host:port" or "*.domain"` },
   // Studio holidays (ADR-0071 amendment "holidays"): days off on top of weekends, for the Gantt's working days, task
   // moves by working days and workload capacity. A yearly holiday comes back on the same month and day.
   "calendar.holidays": { default: [] as Holiday[], check: isHolidayList, hint: `up to ${MAX_HOLIDAYS} { "date": "YYYY-MM-DD", "name", "yearly"?: boolean } with distinct dates` },
@@ -165,7 +168,7 @@ export const SETTINGS = {
 } satisfies Record<string, Spec>;
 
 /** Settings every signed-in user may read, because screens are drawn from them (ADR-0045, ADR-0048). */
-export const PUBLIC_SETTINGS = ["ui.projectNav", "ui.filterSections", "tasks.model", "ui.overview", "workload.model", "calendar.holidays", "money.model"] as const satisfies readonly SettingKey[];
+export const PUBLIC_SETTINGS = ["ui.projectNav", "ui.filterSections", "tasks.model", "ui.overview", "workload.model", "calendar.holidays", "money.model", "ui.embedHosts"] as const satisfies readonly SettingKey[];
 
 export type SettingKey = keyof typeof SETTINGS;
 export type Settings = { [K in SettingKey]: (typeof SETTINGS)[K]["default"] };

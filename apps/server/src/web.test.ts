@@ -138,3 +138,23 @@ test("serves the shared package's browser modules with their types stripped", as
     assert.equal((await app.inject({ method: "GET", url })).statusCode, 404, url);
   }
 });
+
+test("frame-src lists the web page widgets' allowed hosts on the app's page only, and a change is a new ETag (ADR-0103 slice 4)", async () => {
+  assert.doesNotMatch((await app.inject({ method: "GET", url: "/" })).headers["content-security-policy"] as string, /frame-src/);
+  let hosts = ["https://wiki.example.com", "https://*.grafana.net"];
+  const framed = buildApp({ checkDatabase: async () => {}, version: "test", webRoot: root, webFrameSources: async () => hosts });
+  const first = await framed.inject({ method: "GET", url: "/projects/1" });
+  const csp = first.headers["content-security-policy"] as string;
+  assert.match(csp, /frame-src 'self' https:\/\/wiki\.example\.com https:\/\/\*\.grafana\.net; frame-ancestors 'none'/);
+  // The client review site frames nothing.
+  assert.doesNotMatch((await framed.inject({ method: "GET", url: "/client" })).headers["content-security-policy"] as string, /frame-src/);
+  const etag = first.headers.etag as string;
+  assert.equal((await framed.inject({ method: "GET", url: "/", headers: { "if-none-match": etag } })).statusCode, 304);
+  hosts = ["https://wiki.example.com"];
+  const changed = await framed.inject({ method: "GET", url: "/", headers: { "if-none-match": etag } });
+  assert.equal(changed.statusCode, 200);
+  assert.doesNotMatch(changed.headers["content-security-policy"] as string, /grafana/);
+  // A failed read frames nothing more.
+  const failing = buildApp({ checkDatabase: async () => {}, version: "test", webRoot: root, webFrameSources: async () => Promise.reject(new Error("db down")) });
+  assert.doesNotMatch((await failing.inject({ method: "GET", url: "/" })).headers["content-security-policy"] as string, /frame-src/);
+});

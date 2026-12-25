@@ -6,7 +6,7 @@ import { dirname } from "node:path";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { WebSocket } from "ws";
-import { parseTree, treeNodeCondition, addDays, addWorkdaysTo, dayNumber, LINK_KINDS, linkHolds, PLAIN_TERM, termsById, type Span, withTerm, type LinkKind, availablePlugins, holidaySet, edlRows, enabledPlugins, joinAll, joinPause, parseCsv, parseEdl, PathError, pauseAt, shiftWorkdays, splitAt, type DayRange, type SoftwareDef, type SplitDates, widgetReadBody, linkedReadBody, typesLookup, type LinkWidget, type FieldInfo, parseDuration as parseDurationText, openTab, tabsOf, addTab, renameTab, removeTab, moveTab, moveWidgetToTab, TabEditError, type TabbedDefinition } from "@coreline/shared";
+import { parseTree, treeNodeCondition, addDays, addWorkdaysTo, dayNumber, LINK_KINDS, linkHolds, PLAIN_TERM, termsById, type Span, withTerm, type LinkKind, availablePlugins, holidaySet, edlRows, enabledPlugins, joinAll, joinPause, parseCsv, parseEdl, PathError, pauseAt, shiftWorkdays, splitAt, type DayRange, type SoftwareDef, type SplitDates, widgetReadBody, linkedReadBody, webPageState, fillEmbedUrl, embedTokens, isFieldToken, hostAllowed, type RecordRef, typesLookup, type LinkWidget, type FieldInfo, parseDuration as parseDurationText, openTab, tabsOf, addTab, renameTab, removeTab, moveTab, moveWidgetToTab, TabEditError, type TabbedDefinition } from "@coreline/shared";
 import { envVar, makeFolders, nextWorkFile, publishFile, TargetExistsError, type ApiCall } from "@coreline/shared/node";
 
 export const EXIT = { ok: 0, usage: 1, auth: 2, notFound: 3, conflict: 4, invalid: 5, server: 6 } as const;
@@ -173,6 +173,8 @@ Dashboards   dashboards list --project ID | --studio [--context TYPE]   (ADR-007
              dashboards nav [--project ID]             (your pins and landing dashboard there; no project: the top bar)
              dashboards pin ID [--project ID] [--position N] | dashboards unpin ID [--project ID]   (project_dashboards ability)
              dashboards slots [--project ID]           (every pin and default there; no project: the studio's)
+             dashboards embed-hosts [list] | embed-hosts add HOST | embed-hosts remove HOST   (hosts web page widgets may
+                  embed, ADR-0103 slice 4; HOST: host, host:port or *.domain; administrators change the list)
              dashboards default set ID [--project ID] [--role KEY] | dashboards default clear [--project ID] [--role KEY]
              read-many FILE|-                          ({ "requests": [{ "key", "read": query|count|aggregate|group-counts|columns|activity|members|view|workload, "body" }] })
 Journal      journal [--actor LOGIN|ID] [--type T [--id N]] [--project ID] [--op OP] [--from ISO] [--to ISO]
@@ -1201,6 +1203,32 @@ async function dashboards(rest: string[], io: Io): Promise<unknown> {
         if (r.ok) requests.push({ key: w.key, read: w.read, body: values.cursor ? { ...r.body, cursor: values.cursor } : r.body });
         else waiting[w.key] = r.wait === "selection" ? { waiting: "selection", source: r.source } : { waiting: "record" };
       }
+      // Web page widgets (ADR-0103 slice 4) read nothing: their address, filled as the web client fills it, and whether
+      // its host is on the studio's allow-list.
+      const webs = widgets.filter((x) => x.display === "web" && (!only || x.key === only.key));
+      if (webs.length) {
+        const hosts = ((await api.call("GET", "/api/embed-hosts")) as { hosts: string[] }).hosts;
+        const fieldsOf = async (ref: RecordRef | null, keys: string[]) => {
+          if (!ref || !keys.length) return {};
+          const r = (await api.call("POST", "/api/query", { type: ref.type, filter: { field: "id", op: "in", value: [ref.id] }, limit: 1 })) as { records: Array<{ fields: Record<string, unknown> }> };
+          return r.records[0]?.fields ?? {};
+        };
+        for (const w of webs) {
+          const state = webPageState(w, { widgets, selection, record, fieldOf });
+          if (!state.ok) {
+            waiting[w.key] = state.wait === "selection" ? { waiting: "selection", source: state.source } : { waiting: "record" };
+            continue;
+          }
+          const url = String(w.options?.url ?? "");
+          const want = (scope: string) => embedTokens(url).filter((t) => t.scope === scope && isFieldToken(t)).map((t) => t.key);
+          const filled = fillEmbedUrl(url, {
+            record: state.record ? { ...state.record, fields: await fieldsOf(state.record, want("record")) } : null,
+            project: typeof where === "number" ? where : null,
+            selection: state.selection ? { ...state.selection, fields: await fieldsOf(state.selection, want("selection")) } : null,
+          });
+          waiting[w.key] = filled.ok ? { url: filled.url, allowed: hostAllowed(filled.url, hosts) } : { missing: `{${filled.missing.scope}.${filled.missing.key}}` };
+        }
+      }
       const opened = open.tab ? { tab: open.tab.key } : {};
       if (!requests.length) return { ...d, ...opened, data: waiting };
       const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -1208,6 +1236,13 @@ async function dashboards(rest: string[], io: Io): Promise<unknown> {
         results: Record<string, unknown>;
       };
       return { ...d, ...opened, data: { ...waiting, ...results } };
+    }
+    case "embed-hosts": {
+      const [action = "list", host] = positionals;
+      if (action === "list") return api.call("GET", "/api/embed-hosts");
+      if (action === "add" && host) return api.call("POST", "/api/embed-hosts", { host });
+      if (action === "remove" && host) return api.call("DELETE", `/api/embed-hosts/${enc(host)}`);
+      throw new CliError(EXIT.usage, "dashboards embed-hosts [list] | dashboards embed-hosts add HOST | dashboards embed-hosts remove HOST");
     }
     case "tabs": {
       const [id] = need(positionals, 1, "dashboards tabs ID");

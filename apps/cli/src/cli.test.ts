@@ -1395,6 +1395,31 @@ describe("coreline tasks on the starter setup (ADR-0059)", { skip: skipWithoutDb
     assert.deepEqual((await cli(["dashboards", "list", "--studio"])).dashboards, []);
   });
 
+  test("dashboards: web pages, the allow-list, activity and a record's fields (ADR-0103 slice 4)", async () => {
+    assert.deepEqual(await cli(["dashboards", "embed-hosts"]), { hosts: [] });
+    assert.deepEqual(await cli(["dashboards", "embed-hosts", "add", "https://Wiki.example.com/x"]), { hosts: ["wiki.example.com"], added: true });
+    const grid = { key: "tasks", display: "grid", read: "query", type: "task", body: { type: "task", columns: ["name"], sort: [{ field: "name" }] } };
+    const web = { key: "wiki", display: "web", read: "none", body: {}, options: { url: "https://wiki.example.com/p/{project.id}/t/{selection.name}" }, follow: { source: "tasks", path: "" } };
+    const other = { key: "other", display: "web", read: "none", body: {}, options: { url: "https://elsewhere.example.com/" } };
+    const feed = { key: "feed", display: "activity", read: "activity", body: { types: ["task"], limit: 5 }, follow: { source: "tasks", path: "" } };
+    const info = { key: "info", display: "fields", read: "query", type: "task", body: { type: "task", limit: 1 }, options: { fields: ["name", "status"] }, follow: { source: "tasks", path: "" } };
+    const file = join(dir, "web.json");
+    await writeFile(file, JSON.stringify({ widgets: [grid, web, other, feed, info] }));
+    const d = await cli(["dashboards", "create", "--name", "Web", "--project", String(ids.project), file]);
+    const waits = await cli(["dashboards", "show", String(d.id), "--data"]);
+    assert.deepEqual([waits.data.wiki, waits.data.feed, waits.data.info], [{ waiting: "selection", source: "tasks" }, { waiting: "selection", source: "tasks" }, { waiting: "selection", source: "tasks" }]);
+    assert.deepEqual(waits.data.other, { url: "https://elsewhere.example.com/", allowed: false });
+    const task = waits.data.tasks.body.records[0] as { id: number; fields: { name: string } };
+    const picked = await cli(["dashboards", "show", String(d.id), "--data", "--sel", `tasks:${task.id}`]);
+    assert.deepEqual(picked.data.wiki, { url: `https://wiki.example.com/p/${ids.project}/t/${encodeURIComponent(task.fields.name)}`, allowed: true });
+    assert.equal(picked.data.feed.status, 200, JSON.stringify(picked.data.feed));
+    assert.ok(picked.data.feed.body.events.every((e: { type: string; id: number }) => e.type === "task" && e.id === task.id));
+    assert.deepEqual(picked.data.info.body.records.map((r: { id: number }) => r.id), [task.id]);
+    assert.deepEqual(await cli(["dashboards", "embed-hosts", "remove", "wiki.example.com"]), { hosts: [] });
+    await assert.rejects(cli(["dashboards", "embed-hosts", "remove", "wiki.example.com"]), /not on the list/);
+    assert.equal((await cli(["dashboards", "delete", String(d.id)])).deleted, d.id);
+  });
+
   test("dashboards: tabs, pins and default dashboards (ADR-0103 slice 3)", async () => {
     const chart = { key: "by_status", display: "bar", read: "aggregate", type: "task", body: { type: "task", groupBy: ["status"], aggregates: [{ op: "count" }] } };
     const kpi = { key: "count", display: "kpi", read: "aggregate", type: "task", body: { type: "task", aggregates: [{ op: "count" }] } };

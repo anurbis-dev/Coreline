@@ -5,8 +5,29 @@
 import type pg from "pg";
 import type { Access } from "../auth/permissions.ts";
 import { appendEvents, inTransaction, notifyEvents } from "../journal.ts";
-import { findField, FOLLOW_READS, MAX_TAB_WIDGETS, MAX_TABS, tabsOf, tabsProblem, type DashboardTab, isInPlaceGrid, isSource, usesContext, validateFilter, walkLinkPath, type FieldLookup } from "@coreline/shared";
-import { gridProblem, isWidget, widgetVisible, withStandIn, type Widget } from "../api/overview.ts";
+import {
+  embedTemplateProblem,
+  embedTokens,
+  embedUsesSelection,
+  findField,
+  FOLLOW_READS,
+  followsRecord,
+  hasContext,
+  isFieldToken,
+  isRowSource,
+  MAX_TAB_WIDGETS,
+  MAX_TABS,
+  tabsOf,
+  tabsProblem,
+  type DashboardTab,
+  isInPlaceGrid,
+  isSource,
+  usesContext,
+  validateFilter,
+  walkLinkPath,
+  type FieldLookup,
+} from "@coreline/shared";
+import { gridProblem, isWidget, MAX_RECORD_FIELDS, readerWidget, widgetVisible, withStandIn, type Widget } from "../api/overview.ts";
 import { ViewError } from "./views.ts";
 
 export const SCOPES = ["project", "studio"] as const;
@@ -91,6 +112,12 @@ export function checkDefinition(d: unknown, access: Access): DashboardDefinition
   const keys = new Set<string>();
   widgets.forEach((w, i) => {
     const key = (w as { key?: unknown } | null)?.key;
+    // A web page's address gets its own reason (ADR-0103 slice 4).
+    const display = (w as { display?: unknown } | null)?.display;
+    if (display === "web") {
+      const problem = embedTemplateProblem((w as { options?: { url?: unknown } }).options?.url);
+      if (problem) throw new ViewError(400, `widget ${i + 1}${typeof key === "string" ? ` ("${key}")` : ""}: ${problem}`);
+    }
     if (!isWidget(w)) throw new ViewError(400, `widget ${i + 1}${typeof key === "string" ? ` ("${key}")` : ""} is not a valid widget (ADR-0062, ADR-0074)`);
     if (keys.has(w.key)) throw new ViewError(400, `widget key "${w.key}" is used twice`);
     keys.add(w.key);
@@ -141,11 +168,25 @@ function checkLinks(widgets: Widget[], context: string | null, access: Access): 
       const problem = gridProblem(access.schema, (withStandIn(w, context) ?? w).body);
       if (problem) throw new ViewError(400, `widget "${w.key}": ${problem}`);
     }
+    checkRecordWidget(w, context, access);
     const f = w.follow;
-    if (!f) continue;
+    if (!f) {
+      if (w.display === "web" && embedUsesSelection(w.options?.url)) throw new ViewError(400, `widget "${w.key}": its address has a {selection.…} token, so it must follow a grid or a strip of media`);
+      if (w.display === "fields" && !hasContext(w.body.filter)) throw new ViewError(400, `widget "${w.key}" shows one record's fields: it must follow a grid or a strip of media, or show this page's record ({ "field": "id", "op": "is", "value": { "context": "record" } })`);
+      continue;
+    }
     const source = byKey.get(f.source);
     if (!source) throw new ViewError(400, `widget "${w.key}" follows "${f.source}", which is not a widget of this dashboard`);
-    if (!isSource(source)) throw new ViewError(400, `widget "${w.key}" follows "${f.source}", which cannot be a source (a grid, or a bar or pie chart with one grouping)`);
+    if (!isSource(source)) throw new ViewError(400, `widget "${w.key}" follows "${f.source}", which cannot be a source (a grid, a strip of media, or a bar or pie chart with one grouping)`);
+    // A web page, an activity feed and a record's fields follow the selected record itself (ADR-0103 slice 4).
+    if (followsRecord(w)) {
+      if (!isRowSource(source)) throw new ViewError(400, `widget "${w.key}" follows "${f.source}": a ${w.display} widget follows a grid or a strip of media (a selected record), not a chart`);
+      if (f.path !== "") throw new ViewError(400, `widget "${w.key}" follows "${f.source}" through "${f.path}": a ${w.display} widget shows the selected record itself (path "")`);
+      if (w.display === "fields" && w.type !== source.type) throw new ViewError(400, `widget "${w.key}" shows ${String(w.type)} fields but follows "${f.source}", a list of ${String(source.type)}`);
+      if (w.display === "activity" && w.body.of === "record") throw new ViewError(400, `widget "${w.key}" reads both the selected record and this page's record; choose one`);
+      if (w.display === "web") for (const t of embedTokens(String(w.options?.url))) if (t.scope === "selection" && isFieldToken(t) && !fieldOf(String(source.type), t.key)) throw new ViewError(400, `widget "${w.key}": {selection.${t.key}} is not a field of ${String(source.type)}`);
+      continue;
+    }
     if (typeof w.type !== "string" || !(FOLLOW_READS as readonly string[]).includes(w.read))
       throw new ViewError(400, `widget "${w.key}" cannot follow another: it needs a type and a read that takes a filter (${FOLLOW_READS.join(", ")})`);
     const seen = new Set([w.key]);
@@ -156,7 +197,33 @@ function checkLinks(widgets: Widget[], context: string | null, access: Access): 
     const end = walkLinkPath(fieldOf, w.type, f.path);
     if (!end.ok) throw new ViewError(400, `widget "${w.key}" follows "${f.source}" through "${f.path}": ${end.error}`);
     if (end.to !== source.type) throw new ViewError(400, `widget "${w.key}" follows "${f.source}" through "${f.path}", which leads to "${end.to}", not "${source.type}"`);
-    if (end.multi && source.display !== "grid") throw new ViewError(400, `widget "${w.key}" follows the chart "${f.source}" through a link to several records; a chart's segment needs single links`);
+    if (end.multi && !isRowSource(source)) throw new ViewError(400, `widget "${w.key}" follows the chart "${f.source}" through a link to several records; a chart's segment needs single links`);
+  }
+}
+
+/**
+ * The slice 4 widgets' own checks on save (ADR-0103), as the saver: a web page's `{record.<field>}` tokens are fields of
+ * the context type; an activity feed's types are types; a record's fields are own fields of its type.
+ */
+function checkRecordWidget(w: Widget, context: string | null, access: Access): void {
+  const schema = access.schema;
+  if (w.display === "web") {
+    for (const t of embedTokens(String(w.options?.url)))
+      if (t.scope === "record" && isFieldToken(t) && context && !schema.types.get(context)?.fields.has(t.key)) throw new ViewError(400, `widget "${w.key}": {record.${t.key}} is not a field of ${context}`);
+  }
+  if (w.display === "activity") {
+    const unknown = ((w.body.types ?? []) as string[]).filter((t) => !schema.types.has(t));
+    if (unknown.length) throw new ViewError(400, `widget "${w.key}": unknown entity type ${unknown.map((t) => `"${t}"`).join(", ")}`);
+  }
+  if (w.display === "fields") {
+    const type = schema.types.get(String(w.type));
+    if (!type) throw new ViewError(400, `widget "${w.key}": unknown entity type "${String(w.type)}"`);
+    const unknown = ((w.options?.fields ?? []) as string[]).filter((k) => !type.fields.has(k));
+    if (unknown.length) throw new ViewError(400, `widget "${w.key}": unknown field ${unknown.map((k) => `"${k}"`).join(", ")} on "${type.key}"`);
+    if (w.body.filter !== undefined && w.body.filter !== null && !hasContext(w.body.filter)) {
+      const r = validateFilter(w.body.filter, schema.schema, type.key);
+      if (!r.ok) throw new ViewError(400, `widget "${w.key}" body.filter: ${r.errors[0]?.message ?? "invalid"}`);
+    }
   }
 }
 
@@ -174,6 +241,13 @@ export function readerDefinition(d: unknown, access: Access): DashboardDefinitio
     const next = kept.filter((w) => {
       if (!w.follow) return true;
       const source = keys.get(w.follow.source);
+      // A record follower (ADR-0103 slice 4) needs its row source; a web page's selection tokens name its fields.
+      if (followsRecord(w)) {
+        if (!source || !isRowSource(source) || w.follow.path !== "") return false;
+        if (w.display === "fields" && w.type !== source.type) return false;
+        if (w.display === "web") return embedTokens(String(w.options?.url)).every((t) => t.scope !== "selection" || !isFieldToken(t) || fieldOf(String(source.type), t.key) !== undefined);
+        return true;
+      }
       const end = typeof w.type === "string" ? walkLinkPath(fieldOf, w.type, w.follow.path) : null;
       return source !== undefined && end?.ok === true && end.to === source.type;
     });
@@ -192,6 +266,7 @@ export function readerDefinition(d: unknown, access: Access): DashboardDefinitio
     const placed = new Set(tabs.flatMap((t) => t.widgets));
     kept = kept.filter((w) => placed.has(w.key));
   }
+  kept = kept.map((w) => readerWidget(access, w));
   return { widgets: kept, ...(context && access.schema.types.has(context) ? { context: { type: context } } : {}), ...(tabs.length ? { tabs } : {}) };
 }
 
@@ -439,6 +514,9 @@ export async function updateDashboard(ctx: DashboardContext, access: Access, id:
         const problem = stored.tabs ? tabsProblem(stored.tabs, stored.widgets) : stored.widgets.length > MAX_DASHBOARD_WIDGETS ? `at most ${MAX_DASHBOARD_WIDGETS} widgets per dashboard` : null;
         if (problem) throw new ViewError(400, `${problem} (${hidden.length} widgets you cannot see are kept)`);
       }
+      // A record's fields widget was sent without the fields hidden from the saver (ADR-0103 slice 4): they stay.
+      const storedByKey = new Map(((row.definition?.widgets ?? []) as Widget[]).map((w) => [w.key, w]));
+      stored = { ...stored, widgets: stored.widgets.map((w) => keepHiddenFields(w, storedByKey.get(w.key), access)) };
     }
     if (patch.roles !== undefined) {
       const ids = await roleIds(c, access, row.scope, after.project, patch.roles, before.roles);
@@ -471,4 +549,16 @@ export async function deleteDashboard(ctx: DashboardContext, access: Access, id:
       dashboard: [{ name: row.name, scope: row.scope, project: row.project_id === null ? null : Number(row.project_id), visibility: row.visibility, roles: row.role_keys ?? [], definition: row.definition }, null],
     });
   });
+}
+
+/**
+ * A record's fields widget as saved, with the fields its stored version lists that the saver may not see put back at
+ * the end (ADR-0103 slice 4): they were cut from what the saver got, not removed by them.
+ */
+function keepHiddenFields(w: Widget, was: Widget | undefined, access: Access): Widget {
+  if (w.display !== "fields" || was?.display !== "fields" || was.type !== w.type || !Array.isArray(w.options?.fields) || !Array.isArray(was.options?.fields)) return w;
+  const visible = access.schema.types.get(String(w.type))?.fields;
+  const hidden = (was.options.fields as string[]).filter((k) => !visible?.has(k) && !(w.options!.fields as string[]).includes(k));
+  if (!hidden.length) return w;
+  return { ...w, options: { ...w.options, fields: [...(w.options.fields as string[]), ...hidden].slice(0, MAX_RECORD_FIELDS) } };
 }
