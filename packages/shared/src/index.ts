@@ -15,6 +15,7 @@ export * from "./csv.ts";
 export * from "./calendar.ts";
 export * from "./schedule.ts";
 export * from "./widgets.ts";
+export * from "./dashboard-tabs.ts";
 export * from "./money.ts";
 export * from "./duration.ts";
 export * from "./client-live.ts";
