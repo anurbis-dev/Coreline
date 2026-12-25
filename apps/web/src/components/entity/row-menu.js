@@ -22,6 +22,7 @@ import { canAddToList } from "./add-to-list.js";
 import { canTrash } from "../../lib/trash.js";
 import { moveToTrash } from "./trash-actions.js";
 import { editableFields, openEditDialog } from "./edit-dialog.js";
+import { canSendToClient, MAX_SEND, openSendToClient } from "./send-to-client.js";
 
 /**
  * @typedef {import("../ct-grid.js").CtGrid} Page
@@ -123,6 +124,16 @@ export function rowMenuItems(page, id, fieldKey) {
   /** @type {MenuItem[]} */
   const actions = [];
   if (canAddToList(schema, type.key, page.projectId)) actions.push({ label: t("rowMenu.addToList"), onSelect: () => page.addToList() });
+  // Shares the selected containers (playlists) with client groups of their projects (ADR-0098); administrators only.
+  if (type.projectScoped && canSendToClient(type.key)) {
+    actions.push({
+      label: t("clients.sendAction"),
+      icon: "people",
+      disabled: count > MAX_SEND,
+      ...(count > MAX_SEND ? { hint: t("batch.tooMany", { max: MAX_SEND }) } : {}),
+      onSelect: () => void openSendToClient(sendables(page, ids), type.labelPlural),
+    });
+  }
   if (page.templates?.length) {
     const busy = ids.every((x) => page.applying.has(x));
     actions.push({
@@ -172,6 +183,24 @@ export function rowMenuItems(page, id, fieldKey) {
   const display = type.fields.find((f) => f.key === type.displayField);
   const title = one ? (record && display ? fieldText(schema, display, record.fields[display.key]) : "") || `${type.label} #${id}` : t("rowMenu.title", { count, type: type.labelPlural || type.label });
   return [{ heading: title }, ...groups.flatMap((g, i) => (i ? [{ separator: true }, ...g] : g))];
+}
+
+/**
+ * The selected records as "Send to client" takes them: with their project and name. Rows no longer in the view are
+ * left out (their project is not known here).
+ * @param {Page} page
+ * @param {number[]} ids
+ */
+export function sendables(page, ids) {
+  const type = /** @type {NonNullable<Page["type"]>} */ (page.type);
+  const display = type.fields.find((f) => f.key === type.displayField);
+  return ids.flatMap((id) => {
+    const r = page.view?.records.get(id);
+    const projectId = page.projectId ?? r?.projectId ?? null;
+    if (!r || projectId === null) return [];
+    const label = (page.schema && display ? fieldText(page.schema, display, r.fields[display.key]) : "") || `${type.label} #${id}`;
+    return [{ type: type.key, id, projectId, label }];
+  });
 }
 
 /**
