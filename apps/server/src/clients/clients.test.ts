@@ -411,6 +411,29 @@ describe("client review site", { skip: skipWithoutDb }, () => {
     await call("admin", "PATCH", "/api/settings", { "client.sharing": null });
   });
 
+  test("the admin list of what is on a project's client site follows the scope, field switches included", async () => {
+    const listed = async () => (await call("admin", "GET", `/api/admin/client-site?project=${ids.moon}`)).body.containers.map((c: { type: string; id: number }) => [c.type, c.id]);
+    assert.deepEqual(await listed(), [["playlist", ids.shared]]);
+    assert.equal((await call("ann", "GET", `/api/admin/client-site?project=${ids.moon}`)).status, 403);
+    // The flag switched off in the project: nobody there can see or clear it, so nothing there is on the site.
+    assert.equal((await call("admin", "PUT", `/api/projects/${ids.moon}/fields`, { fields: { "playlist.client_review": false } })).status, 200);
+    assert.deepEqual(await listed(), []);
+    assert.equal((await call("acme", "GET", `/api/client/containers/playlist/${ids.shared}`)).status, 404);
+    assert.equal((await call("admin", "PUT", `/api/projects/${ids.moon}/fields`, { fields: { "playlist.client_review": null } })).status, 200);
+    assert.deepEqual(await listed(), [["playlist", ids.shared]]);
+    assert.equal((await call("acme", "GET", `/api/client/containers/playlist/${ids.shared}`)).status, 200);
+  });
+
+  test("a copy of a playlist on the client site starts off it", async () => {
+    const r = await call("admin", "POST", "/api/bulk/duplicate", { type: "playlist", ids: [ids.shared] });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    const copy = await record("playlist", r.body.ids[0]);
+    assert.notEqual(copy.fields.client_review, true);
+    assert.deepEqual(copy.fields.versions, (await record("playlist", ids.shared!)).fields.versions, "the list is copied");
+    assert.ok(!(await call("acme", "GET", "/api/client/home")).body.projects[0].shared.some((c: { id: number }) => c.id === copy.id));
+    await trash("playlist", copy.id, "delete");
+  });
+
   test("removing a member or unticking the box takes effect at the next request", async () => {
     assert.equal((await onSite(ids.shared!, false)).status, 200);
     assert.equal((await call("acme", "GET", `/api/client/containers/playlist/${ids.shared}`)).status, 404);
@@ -552,10 +575,11 @@ describe("client review migration", { skip: skipWithoutDb }, () => {
         { op: "create", type: "playlist", fields: { project: { type: "project", ref: "m" }, code: "Shared, in the Trash" } },
         { op: "create", type: "playlist", fields: { project: { type: "project", ref: "m" }, code: "Not shared" } },
         { op: "create", type: "playlist", fields: { project: { type: "project", ref: "s" }, code: "Sun, shared by a Moon group" } },
+        { op: "create", type: "playlist", fields: { project: { type: "project", ref: "m" }, code: "Shared with A only" } },
       ]);
-      const [moon, sun, twice, trashed, plain, foreign] = made.records.map((r) => r!.id);
+      const [moon, sun, twice, trashed, plain, foreign, partial] = made.records.map((r) => r!.id);
       await applyBatch(db.pool, s, boss, [{ op: "delete", type: "playlist", id: trashed!, version: 1 }]);
-      first = { moon: moon!, sun: sun!, twice: twice!, trashed: trashed!, plain: plain!, foreign: foreign! };
+      first = { moon: moon!, sun: sun!, twice: twice!, trashed: trashed!, plain: plain!, foreign: foreign!, partial: partial! };
       const client = await db.pool.query("INSERT INTO users (login, name, kind) VALUES ('acme', 'Acme', 'client') RETURNING id");
       const acme = Number(client.rows[0].id);
       const groups = await db.pool.query("INSERT INTO client_groups (project_id, name) VALUES ($1, 'A'), ($1, 'B') RETURNING id", [moon]);
@@ -564,8 +588,8 @@ describe("client review migration", { skip: skipWithoutDb }, () => {
       await db.pool.query(
         `INSERT INTO client_shares (group_id, entity_type, entity_id, shared_by, shared_at) VALUES
            ($1, 'playlist', $3, $5, now() - interval '2 days'), ($2, 'playlist', $3, $6, now() - interval '1 day'),
-           ($1, 'playlist', $4, $5, now()), ($1, 'playlist', $7, $5, now())`,
-        [ga, gb, twice, trashed, boss, other, foreign],
+           ($1, 'playlist', $4, $5, now()), ($2, 'playlist', $4, $5, now()), ($1, 'playlist', $7, $5, now()), ($1, 'playlist', $8, $5, now())`,
+        [ga, gb, twice, trashed, boss, other, foreign, partial],
       );
       await db.pool.query("INSERT INTO settings (key, value) VALUES ('client.sharing', $1)", [
         JSON.stringify({ containers: [{ type: "playlist", items: "versions", fields: ["code"] }], items: { version: { fields: ["code"] } }, project: { fields: ["name"] } }),
@@ -590,11 +614,14 @@ describe("client review migration", { skip: skipWithoutDb }, () => {
       assert.equal(await value(first.trashed!), true, "in the Trash: a restore brings it back to the site");
       assert.notEqual(await value(first.plain!), true);
       assert.notEqual(await value(first.foreign!), true, "a share by another project's group never counted");
+      assert.notEqual(await value(first.partial!), true, "shared with only some groups of its project: never shown to the others");
       // Journaled: the field as a schema event, each record by whoever shared it first, the setting; nothing rewritten.
-      const events = (await db.pool.query("SELECT tx_seq, actor_id, entity_type, entity_id, op, changes, source FROM events WHERE seq > $1 ORDER BY seq", [before])).rows;
+      const events = (await db.pool.query("SELECT tx_seq, created_at, actor_id, entity_type, entity_id, op, changes, source FROM events WHERE seq > $1 ORDER BY seq", [before])).rows;
       assert.deepEqual(events.map((e) => [e.entity_type, e.op, e.source]), [["_schema", "schema", "migration"], ["playlist", "update", "migration"], ["playlist", "update", "migration"], ["_settings", "update", "migration"]]);
       assert.deepEqual(events[1].changes, { client_review: [false, true] });
       assert.deepEqual([Number(events[1].entity_id), Number(events[1].actor_id)], [first.twice, boss]);
+      const firstShared = new Date((await db.pool.query("SELECT now() - interval '2 days' AS t")).rows[0].t);
+      assert.ok(Math.abs(new Date(events[1].created_at).getTime() - firstShared.getTime()) < 60_000, "dated when it was first shared");
       assert.equal(Number(events[1].tx_seq), Number(events[2].tx_seq));
       assert.equal(events[3].changes["client.sharing"][1].containers[0].flag, "client_review");
       assert.equal((await db.pool.query("SELECT count(*)::int AS n FROM events WHERE seq <= $1", [before])).rows[0].n, history);
@@ -606,6 +633,7 @@ describe("client review migration", { skip: skipWithoutDb }, () => {
       const scope = await loadClientScope(db.pool, after, resolveSharing(after, (await loadSettings(db.pool))["client.sharing"]), acme);
       assert.deepEqual(scope.containers.map((x) => x.id), [first.twice]);
       assert.deepEqual(scope.containers[0]!.groups, [ga]);
+      assert.equal(new Date(scope.containers[0]!.sharedAt).getTime(), new Date(events[1].created_at).getTime(), "the client site keeps the first share's date");
     } finally {
       await rm(dir, { recursive: true, force: true });
       await db.drop();

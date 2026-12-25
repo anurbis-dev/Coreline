@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { clientReadable, containerCandidates, flagCandidates, inviteState, isContainer, onSiteFilter, readableKeys, sharingSetting } from "./clients.js";
+import { clientReadable, containerCandidates, flagCandidates, inviteState, isContainer, readableKeys, sharingSetting } from "./clients.js";
 
 const NOW = Date.parse("2026-12-25T12:00:00Z");
 
@@ -25,11 +25,6 @@ test("an account's invite state: deactivated, link waiting, signed in, or a new 
   const off = account({ invite: { expiresAt: "2026-12-26T00:00:00Z" } });
   off.user.active = false;
   assert.equal(inviteState(off, NOW), "deactivated");
-});
-
-test("the containers on a project's client site: the flag on, in that project", () => {
-  const c = { type: "playlist", items: "versions", itemType: "version", flag: "client_review", fields: [] };
-  assert.deepEqual(onSiteFilter(c, 10), { and: [{ field: "project", op: "is", value: { type: "project", id: 10 } }, { field: "client_review", op: "is", value: true }] });
 });
 
 test("a type is a container when the resolved setting lists it", () => {

@@ -5,7 +5,7 @@
 // only its hash, so a lost link is replaced by a new one, never shown again.
 
 import { t } from "../i18n/index.js";
-import { api } from "../lib/api.js";
+import { api, ApiError } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
 import { confirmAction, errorText, formSection, openForm } from "../lib/form.js";
 import { formatDateTime } from "../lib/format.js";
@@ -18,7 +18,6 @@ import {
   forgetClientSharing,
   inviteState,
   loadClientSharing,
-  onSiteFilter,
   readableFields,
   readableKeys,
   sharingSetting,
@@ -356,28 +355,32 @@ async function drawGroupList(el, projects, schema, state, changed) {
 const ON_SITE_LIMIT = 50;
 
 /**
- * Per container type of the setting, the project's records on the client site now (flag on, live), by name. A type
- * whose read fails says so on its own line, so one bad type never hides the rest.
+ * Per container type of the setting, the project's records on the client site now, as the server's scope counts them
+ * (live, flag on, flag field used in the project), by name. A type whose names cannot be read says so on its own line,
+ * so one bad type never hides the rest.
  * @param {Schema} schema
  * @param {number} project
  * @returns {Promise<OnSiteList[]>}
  */
 async function containersOnSite(schema, project) {
-  const sharing = await loadClientSharing();
+  const [sharing, site] = await Promise.all([loadClientSharing(), api("GET", `/admin/client-site?project=${project}`)]);
+  const onSite = /** @type {{ containers: { type: string, id: number }[] }} */ (site).containers;
   return Promise.all(
     sharing.containers.map(async (c) => {
       const type = entityType(schema, c.type);
       const label = type?.labelPlural ?? c.type;
+      const ids = onSite.filter((x) => x.type === c.type).map((x) => x.id);
+      const shown = ids.slice(0, ON_SITE_LIMIT);
       try {
-        const found = await api("POST", "/query", { type: c.type, filter: onSiteFilter(c, project), sort: [{ field: "id", dir: "asc" }], limit: ON_SITE_LIMIT + 1 });
         const display = type?.displayField ?? null;
-        const rows = /** @type {{ id: number, fields: Record<string, unknown> }[]} */ (found.records);
+        const found = shown.length ? await api("POST", "/query", { type: c.type, filter: { field: "id", op: "in", value: shown }, limit: shown.length }) : { records: [] };
+        const names = new Map(/** @type {{ id: number, fields: Record<string, unknown> }[]} */ (found.records).map((r) => [r.id, String((display && r.fields[display]) || `#${r.id}`)]));
         return {
           type: c.type,
           label,
           flagLabel: type?.fields.find((f) => f.key === c.flag)?.label ?? c.flag,
-          records: rows.slice(0, ON_SITE_LIMIT).map((r) => ({ id: r.id, name: String((display && r.fields[display]) || `#${r.id}`) })),
-          more: rows.length > ON_SITE_LIMIT,
+          records: shown.map((id) => ({ id, name: names.get(id) ?? `#${id}` })),
+          more: ids.length > ON_SITE_LIMIT,
         };
       } catch (error) {
         return { type: c.type, label, error };
@@ -543,10 +546,9 @@ async function editSharing(schema) {
   const draft = {
     containers: stored.containers
       .filter((c) => candidates.some((x) => x.type.key === c.type && x.field.key === c.items) && flagCandidates(typeOf(c.type)).length > 0)
-      .map((c) => {
-        const flags = flagCandidates(typeOf(c.type));
-        return { ...c, flag: flags.some((f) => f.key === c.flag) ? c.flag : /** @type {import("../lib/schema.js").Field} */ (flags[0]).key, fields: readableKeys(c.fields, typeOf(c.type)) };
-      }),
+      // A stored flag that no longer qualifies is kept and shown as a problem: the administrator picks another field,
+      // never an arbitrary checkbox in its place.
+      .map((c) => ({ ...c, fields: readableKeys(c.fields, typeOf(c.type)) })),
     // The decision field and client notes (ADR-0099) are not edited here: kept as stored while they resolve against the
     // schema, dropped when they do not (a server set up before `client_status` existed), so the setting can still be saved.
     items: Object.fromEntries(
@@ -613,7 +615,7 @@ async function editSharing(schema) {
               ? h(
                   "div",
                   { class: "ct-clients__nested" },
-                  flags.length > 1
+                  flags.length > 1 || !flags.some((f) => f.key === on.flag)
                     ? h(
                         "label",
                         { class: "ct-clients__flag" },
@@ -627,8 +629,10 @@ async function editSharing(schema) {
                               draw();
                             },
                           },
+                          flags.some((f) => f.key === on.flag) ? null : h("option", { value: on.flag, selected: true, disabled: true }, t("clients.flagChoose")),
                           flags.map((f) => h("option", { value: f.key, selected: f.key === on.flag }, f.label)),
                         ),
+                        flags.some((f) => f.key === on.flag) ? null : h("span", { class: "ct-form__error", role: "alert" }, t("clients.flagGone", { field: on.flag })),
                       )
                     : h("p", { class: "ct-form__hint ct-muted" }, t("clients.flagIs", { type: c.type.label, field: flags[0]?.label ?? on.flag })),
                   h("p", { class: "ct-form__hint ct-muted" }, t("clients.fieldsOf", { type: c.type.label })),
@@ -653,6 +657,8 @@ async function editSharing(schema) {
     keepEdits: { dirty: () => JSON.stringify(sharingSetting(draft, schema)) !== start },
     fields: [{ key: "editor", label: t("clients.whatClientsSee"), type: "rows", element: body, read: () => null }],
     submit: async () => {
+      const unset = draft.containers.find((c) => !flagCandidates(typeOf(c.type)).some((f) => f.key === c.flag));
+      if (unset) throw new ApiError(400, "invalid", t("clients.flagMissing", { type: typeOf(unset.type)?.label ?? unset.type }));
       await api("PATCH", "/settings", { [SHARING]: sharingSetting(draft, schema) });
       forgetClientSharing();
     },

@@ -44,6 +44,7 @@ export interface OnSiteContainer {
   spec: ResolvedContainer;
   record: StoredRecord;
   projectId: number;
+  /** When the flag was last turned on; the record's creation time when not asked for (`sharedAt: false`). */
   sharedAt: string;
 }
 
@@ -62,8 +63,16 @@ function flagSql(type: EntityTypeMeta, flag: string): string | null {
  * The live containers on the client site in the given projects, per configured container type: flag on, in one of the
  * projects, and the flag field used in that project (a field switched off in a project shows nothing there, because
  * nobody there can see or clear it). Ordered by when they were put on the site, then by type and id.
+ * `sharedAt` reads the journal (one indexed lookup per container); paths that do not show it leave it off.
  */
-export async function containersOnSite(db: pg.Pool | pg.ClientBase, schema: LoadedSchema, sharing: ResolvedSharing, projects: readonly number[], only?: { type: string; id: number }): Promise<OnSiteContainer[]> {
+export async function containersOnSite(
+  db: pg.Pool | pg.ClientBase,
+  schema: LoadedSchema,
+  sharing: ResolvedSharing,
+  projects: readonly number[],
+  opts: { only?: { type: string; id: number }; sharedAt?: boolean } = {},
+): Promise<OnSiteContainer[]> {
+  const only = opts.only;
   const out: OnSiteContainer[] = [];
   if (!projects.length) return out;
   for (const spec of sharing.containers.values()) {
@@ -80,17 +89,17 @@ export async function containersOnSite(db: pg.Pool | pg.ClientBase, schema: Load
       .filter((rec) => rec.projectId !== null && schema.enabledIn(rec.projectId, type.key) && schema.fieldEnabledIn(rec.projectId, type.key, spec.flag));
     if (!live.length) continue;
     // When the flag last changed (it is on now, so that change turned it on); a record created with it on has its
-    // create event, which lists every field set.
+    // create event, which lists every field set. Per container, newest first on events_entity, stopping at the first.
     const at = new Map<number, string>();
     const ids = live.map((x) => x.id);
-    for (let i = 0; i < ids.length; i += IN_CHUNK) {
+    for (let i = 0; opts.sharedAt && i < ids.length; i += IN_CHUNK) {
       const ev = await db.query(
-        `SELECT DISTINCT ON (entity_id) entity_id, created_at FROM events
-         WHERE entity_type = $1 AND entity_id = ANY($2::bigint[]) AND op IN ('create', 'update') AND changes ? $3
-         ORDER BY entity_id, seq DESC`,
+        `SELECT x.id, e.created_at FROM unnest($2::bigint[]) AS x(id)
+         CROSS JOIN LATERAL (SELECT created_at FROM events WHERE entity_type = $1 AND entity_id = x.id AND op IN ('create', 'update') AND changes ? $3
+                             ORDER BY seq DESC LIMIT 1) e`,
         [type.key, ids.slice(i, i + IN_CHUNK), spec.flag],
       );
-      for (const e of ev.rows) at.set(Number(e.entity_id), new Date(e.created_at).toISOString());
+      for (const e of ev.rows) at.set(Number(e.id), new Date(e.created_at).toISOString());
     }
     for (const rec of live) out.push({ spec, record: rec, projectId: rec.projectId!, sharedAt: at.get(rec.id) ?? new Date(rec.createdAt).toISOString() });
   }
@@ -125,7 +134,7 @@ export async function loadClientScope(db: pg.Pool | pg.ClientBase, schema: Loade
   const containers: SharedContainer[] = [];
   if (!groups.length || !sharing.containers.size) return { groups, containers, rows, projects };
 
-  const onSite = await containersOnSite(db, schema, sharing, projects);
+  const onSite = await containersOnSite(db, schema, sharing, projects, { sharedAt: true });
   const itemWanted = new Map<string, Set<number>>();
   const pending: Array<{ c: SharedContainer; itemType: string; listed: number[] }> = [];
   for (const o of onSite) {

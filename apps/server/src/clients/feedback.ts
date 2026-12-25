@@ -13,7 +13,7 @@ import { applyBatch, type WriteOp, type WriteResult } from "../data/write.ts";
 import { queryRecords } from "../data/query.ts";
 import type { NewEvent } from "../journal.ts";
 import type { ResolvedNotes, ResolvedSharing } from "./config.ts";
-import { clientFeedbackAccess, containersOnSite, listedItems, type ClientScope } from "./access.ts";
+import { clientFeedbackAccess, containersOnSite, listedItems, type ClientScope, type OnSiteContainer } from "./access.ts";
 
 /** Journal entity type of a note joining a client thread (entity = the note). */
 export const CLIENT_NOTE_EVENT = "_client_note";
@@ -278,9 +278,15 @@ export class FeedbackService {
    * The client groups that see the item now: every client group of the item's project, when a container on the client
    * site there lists it (the rules of loadClientScope, so the studio is never told about a share no client sees).
    */
-  async sharedWith(schema: LoadedSchema, sharing: ResolvedSharing, type: string, id: number, projectId: number | null): Promise<Array<{ id: number; name: string }>> {
+  async sharedWith(schema: LoadedSchema, sharing: ResolvedSharing, type: string, id: number, projectId: number | null, known?: Map<number, OnSiteContainer[]>): Promise<Array<{ id: number; name: string }>> {
     if (projectId === null || ![...sharing.containers.values()].some((c) => c.itemType === type)) return [];
-    const onSite = (await containersOnSite(this.pool, schema, sharing, [projectId])).filter((c) => c.spec.itemType === type);
+    // `known` caches a project's containers across the items of one summary (containerFeedback).
+    let all = known?.get(projectId);
+    if (!all) {
+      all = await containersOnSite(this.pool, schema, sharing, [projectId]);
+      known?.set(projectId, all);
+    }
+    const onSite = all.filter((c) => c.spec.itemType === type);
     if (!onSite.some((c) => listedItems(c).includes(id))) return [];
     return this.projectGroups(projectId);
   }
@@ -295,11 +301,11 @@ export class FeedbackService {
   }
 
   /** The feedback on an item as a studio reader sees it: every client thread note their rules let them read. */
-  async studioFeedback(schema: LoadedSchema, sharing: ResolvedSharing, access: Access, type: string, id: number) {
+  async studioFeedback(schema: LoadedSchema, sharing: ResolvedSharing, access: Access, type: string, id: number, known?: Map<number, OnSiteContainer[]>) {
     const rec = await readItem(this.pool, schema, type, id, access);
     if (!rec) throw new FeedbackError(404, "not_found", `${type} ${id} does not exist`);
     if (!sharing.items.has(type)) return { enabled: false as const };
-    const groups = await this.sharedWith(schema, sharing, type, id, rec.projectId);
+    const groups = await this.sharedWith(schema, sharing, type, id, rec.projectId, known);
     const groupName = new Map(groups.map((g) => [g.id, g.name]));
     const d = sharing.decisions.get(type);
     let decision: unknown = null;
@@ -382,15 +388,16 @@ export class FeedbackService {
     const list = Array.isArray(rec.fields[spec.items]) ? (rec.fields[spec.items] as EntityRef[]) : [];
     const items = [];
     const refs = list.filter((ref) => ref && ref.type === spec.itemType).slice(0, MAX_CONTAINER_ITEMS);
+    const known = new Map<number, OnSiteContainer[]>();
     for (const ref of refs) {
       try {
-        items.push({ type: ref.type, id: Number(ref.id), ...(await this.studioFeedback(schema, sharing, access, ref.type, Number(ref.id))) });
+        items.push({ type: ref.type, id: Number(ref.id), ...(await this.studioFeedback(schema, sharing, access, ref.type, Number(ref.id), known)) });
       } catch (e) {
         if (!(e instanceof FeedbackError && e.status === 404)) throw e;
       }
     }
     // Every client group of its project sees it while it is on the client site.
-    const onSite = rec.projectId !== null && (await containersOnSite(this.pool, schema, sharing, [rec.projectId], { type, id })).length > 0;
+    const onSite = rec.projectId !== null && (await containersOnSite(this.pool, schema, sharing, [rec.projectId], { only: { type, id } })).length > 0;
     const sharedWith = onSite ? await this.projectGroups(rec.projectId!) : [];
     return { container: { type, id }, truncated: refs.length < list.filter((ref) => ref && ref.type === spec.itemType).length, sharedWith, items };
   }

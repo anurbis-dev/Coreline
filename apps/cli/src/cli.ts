@@ -190,8 +190,9 @@ Admin        users list | users add LOGIN --name N [--email E] [--password-stdin
 Clients      clients list | clients create LOGIN --name N [--email E]   (ADR-0098; a client account and its one-time invite link)
              clients invite LOGIN|ID   (a new link; the earlier one stops working) | clients revoke LOGIN|ID   (deactivates, ends sessions)
              clients sharing   (what clients may see: shareable types, their client site flag and fields, from the client.sharing setting)
-             clients site TYPE ID [--off]   (ticks or unticks a container's client site flag, e.g. a playlist's "Show on client site": every
-                                             client group of its project sees it and its versions; with your own field permissions)
+             clients site TYPE ID [--off]   (administrators: ticks or unticks a container's client site flag, e.g. a playlist's "Show on client
+                                             site"; every client group of its project sees it and its versions. Anyone else: update TYPE ID --set)
+             clients site --project ID   (administrators: what every client group of the project sees now)
              client-groups list [--project ID] | show ID | create PROJECT_ID --name N | rename ID --name N | delete ID
              client-groups add ID LOGIN|ID | remove ID LOGIN|ID   (client accounts only)
              client-feedback list TYPE ID   (ADR-0099; per item of a shared container: the client decision and client notes)
@@ -3242,8 +3243,9 @@ async function clients(rest: string[], io: Io): Promise<unknown> {
   }
   if (sub === "site") {
     // A thin wrapper over an ordinary record update (ADR-0098, amendment of 2026-12-25): the flag field is data.
-    const { values, positionals } = parse(more, { off: { type: "boolean" } });
-    const [type, rawId] = need(positionals, 2, "clients site TYPE ID [--off]");
+    const { values, positionals } = parse(more, { off: { type: "boolean" }, project: { type: "string" } });
+    if (values.project && !positionals.length) return api.call("GET", `/api/admin/client-site?project=${int(values.project, "--project")}`);
+    const [type, rawId] = need(positionals, 2, "clients site TYPE ID [--off] | clients site --project ID");
     const id = int(rawId, "ID");
     const sharing = (await api.call("GET", "/api/admin/client-sharing")) as { containers: Array<{ type: string; flag: string }> };
     const spec = sharing.containers.find((c) => c.type === type);
@@ -3253,7 +3255,7 @@ async function clients(rest: string[], io: Io): Promise<unknown> {
     if (!rec) throw new CliError(EXIT.notFound, `${type} ${id} does not exist`);
     return api.call("POST", "/api/batch", { ops: [{ op: "update", type, id, version: rec.version, fields: { [spec.flag]: !values.off } }] });
   }
-  throw new CliError(EXIT.usage, "clients list | create LOGIN --name N [--email E] | invite LOGIN|ID | revoke LOGIN|ID | sharing | site TYPE ID [--off]");
+  throw new CliError(EXIT.usage, "clients list | create LOGIN --name N [--email E] | invite LOGIN|ID | revoke LOGIN|ID | sharing | site TYPE ID [--off] | site --project ID");
 }
 
 /** Client groups and their members (ADR-0098). What they see is the client site flag of their project's containers. */

@@ -40,14 +40,6 @@ export function inviteState(a, now) {
 }
 
 /**
- * The filter for the containers on a project's client site: the flag is on, in that project. The server's scope adds
- * that the record is live (a query reads live records only).
- * @param {SharedContainer} c
- * @param {number} project
- */
-export const onSiteFilter = (c, project) => ({ and: [{ field: "project", op: "is", value: { type: "project", id: project } }, { field: c.flag, op: "is", value: true }] });
-
-/**
  * Whether records of a type can be on the client site: the type is a container of the resolved setting.
  * @param {ResolvedSharing | null | undefined} sharing
  * @param {string} typeKey

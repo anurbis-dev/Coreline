@@ -10,7 +10,7 @@ import { MAX_LIMIT, queryRecords } from "../data/query.ts";
 import { computeColumns, MAX_COLUMN_IDS, THUMBNAIL_KEY, type PictureSource } from "../data/columns.ts";
 import { loadSettings } from "../settings.ts";
 import { resolveSharing } from "../clients/config.ts";
-import { clientAccess } from "../clients/access.ts";
+import { clientAccess, containersOnSite } from "../clients/access.ts";
 import { ClientService, type Invite } from "../clients/service.ts";
 import { FeedbackError, FeedbackService, MAX_NOTE_TEXT, type Decision } from "../clients/feedback.ts";
 import { LoginLimiter, sessionCookieHeaders, signedInBody } from "./auth-routes.ts";
@@ -323,6 +323,17 @@ export function registerClientRoutes(api: FastifyInstance, deps: ClientRouteDeps
   api.get("/admin/client-groups", { schema: { querystring: { type: "object", properties: { project: ID } } } }, async (req) => {
     deps.requireAdmin(req);
     return { groups: await clients.listGroups((req.query as { project?: number }).project) };
+  });
+
+  // What every client group of a project sees now: the containers on its client site, by the scope's own rules
+  // (live, flag on, flag field used in the project), so the admin panel never lists one no client sees.
+  api.get("/admin/client-site", { schema: { querystring: { type: "object", required: ["project"], properties: { project: ID } } } }, async (req) => {
+    deps.requireAdmin(req);
+    const schema = await deps.schema();
+    const sharing = resolveSharing(schema, (await loadSettings(deps.pool))["client.sharing"]);
+    const project = (req.query as { project: number }).project;
+    const onSite = await containersOnSite(deps.pool, schema, sharing, [project], { sharedAt: true });
+    return { containers: onSite.map((c) => ({ type: c.spec.type, id: c.record.id, sharedAt: c.sharedAt })) };
   });
 
   api.post(

@@ -10,6 +10,8 @@
 //   record; a copy sharing it would be deleted with the original's), nor unique fields other than the display field;
 // - fields the copy does not take get their defaults, as any new record does (ADR-0030); a required one without a
 //   default makes the type one that cannot be duplicated by this reader, said as such;
+// - nor a container's client site flag (ADR-0098): a copy starts off the client site, so a working copy of a client
+//   playlist never shows its new versions to clients by accident;
 // - links to records in the Trash are dropped (the write refuses them); "apply on create" templates run (ADR-0058);
 // - a text display field gets a suffix (" (copy)"); when that field is unique, the first free " (copy N)" is taken.
 //
@@ -28,6 +30,8 @@ import { countRecords, MAX_LIMIT, queryRecords } from "./query.ts";
 import { autoTemplates, templateModel } from "../tasks/templates.ts";
 import { isTasksModel } from "../tasks/model.ts";
 import { applyBatch, WriteError, type WriteOp } from "./write.ts";
+import { loadSettings } from "../settings.ts";
+import { resolveSharing } from "../clients/config.ts";
 
 /**
  * The most records duplicated at once. Copying is for a handful to a sequence's worth of records; more is an import or
@@ -181,6 +185,7 @@ export async function duplicateRecords(pool: pg.Pool, schema: LoadedSchema, acce
 
   // What each type's copies take: the reader's copiable fields, less the groups reset to their defaults.
   const people = input.reset?.includes("people") ? await personTypes(pool) : new Set<string>();
+  const sharing = resolveSharing(schema, (await loadSettings(pool))["client.sharing"]);
   const fieldsOf = new Map<string, FieldMeta[]>();
   for (const t of [type, ...pairs.map((p) => access.schema.types.get(p.type)!)]) {
     if (fieldsOf.has(t.key)) continue;
@@ -192,7 +197,8 @@ export async function duplicateRecords(pool: pg.Pool, schema: LoadedSchema, acce
       if (t === type) throw new BulkError(400, `"${f.label}" is required and is not copied (${why}), so these records cannot be duplicated`, { notCopied: f.def.key });
       throw new BulkError(400, `"${f.label}" of ${t.label} is required and is not copied (${why}), so these ${t.label} records cannot be copied with them`, { notCopied: f.def.key, notCopiedType: t.key });
     }
-    fieldsOf.set(t.key, fields.filter((f) => !resetField(f, input.reset ?? [], people)));
+    const flag = sharing.containers.get(t.key)?.flag;
+    fieldsOf.set(t.key, fields.filter((f) => !resetField(f, input.reset ?? [], people) && f.def.key !== flag));
   }
 
   const suffix = input.suffix ?? " (copy)";

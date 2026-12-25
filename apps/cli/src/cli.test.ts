@@ -1266,6 +1266,7 @@ describe("coreline tasks on the starter setup (ADR-0059)", { skip: skipWithoutDb
     assert.match(err.join(""), /clients site TYPE ID/);
     const ticked = await cli(["clients", "site", "playlist", String(playlist)]);
     assert.equal(ticked.records[0].fields.client_review, true);
+    assert.deepEqual((await cli(["clients", "site", "--project", String(ids.project)])).containers.map((c: { id: number }) => c.id), [playlist]);
     assert.deepEqual((await cli(["client-groups", "show", String(group.id)])).group.members.map((m: { login: string }) => m.login), ["acme"]);
     assert.equal((await cli(["client-groups", "rename", String(group.id), "--name", "Acme"])).group.name, "Acme");
     // Client feedback (ADR-0099): a client-visible note for the group, then the container's summary.
