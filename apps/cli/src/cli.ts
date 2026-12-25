@@ -193,6 +193,8 @@ Clients      clients list | clients create LOGIN --name N [--email E]   (ADR-009
              client-groups list [--project ID] | show ID | create PROJECT_ID --name N | rename ID --name N | delete ID
              client-groups add ID LOGIN|ID | remove ID LOGIN|ID   (client accounts only)
              client-groups share ID TYPE RECORD_ID | unshare ID TYPE RECORD_ID   (e.g. a playlist; its versions are shared along)
+             client-feedback list TYPE ID   (ADR-0099; per item of a shared container: the client decision and client notes)
+             client-feedback show TYPE ID | reply TYPE ID --text T [--reply-to NOTE_ID] [--group GROUP_ID]   (a client-visible reply)
              roles list | roles set KEY --name N --rules JSON|@FILE [--abilities project_views,project_layouts|none]
              roles assign KEY (--user ID | --group KEY) [--project ID] [--remove]
              roles import FILE|-                       (templates/roles.json: { "format": "coreline-roles", "roles": { KEY: { name, rules, abilities? } } })
@@ -492,6 +494,8 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
       return clients(rest, io);
     case "client-groups":
       return clientGroups(rest, io);
+    case "client-feedback":
+      return clientFeedback(rest, io);
     case "roles":
       return roles(rest, io);
     default:
@@ -3272,6 +3276,27 @@ async function clientGroups(rest: string[], io: Io): Promise<unknown> {
     return api.call(sub === "share" ? "PUT" : "DELETE", `${base}/${int(id, "ID")}/shares/${enc(type)}/${int(record, "RECORD_ID")}`);
   }
   throw new CliError(EXIT.usage, "client-groups list [--project ID] | show ID | create PROJECT_ID --name N | rename ID --name N | delete ID | add ID LOGIN|ID | remove ID LOGIN|ID | share ID TYPE RECORD_ID | unshare ID TYPE RECORD_ID");
+}
+
+/** What clients decided and wrote (ADR-0099), and studio replies to them, with the caller's own rights. */
+async function clientFeedback(rest: string[], io: Io): Promise<unknown> {
+  const [sub, ...more] = rest;
+  const api = await client(io);
+  if (sub === "list" || sub === "show") {
+    const [type, id] = positional(more, 2, `client-feedback ${sub} TYPE ID`);
+    return api.call("GET", `/api/client-feedback/${sub === "list" ? "containers/" : ""}${enc(type)}/${int(id, "ID")}`);
+  }
+  if (sub === "reply") {
+    const { values, positionals } = parse(more, { text: { type: "string" }, "reply-to": { type: "string" }, group: { type: "string" } });
+    const [type, id] = need(positionals, 2, "client-feedback reply TYPE ID --text T [--reply-to NOTE_ID] [--group GROUP_ID]");
+    if (!values.text) throw new CliError(EXIT.usage, "--text is required");
+    return api.call("POST", `/api/client-feedback/${enc(type)}/${int(id, "ID")}/replies`, {
+      text: values.text,
+      ...(values["reply-to"] ? { replyTo: int(values["reply-to"], "--reply-to") } : {}),
+      ...(values.group ? { group: int(values.group, "--group") } : {}),
+    });
+  }
+  throw new CliError(EXIT.usage, "client-feedback list TYPE ID | show TYPE ID | reply TYPE ID --text T [--reply-to NOTE_ID] [--group GROUP_ID]");
 }
 
 async function roles(rest: string[], io: Io): Promise<unknown> {

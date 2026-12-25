@@ -14,10 +14,34 @@ export interface ResolvedContainer {
   fields: ReadonlySet<string>;
 }
 
+/** A decision field that resolved (ADR-0099), with the labels of its two values. */
+export interface ResolvedDecision {
+  field: string;
+  label: string;
+  approve: string;
+  changes: string;
+  labels: { approve: string; changes: string };
+}
+
+/** Client notes that resolved against the schema (ADR-0099). */
+export interface ResolvedNotes {
+  type: string;
+  anchor: string;
+  body: string;
+  subject: string | null;
+  replyTo: string | null;
+  audience: string;
+  client: string;
+}
+
 /** The setting resolved against a schema; anything that no longer qualifies is left out, never widened. */
 export interface ResolvedSharing {
   containers: ReadonlyMap<string, ResolvedContainer>;
   items: ReadonlyMap<string, ReadonlySet<string>>;
+  /** Per item type, the field a client's decision writes; missing when none resolved. */
+  decisions: ReadonlyMap<string, ResolvedDecision>;
+  /** Client notes, null when off or when the schema does not have what they need. */
+  notes: ResolvedNotes | null;
   project: ReadonlySet<string>;
   /** What was left out, for administrators. */
   problems: string[];
@@ -81,5 +105,55 @@ export function resolveSharing(schema: LoadedSchema, config: ClientSharing): Res
     containers.set(c.type, { type: c.type, items: c.items, itemType: targets[0]!, fields: fieldsOf(c.type, c.fields) });
   }
   const project = schema.types.has(PROJECT_TYPE) ? fieldsOf(PROJECT_TYPE, config.project.fields) : new Set<string>();
-  return { containers, items, project, problems };
+  const decisions = new Map<string, ResolvedDecision>();
+  for (const [t, x] of Object.entries(config.items)) {
+    if (!x.decision || !items.has(t)) continue;
+    const d = resolveDecision(schema, t, x.decision, problems);
+    if (d) decisions.set(t, d);
+  }
+  const notes = config.notes ? resolveNotes(schema, config.notes, [...items.keys()], problems) : null;
+  return { containers, items, decisions, notes, project, problems };
+}
+
+/** The label of a choice of an enum or status field, else its key. */
+export function choiceLabel(schema: LoadedSchema, f: FieldMeta, key: string): string {
+  if (f.def.type === "status") return schema.statusLists.get(String(f.settings.statusList))?.statuses.find((s) => s.key === key)?.label ?? key;
+  const values = Array.isArray(f.settings.values) ? (f.settings.values as Array<{ key: string; label?: string }>) : [];
+  return values.find((v) => v.key === key)?.label ?? key;
+}
+
+function resolveDecision(schema: LoadedSchema, typeKey: string, d: { field: string; approve: string; changes: string }, problems: string[]): ResolvedDecision | null {
+  const f = schema.types.get(typeKey)!.fields.get(d.field);
+  const where = `items.${typeKey}.decision`;
+  if (!f) return void problems.push(`${where}: no field "${d.field}" on ${typeKey}`), null;
+  // A stored single choice only: the decision is a value of the field, so studio rules react to it (ADR-0087).
+  if ((f.def.type !== "enum" && f.def.type !== "status") || f.builtin || f.def.computed || f.storage.kind === "query" || f.storage.kind === "formula") {
+    return void problems.push(`${where}: "${d.field}" is not a stored enum or status field`), null;
+  }
+  const values = f.def.values ?? [];
+  for (const v of [d.approve, d.changes]) if (!values.includes(v)) return void problems.push(`${where}: "${v}" is not a value of ${typeKey}.${d.field}`), null;
+  return { field: d.field, label: f.label, approve: d.approve, changes: d.changes, labels: { approve: choiceLabel(schema, f, d.approve), changes: choiceLabel(schema, f, d.changes) } };
+}
+
+function resolveNotes(schema: LoadedSchema, n: NonNullable<ClientSharing["notes"]>, itemTypes: string[], problems: string[]): ResolvedNotes | null {
+  const type = schema.types.get(n.type);
+  if (!type || !type.projectScoped) return void problems.push(`notes: no project entity type "${n.type}"`), null;
+  const stored = (key: string, kinds: string[]) => {
+    const f = type.fields.get(key);
+    return !!f && !f.builtin && !f.def.computed && (f.storage.kind === "json" || f.storage.kind === "column") && kinds.includes(f.def.type);
+  };
+  const anchor = type.fields.get(n.anchor);
+  if (!anchor || anchor.def.type !== "entity" || anchor.def.computed || !itemTypes.every((t) => anchor.def.targets?.includes(t))) {
+    return void problems.push(`notes.anchor: "${n.anchor}" is not a link of ${n.type} to every item type`), null;
+  }
+  if (!stored(n.body, ["text", "longtext"])) return void problems.push(`notes.body: "${n.body}" is not a text field of ${n.type}`), null;
+  if (n.subject !== null && !stored(n.subject, ["text"])) return void problems.push(`notes.subject: "${n.subject}" is not a text field of ${n.type}`), null;
+  if (n.replyTo !== null) {
+    const r = type.fields.get(n.replyTo);
+    if (!r || r.def.type !== "entity" || r.def.computed || !r.def.targets?.includes(n.type)) return void problems.push(`notes.replyTo: "${n.replyTo}" is not a link of ${n.type} to itself`), null;
+  }
+  if (!stored(n.audience, ["enum"]) || !type.fields.get(n.audience)!.def.values?.includes(n.client)) {
+    return void problems.push(`notes.audience: "${n.audience}" is not an enum field of ${n.type} with the value "${n.client}"`), null;
+  }
+  return { type: n.type, anchor: n.anchor, body: n.body, subject: n.subject, replyTo: n.replyTo, audience: n.audience, client: n.client };
 }

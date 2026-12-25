@@ -1413,6 +1413,25 @@
           "required": false,
           "filterable": true,
           "settings": {}
+        },
+        {
+          "key": "client_status",
+          "label": "Client status",
+          "type": "enum",
+          "required": false,
+          "filterable": true,
+          "settings": {
+            "values": [
+              {
+                "key": "approved",
+                "label": "Approved"
+              },
+              {
+                "key": "changes_requested",
+                "label": "Changes requested"
+              }
+            ]
+          }
         }
       ],
       "core": true,
