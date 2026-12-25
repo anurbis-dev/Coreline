@@ -81,7 +81,7 @@ await step("vacuum analyze", () => pool.query("VACUUM ANALYZE"));
 const model: TasksModel = { type: "task", link: null, step: null, name: "name", status: null, start: "start", end: "due", dependencies: "upstream_tasks", pauses: "pauses", dependencyTerms: "dependency_terms", milestone: "milestone", templates: null };
 await updateSettings(pool, null, { "tasks.model": model });
 const schema = await meta.load();
-const admin = adminAccess({ id: 1, login: "bench", name: "Bench", email: null, isAdmin: true, active: true, person: null, mustChangePassword: false }, schema);
+const admin = adminAccess({ id: 1, login: "bench", name: "Bench", email: null, isAdmin: true, active: true, person: null, mustChangePassword: false, kind: "studio" as const }, schema);
 
 const WARMUP = 3;
 const RUNS = 30;

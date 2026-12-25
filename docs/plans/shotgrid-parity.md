@@ -26,7 +26,7 @@ Gap: none / S (one PR) / M (2–3 PRs) / L (4+ PRs). Advice: take, rethink, skip
 | 10 | Drop a file on a cell or thumbnail | Drag a picture onto the thumbnail to set it | Upload only from the record page or the field editor; drops handled in review and the note composer only | S | take |
 | 11 | Email notifications and digests | Email per rule, daily digest | In-app only (bell, inbox, ADR-0023); no mail code | M | take, but not now (owner, 2026-12-23); one SMTP adapter, digest per person, as notification rules data |
 | 12 | Event triggers, webhooks, scripts | Event daemon (Python), webhooks, action menu items calling URLs | API keys and the CLI (`ct-account.js`, ADR-0012); the journal is the event stream; no webhooks, no automations | M–L | rethink: built-in rules first (owner, 2026-12-23; ADR-0087, `stage/p32-automation-*`), run in the write transaction, then webhooks on journal events with a filter (data); custom menu items calling a URL later; skip a Python daemon |
-| 13 | Client review links | Client Review Site, share a playlist by link | None (no guest accounts or signed share links) | M | take later (owner's 2026-12-02 answer 4); signed read-only link to a playlist on the review screen |
+| 13 | Client review links | Client Review Site, share a playlist by link | Client accounts, client groups, shares and server-side scoping (ADR-0098, slice 1); client site, admin screens, decisions and notes follow | M | take now (owner, 2026-12-25: "a client site, like ShotGrid's"); see ADR-0098 |
 | 14 | Calculated (formula) fields | Calculated fields with formulas over own fields | Query fields over links (ADR-0070) and summaries; no formula over own fields (e.g. `bid - logged`) | M | take a small expression language in `packages/shared` (same evaluator on server, web, agent; rule 4 spirit), computed on read like query fields; designed in ADR-0093 (`stage/p36-formula-*`) |
 | 15 | Conditional formatting | Highlight rows or cells by rule | Status pills and colours only | S | take as a page config rule (filter → colour), evaluated with the shared filter evaluator |
 | 16 | Hierarchy navigation | Tree of episodes / sequences / shots beside the grid; "Link" drill-down | Facets by link in the Filters panel, record pages with linked tabs; no tree | S–M | rethink: a "Tree" section kind in the Filters panel (paths already exist) instead of a separate left tree. **Done** (ADR-0094, `stage/p37-filter-tree`) |
@@ -628,9 +628,9 @@ Coreline way:
 
 Size **M**. Value **medium**.
 
-### B10. Client review access (later)
+### B10. Client review access (now: ADR-0098)
 
-A signed, expiring link to a playlist screening, with a guest name and notes into the mirror (ADR-0042). The owner's answer 4: later, as a separate task.
+The owner (2026-12-25): "Можно сделать клиентский сайт. По аналогии с шотгридом", without email for now. ADR-0098: client accounts of their own kind, client groups per project, playlists (any configured container) shared with a group, a separate client site, decisions as a configured field that automation rules react to, client notes with an audience marker. Delivered in slices; slice 1 (accounts, sharing, scoping, CLI) is on `stage/p42-client-site`. Signed guest links stay out of scope; the ADR notes how they would plug in.
 
 ### Skipped on purpose
 

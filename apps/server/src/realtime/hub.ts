@@ -233,8 +233,9 @@ export class RealtimeHub {
       socket.end("HTTP/1.1 401 Unauthorized\r\n\r\n");
       return;
     }
-    // A session that must set a new password first gets no live data (ADR-0054).
-    if (authenticated.passwordChangeRequired) {
+    // A session that must set a new password first gets no live data (ADR-0054), nor does a client account until its
+    // own channel exists (ADR-0098, slice 5): studio realtime, Decks and agent sync are studio tools.
+    if (authenticated.passwordChangeRequired || authenticated.user.kind === "client") {
       socket.end("HTTP/1.1 403 Forbidden\r\n\r\n");
       return;
     }

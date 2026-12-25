@@ -3,6 +3,7 @@
 import type pg from "pg";
 import { appendEvents, inTransaction, notifyEvents, type NewEvent } from "./journal.ts";
 import { DEFAULT_NOTE_MIRROR, checkMirrorShape } from "./review/mirror-config.ts";
+import { checkSharingShape, DEFAULT_CLIENT_SHARING } from "./clients/sharing-setting.ts";
 import { isWorkloadModel, type WorkloadModel } from "./people/workload-model.ts";
 import { isTasksModel, type TasksModel } from "./tasks/model.ts";
 import { isMoneyModel, type MoneyModel } from "./money/model.ts";
@@ -111,6 +112,9 @@ export const SETTINGS = {
   "media.filmstripTileWidth": { default: 240, ...int(80, 480) },
   // Review notes mirrored into note records (ADR-0042); checked against the schema by the settings route too.
   "review.noteMirror": { default: DEFAULT_NOTE_MIRROR, check: (v) => checkMirrorShape(v) === null, hint: "a note mirror configuration (ADR-0042)" },
+  // What client accounts see (ADR-0098): shareable containers, their items and the fields clients read. Resolved
+  // against the schema on read; anything that no longer qualifies is left out.
+  "client.sharing": { default: DEFAULT_CLIENT_SHARING, check: (v) => checkSharingShape(v) === null, hint: "a client sharing configuration (ADR-0098)" },
   // An empty list shows every enabled type as a tab, by name: a server with a schema of its own works without it.
   "ui.projectNav": { default: { tabs: [] } as ProjectNav, check: isProjectNav, hint: `{ "tabs": [up to ${MAX_NAV_TABS} distinct entity type keys] }` },
   // A type without an entry gets the client's ranking of its fields (status, links, choices, people, tags).
@@ -195,7 +199,7 @@ export async function updateSettings(pool: pg.Pool, actorId: number | null, chan
   for (const key of keys) {
     const spec = (SETTINGS as Record<string, Spec>)[key];
     if (!spec) throw new SettingsError(`unknown setting "${key}"`);
-    if (changes[key] !== null && !spec.check(changes[key])) throw new SettingsError(`${key} must be ${spec.hint}${key === "review.noteMirror" ? `: ${checkMirrorShape(changes[key])}` : ""}`);
+    if (changes[key] !== null && !spec.check(changes[key])) throw new SettingsError(`${key} must be ${spec.hint}${key === "review.noteMirror" ? `: ${checkMirrorShape(changes[key])}` : key === "client.sharing" ? `: ${checkSharingShape(changes[key])}` : ""}`);
   }
   return inTransaction(pool, (c) => updateSettingsIn(c, actorId, changes));
 }

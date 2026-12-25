@@ -152,7 +152,7 @@ const widgets: Array<{ key: string; body: Record<string, unknown> }> = [
 // PR 4 (ADR-0074): the same page with three widgets swapped for a saved view's grid (25 rows, a linked column), the
 // workload heatmap (8 weeks from a week in the data) and a note (which reads nothing, so it is not sent).
 // Owned by the producer (user 1), shared.
-const view = await createView(pool, schema, adminAccess({ id: producer.id, login: "producer", name: "Bench", email: null, isAdmin: true, active: true, person: null, mustChangePassword: false }, schema), {
+const view = await createView(pool, schema, adminAccess({ id: producer.id, login: "producer", name: "Bench", email: null, isAdmin: true, active: true, person: null, mustChangePassword: false, kind: "studio" as const }, schema), {
   entityType: "task",
   name: "Open tasks",
   shared: true,

@@ -18,7 +18,12 @@ export interface User {
   person: { type: string; id: number } | null;
   /** The account must set a new password at its next interactive sign-in (ADR-0054). */
   mustChangePassword: boolean;
+  /** A studio account, or a client account that sees only what is shared with its client groups (ADR-0098). */
+  kind: UserKind;
 }
+
+export const USER_KINDS = ["studio", "client"] as const;
+export type UserKind = (typeof USER_KINDS)[number];
 
 export interface Authenticated {
   user: User;
@@ -111,15 +116,18 @@ export function passwordState(row: Record<string, unknown>): PasswordState {
 }
 
 export function rowToUser(r: Record<string, unknown>): User {
+  const kind: UserKind = r.kind === "client" ? "client" : "studio";
   return {
     id: Number(r.id),
     login: r.login as string,
     name: r.name as string,
     email: (r.email as string | null) ?? null,
-    isAdmin: r.is_admin as boolean,
+    // A client account is never an administrator (ADR-0098); user_is_admin() says so too.
+    isAdmin: kind === "studio" && (r.is_admin as boolean),
     active: r.active as boolean,
     person: r.person_type ? { type: r.person_type as string, id: Number(r.person_id) } : null,
     mustChangePassword: Boolean(r.must_change_password),
+    kind,
   };
 }
 
@@ -144,6 +152,8 @@ export interface NewUser {
   person?: { type: string; id: number } | null;
   /** The user must set a new password at the first sign-in. */
   mustChangePassword?: boolean;
+  /** Default "studio"; a client account cannot be an administrator or have a person link (ADR-0098). */
+  kind?: UserKind;
 }
 
 export interface SessionMeta {
@@ -176,12 +186,14 @@ export class AuthService {
     if (!input.name.trim()) throw new AuthError("name is required");
     const email = checkedEmail(input.email);
     const hash = input.password ? await this.checkedHash(input.password, login) : null;
+    const kind = input.kind ?? "studio";
+    if (kind === "client" && (input.isAdmin || input.person)) throw new AuthError("a client account cannot be an administrator or be linked to a person");
     try {
       return await inTransaction(this.pool, async (client) => {
         const r = await client.query(
-          `INSERT INTO users (login, name, email, password_hash, person_type, person_id, password_changed_at, must_change_password)
-           VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $4::text IS NULL THEN NULL ELSE now() END, $7) RETURNING id`,
-          [login, input.name.trim(), email, hash, input.person?.type ?? null, input.person?.id ?? null, Boolean(input.mustChangePassword && hash)],
+          `INSERT INTO users (login, name, email, password_hash, person_type, person_id, password_changed_at, must_change_password, kind)
+           VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $4::text IS NULL THEN NULL ELSE now() END, $7, $8) RETURNING id`,
+          [login, input.name.trim(), email, hash, input.person?.type ?? null, input.person?.id ?? null, Boolean(input.mustChangePassword && hash), kind],
         );
         const id = Number(r.rows[0].id);
         if (input.isAdmin) {
@@ -197,6 +209,7 @@ export class AuthService {
           ...(user.person ? { person: [null, user.person] } : {}),
           ...(hash ? { password: "set" } : {}),
           ...(user.mustChangePassword ? { mustChangePassword: [null, true] } : {}),
+          ...(kind === "client" ? { kind: [null, kind] } : {}),
         });
         return user;
       });
@@ -304,7 +317,8 @@ export class AuthService {
 
   /** A session for an active user without a password: local sign-in on a developer's machine (ADR-0029). */
   async localSession(login: string, meta: SessionMeta = {}): Promise<SignedIn | null> {
-    const r = await this.pool.query(`SELECT ${USER_COLUMNS} FROM users u WHERE u.login = $1 AND u.active`, [normalizeLogin(login)]);
+    // Never a client account (ADR-0098): local sign-in is a developer's shortcut into the studio app.
+    const r = await this.pool.query(`SELECT ${USER_COLUMNS} FROM users u WHERE u.login = $1 AND u.active AND u.kind = 'studio'`, [normalizeLogin(login)]);
     return r.rows[0] ? this.startSession(r.rows[0], true, meta) : null;
   }
 
@@ -350,6 +364,7 @@ export class AuthService {
       const r = await this.pool.query(
         `UPDATE api_keys k SET last_used_at = now() FROM users u
          WHERE k.token_hash = $1 AND u.id = k.user_id AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > now()) AND u.active
+           AND u.kind = 'studio'
          RETURNING ${USER_COLUMNS}`,
         [hash],
       );
@@ -361,6 +376,9 @@ export class AuthService {
 
   async createApiKey(userId: number, name: string, expiresAt?: string | null, actorId: number | null = userId): Promise<{ id: number; token: string }> {
     if (!name.trim()) throw new AuthError("API key name is required");
+    // Scripts and Decks are studio tools: a client's key would never authenticate (ADR-0098), so none is made.
+    const kind = (await this.pool.query("SELECT kind FROM users WHERE id = $1", [userId])).rows[0]?.kind;
+    if (kind === "client") throw new AuthError("client accounts have no API keys");
     const token = newToken("ctk");
     return inTransaction(this.pool, async (c) => {
       const r = await c.query(`INSERT INTO api_keys (token_hash, user_id, name, expires_at) VALUES ($1, $2, $3, $4) RETURNING id`, [

@@ -1242,6 +1242,36 @@ describe("coreline tasks on the starter setup (ADR-0059)", { skip: skipWithoutDb
     await db.drop();
   });
 
+  test("client accounts, client groups and shares (ADR-0098)", async () => {
+    const schema = await new MetaService(db.pool).load();
+    const p = { type: "project", id: ids.project! };
+    const w = await applyBatch(db.pool, schema, null, [
+      { op: "create", type: "version", ref: "v", fields: { project: p, code: "v001" } },
+      { op: "create", type: "playlist", fields: { project: p, code: "For the client", versions: [{ type: "version", ref: "v" }] } },
+    ]);
+    const playlist = w.records[1]!.id;
+    const sharing = await cli(["clients", "sharing"]);
+    assert.deepEqual(sharing.containers.map((c: { type: string }) => c.type), ["playlist"]);
+    const created = await cli(["clients", "create", "acme", "--name", "Acme", "--email", "a@acme.example"]);
+    assert.equal(created.user.kind, "client");
+    assert.match(created.invite.link, /^http:\/\/127\.0\.0\.1:\d+\/client\/invite#cli_/);
+    const again = await cli(["clients", "invite", "acme"]);
+    assert.notEqual(again.invite.token, created.invite.token);
+    const group = (await cli(["client-groups", "create", String(ids.project), "--name", "Acme on Moon"])).group;
+    await cli(["client-groups", "add", String(group.id), "acme"]);
+    const shared = (await cli(["client-groups", "share", String(group.id), "playlist", String(playlist)])).group;
+    assert.deepEqual(shared.shares.map((s: { id: number }) => s.id), [playlist]);
+    assert.deepEqual(shared.members.map((m: { login: string }) => m.login), ["acme"]);
+    assert.equal((await cli(["client-groups", "rename", String(group.id), "--name", "Acme"])).group.name, "Acme");
+    assert.deepEqual((await cli(["client-groups", "list", "--project", String(ids.project)])).groups.map((g: { id: number }) => g.id), [group.id]);
+    assert.deepEqual((await cli(["client-groups", "unshare", String(group.id), "playlist", String(playlist)])).group.shares, []);
+    assert.deepEqual((await cli(["client-groups", "remove", String(group.id), "acme"])).group.members, []);
+    assert.deepEqual((await cli(["clients", "list"])).clients.map((c: { user: { login: string } }) => c.user.login), ["acme"]);
+    assert.equal((await cli(["clients", "revoke", "acme"])).sessionsRevoked, 0);
+    assert.equal((await cli(["clients", "list"])).clients[0].user.active, false);
+    assert.equal((await cli(["client-groups", "delete", String(group.id)])).ok, true);
+  });
+
   test("log time on tasks and read the totals", async () => {
     const logged = await cli(["tasks", "log", String(ids.a), "1h30m", "--note", "blocking", "--date", "2027-01-05"]);
     assert.deepEqual(

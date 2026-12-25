@@ -187,6 +187,12 @@ Admin        users list | users add LOGIN --name N [--email E] [--password-stdin
              users reset-password LOGIN|ID [--keep-sessions|--revoke-sessions]   (prints a one-time password; changed at next sign-in)
              users require-password-change LOGIN|ID [--off]   (sessions end by default for others, stay for yourself; ADR-0054)
              groups list | groups add KEY --name N | groups member KEY USER_ID [--remove]
+Clients      clients list | clients create LOGIN --name N [--email E]   (ADR-0098; a client account and its one-time invite link)
+             clients invite LOGIN|ID   (a new link; the earlier one stops working) | clients revoke LOGIN|ID   (deactivates, ends sessions)
+             clients sharing   (what clients may see: shareable types and fields, from the client.sharing setting)
+             client-groups list [--project ID] | show ID | create PROJECT_ID --name N | rename ID --name N | delete ID
+             client-groups add ID LOGIN|ID | remove ID LOGIN|ID   (client accounts only)
+             client-groups share ID TYPE RECORD_ID | unshare ID TYPE RECORD_ID   (e.g. a playlist; its versions are shared along)
              roles list | roles set KEY --name N --rules JSON|@FILE [--abilities project_views,project_layouts|none]
              roles assign KEY (--user ID | --group KEY) [--project ID] [--remove]
              roles import FILE|-                       (templates/roles.json: { "format": "coreline-roles", "roles": { KEY: { name, rules, abilities? } } })
@@ -482,6 +488,10 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
       return me(rest, io);
     case "groups":
       return groups(rest, io);
+    case "clients":
+      return clients(rest, io);
+    case "client-groups":
+      return clientGroups(rest, io);
     case "roles":
       return roles(rest, io);
     default:
@@ -3198,6 +3208,70 @@ async function groups(rest: string[], io: Io): Promise<unknown> {
     return api.call("POST", `/api/admin/groups/${enc(key)}/members`, { userId: int(userId, "USER_ID"), remove: values.remove ?? false });
   }
   throw new CliError(EXIT.usage, "groups list | add KEY --name N | member KEY USER_ID [--remove]");
+}
+
+/** Client accounts (ADR-0098). An invite answer gains `link`, the full address to send to the client. */
+async function clients(rest: string[], io: Io): Promise<unknown> {
+  const [sub, ...more] = rest;
+  const { server } = await credentials(io);
+  const api = await client(io);
+  const withLink = (r: unknown) => {
+    const invite = (r as { invite?: { path?: string } }).invite;
+    return invite?.path ? { ...(r as object), invite: { ...invite, link: new URL(invite.path, server).toString() } } : r;
+  };
+  if (sub === "list") return api.call("GET", "/api/admin/clients");
+  if (sub === "sharing") return api.call("GET", "/api/admin/client-sharing");
+  if (sub === "create") {
+    const { values, positionals } = parse(more, { name: { type: "string" }, email: { type: "string" } });
+    const [login] = need(positionals, 1, "clients create LOGIN --name N [--email E]");
+    if (!values.name) throw new CliError(EXIT.usage, "--name is required");
+    return withLink(await api.call("POST", "/api/admin/clients", { login, name: values.name, ...(values.email ? { email: values.email } : {}) }));
+  }
+  if (sub === "invite") {
+    const [who] = positional(more, 1, "clients invite LOGIN|ID");
+    return withLink(await api.call("POST", `/api/admin/clients/${await userIdOf(api, who)}/invite`));
+  }
+  if (sub === "revoke") {
+    const [who] = positional(more, 1, "clients revoke LOGIN|ID");
+    return api.call("POST", `/api/admin/clients/${await userIdOf(api, who)}/revoke`);
+  }
+  throw new CliError(EXIT.usage, "clients list | create LOGIN --name N [--email E] | invite LOGIN|ID | revoke LOGIN|ID | sharing");
+}
+
+/** Client groups, their members and what is shared with them (ADR-0098). */
+async function clientGroups(rest: string[], io: Io): Promise<unknown> {
+  const [sub, ...more] = rest;
+  const api = await client(io);
+  const base = "/api/admin/client-groups";
+  if (sub === "list") {
+    const { values } = parse(more, { project: { type: "string" } });
+    return api.call("GET", `${base}${values.project ? `?project=${int(values.project, "--project")}` : ""}`);
+  }
+  if (sub === "show") {
+    const [id] = positional(more, 1, "client-groups show ID");
+    return api.call("GET", `${base}/${int(id, "ID")}`);
+  }
+  if (sub === "create" || sub === "rename") {
+    const { values, positionals } = parse(more, { name: { type: "string" } });
+    const [n] = need(positionals, 1, sub === "create" ? "client-groups create PROJECT_ID --name N" : "client-groups rename ID --name N");
+    if (!values.name) throw new CliError(EXIT.usage, "--name is required");
+    return sub === "create"
+      ? api.call("POST", base, { project: int(n, "PROJECT_ID"), name: values.name })
+      : api.call("PATCH", `${base}/${int(n, "ID")}`, { name: values.name });
+  }
+  if (sub === "delete") {
+    const [id] = positional(more, 1, "client-groups delete ID");
+    return api.call("DELETE", `${base}/${int(id, "ID")}`);
+  }
+  if (sub === "add" || sub === "remove") {
+    const [id, who] = positional(more, 2, `client-groups ${sub} ID LOGIN|ID`);
+    return api.call(sub === "add" ? "PUT" : "DELETE", `${base}/${int(id, "ID")}/members/${await userIdOf(api, who)}`);
+  }
+  if (sub === "share" || sub === "unshare") {
+    const [id, type, record] = positional(more, 3, `client-groups ${sub} ID TYPE RECORD_ID`);
+    return api.call(sub === "share" ? "PUT" : "DELETE", `${base}/${int(id, "ID")}/shares/${enc(type)}/${int(record, "RECORD_ID")}`);
+  }
+  throw new CliError(EXIT.usage, "client-groups list [--project ID] | show ID | create PROJECT_ID --name N | rename ID --name N | delete ID | add ID LOGIN|ID | remove ID LOGIN|ID | share ID TYPE RECORD_ID | unshare ID TYPE RECORD_ID");
 }
 
 async function roles(rest: string[], io: Io): Promise<unknown> {

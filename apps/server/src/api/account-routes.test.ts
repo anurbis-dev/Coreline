@@ -31,7 +31,7 @@ test("temporary passwords are four groups of four unambiguous characters", () =>
 });
 
 test("the journal diff of an account names only what changed", () => {
-  const u = { id: 1, login: "ann", name: "Ann", email: null, isAdmin: false, active: true, person: null, mustChangePassword: false };
+  const u = { id: 1, login: "ann", name: "Ann", email: null, isAdmin: false, active: true, person: null, mustChangePassword: false, kind: "studio" as const };
   assert.deepEqual(userDiff(u, { ...u, login: "anna", email: "a@b.c", person: { type: "person", id: 2 } }), {
     login: ["ann", "anna"],
     email: [null, "a@b.c"],
