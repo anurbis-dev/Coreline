@@ -156,3 +156,73 @@ A widget may carry `follow`:
 - Removing or hiding a source drops its followers for that reader instead of showing them unnarrowed.
 - A chart segment narrows by its value, not by the chart's own filter; a chart whose filter matters to the follower
   should be repeated in the follower's filter (said in the editor's hint).
+
+## Amendment: slice 2, the grid widget in place (2026-12-25)
+
+The roadmap's slice 2 as built. ShotGrid's page grid is set up on the page; ours needed a saved view first, showed
+one page of at most 50 rows, could not group or edit, and listed project types' views only.
+
+### Shape
+
+A grid set up in place is `display: "grid"` with `read: "query"` (the saved view's grid stays `read: "view"`):
+
+```json
+{ "key": "open_tasks", "display": "grid", "read": "query", "type": "task",
+  "body": { "type": "task", "columns": ["content", "status", "entity.code", "due_date"],
+            "filter": { "field": "status", "op": "not_in", "value": ["fin"] },
+            "sort": [{ "field": "due_date", "dir": "asc" }], "groupBy": [{ "field": "status", "dir": "asc" }], "limit": 25 },
+  "filter": { "field": "status", "op": "not_in", "value": ["fin"] } }
+```
+
+- `columns`: 1–12 distinct field paths, as in filters: an own field (`status`) or a path through single links
+  (`entity.code`, `entity:shot.code`). `sort`: up to 3 keys; `groupBy`: at most one level; both name sortable fields or
+  paths (the query's own sort rule, ADR-0048). `limit`: the page size, 1–50 (default 25). `type` equals `body.type`.
+  The widget's own `filter` (where its title leads) is the body's filter, as for charts.
+- Any type the reader may see, studio-wide ones too: on a project dashboard a project-scoped type is narrowed to the
+  project by `read-many` (ADR-0062) and a studio-wide one is not.
+- Not a new read: the stored body is turned into `POST /api/query`'s body by the shared `gridReadBody` (inside
+  `widgetReadBody`, so `linkedReadBody`, the web client and the CLI send the same thing): the group key first in
+  `sort`, then the sort keys; path columns as `{ key: path, path }` column specs (ADR-0020); own fields come with the
+  record. A follower's condition and the record placeholder go into `body.filter` before that, as for charts.
+
+### Checked
+
+- **On save, as the saver** (`checkDefinition`): the shape (`isWidget`), then the type, every column, sort and group
+  path and the filter against the saver's schema, with the record placeholder stood in for as in slice 1. A hidden or
+  unknown field, a path through a multi-link, an unsortable sort or group field: 400 naming the widget and the cause.
+- **On read, as the reader**: the reader's dashboard leaves out a grid that names a field they cannot see
+  (`widgetVisible`, so nothing hidden is ever named on their page), and the query runs through its own route as the
+  reader (fields they cannot see are never in a record; row conditions apply).
+
+### In the card
+
+- **Paging**: "Show more" reads the next page by cursor through `read-many` (the same project narrowing). A card holds
+  at most 500 rows; past that it says so and links to the full grid. A refresh (`aggregates_stale`, a reconnect) reads
+  as many rows as are held (one read up to 500), so the place in the list is kept. The table scrolls inside the card;
+  500 rows of up to 12 cells are drawn without windowing (measured in the PR).
+- **Grouping**: rows arrive ordered by the group key; the card draws a header row before each run of equal values with
+  how many rows of it are held ("12+" when the last run may continue on the next page). No collapse in the card.
+- **Live rows by key** (rule 5), as the saved view's grid: a subscription to the read's filter (with the follow
+  condition, the record, and the project narrowing a project-scoped type gets) narrowed to the held ids; an edit shows
+  at once, a row that leaves the filter is dropped and the card re-read; new rows come with `aggregates_stale`.
+- **Inline edit** where the reader may edit: own fields with `editable` from the schema (`isEditable` of
+  `ui/fields.js`), through the main grid's editors (`fieldView` chips and checkboxes, `editField` inputs and pickers)
+  and `saveField` (`/api/batch` with the row's version, the Undo toast, 409 and 403 said as on the grid). The card does
+  not redraw under an open editor; a delta that arrives meanwhile is drawn when it closes. Path columns are read-only
+  in the card (they open the linked record). On a phone, choice chips and checkboxes edit with a tap (as on the main
+  grid's cards); other fields are edited on the record page, which a row opens.
+- **Linked widgets**: an in-place grid is a source (a row is chosen) and may follow other widgets and the record, like
+  the saved view's grid.
+
+### Editor
+
+The grid's settings gain **Rows from**: a saved view (as before) or "Set up here": type (every type the reader may
+see), columns (own fields and up to two link steps, at most 12, in order), filter (the one filter dialog), sort (up to
+three keys), group by (none or a sortable column), rows per page. A widget from a saved view can be turned into an
+in-place one: switching "Rows from" copies the view's columns, filter, sort and first group level as the reader sees
+them. Editing the widget's settings stays desktop-only; reading and cell edits work on a phone.
+
+### CLI
+
+`coreline dashboards show ID --data --widget KEY [--cursor C]` reads one widget (a grid's next page with the cursor of
+the last answer), with the same composition as the page.

@@ -13,6 +13,7 @@ export interface WidgetRead {
  */
 export function widgetReadBody(w: WidgetRead, today: string = localDate()): Record<string, unknown> {
   if (w.display === "workload") return workloadReadBody(w.body, today);
+  if (isGridBody(w.display, w.body)) return gridReadBody(w.body);
   if (w.display !== "kpi" || !Array.isArray(w.body.groupBy) || w.body.groupBy.length !== 1) return w.body;
   const g = w.body.groupBy[0] as unknown;
   if (g === null || typeof g !== "object") return w.body;
@@ -37,6 +38,69 @@ export function workloadReadBody(body: Record<string, unknown>, today: string): 
   const day = new Date(`${today}T00:00:00Z`);
   const from = new Date(day.getTime() + start * 7 * 86_400_000).toISOString().slice(0, 10);
   return { from, weeks: body.weeks, ...(body.group !== undefined ? { group: body.group } : {}) };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The grid widget set up in place (ADR-0103, slice 2): `display: "grid"`, `read: "query"`, with its own type, columns,
+// filter, sort and one grouping level in the body. The stored body is turned into `POST /api/query`'s body here.
+
+/** Columns a grid widget shows at most, its page size unless set and at most, and the rows a card holds at most. */
+export const MAX_GRID_COLUMNS = 12;
+export const GRID_PAGE = 25;
+export const MAX_GRID_PAGE = 50;
+export const MAX_GRID_HELD = 500;
+/** Sort keys of a grid widget at most, besides its group key. */
+export const MAX_GRID_SORT = 3;
+
+/** A sort or group key of a grid widget. */
+export interface GridKey {
+  field: string;
+  dir?: "asc" | "desc";
+}
+
+/** Whether a widget is a grid set up in place (not a saved view's). */
+export function isInPlaceGrid(w: { display: string; read: string }): boolean {
+  return w.display === "grid" && w.read === "query";
+}
+
+/** Whether a widget's body is an in-place grid's stored body (its columns as paths), not yet a query's body. */
+function isGridBody(display: string, body: Record<string, unknown>): boolean {
+  return display === "grid" && Array.isArray(body.columns) && body.columns.every((c) => typeof c === "string") && body.view === undefined;
+}
+
+/** Whether a grid column is a path through links (an own field has no dot). */
+export function isPathColumn(column: string): boolean {
+  return column.includes(".");
+}
+
+/** The keys an in-place grid sorts by: its group key first, then its own keys (a field sorted twice keeps the first). */
+export function gridSort(body: Record<string, unknown>): GridKey[] {
+  const keys = (v: unknown): GridKey[] =>
+    Array.isArray(v) ? v.filter((k): k is GridKey => isNode(k) && typeof k.field === "string").map((k) => ({ field: k.field, dir: k.dir === "desc" ? "desc" : "asc" })) : [];
+  const out: GridKey[] = [];
+  for (const k of [...keys(body.groupBy).slice(0, 1), ...keys(body.sort)]) if (!out.some((x) => x.field === k.field)) out.push(k);
+  return out;
+}
+
+/**
+ * An in-place grid's read: `POST /api/query`'s body from the stored one. Path columns become column specs (ADR-0020);
+ * own fields come with the record. `more` overrides the page: a cursor for the next one, a limit for a refresh that
+ * keeps the rows a card holds.
+ */
+export function gridReadBody(body: Record<string, unknown>, more: { cursor?: string | null; limit?: number } = {}): Record<string, unknown> {
+  const columns = (Array.isArray(body.columns) ? body.columns : []).filter((c): c is string => typeof c === "string" && isPathColumn(c));
+  const sort = gridSort(body);
+  const page = typeof body.limit === "number" && Number.isInteger(body.limit) ? Math.min(MAX_GRID_PAGE, Math.max(1, body.limit)) : GRID_PAGE;
+  const limit = more.limit !== undefined ? Math.min(MAX_GRID_HELD, Math.max(1, Math.round(more.limit))) : page;
+  return {
+    type: body.type,
+    ...(body.filter !== undefined && body.filter !== null ? { filter: body.filter } : {}),
+    ...(sort.length ? { sort } : {}),
+    limit,
+    ...(more.cursor ? { cursor: more.cursor } : {}),
+    ...(typeof body.timeZone === "string" ? { timeZone: body.timeZone } : {}),
+    ...(columns.length ? { columns: columns.map((path) => ({ key: path, path })) } : {}),
+  };
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -157,7 +221,7 @@ export function walkLinkPath(fieldOf: FieldLookup, from: string, path: string): 
   return { ok: false, error: "empty path step" };
 }
 
-/** Displays a widget may be a source with (ADR-0103): a saved view's grid (rows) and one-grouping bars and pies. */
+/** Displays a widget may be a source with (ADR-0103): a grid (rows, a saved view's or set up in place) and one-grouping bars and pies. */
 export const SOURCE_DISPLAYS = ["grid", "bar", "pie"] as const;
 /** Reads a follower may narrow: those with a filter in their body, and a saved view's grid. */
 export const FOLLOW_READS = ["aggregate", "query", "count", "group-counts", "view"] as const;
@@ -173,10 +237,10 @@ export function sourceGrouping(w: LinkWidget): { field: string; bucket?: string 
   return null;
 }
 
-/** Whether a widget can be a source: a grid of rows, or a one-grouping bar or pie of a type. */
+/** Whether a widget can be a source: a grid of rows (a saved view's or in place), or a one-grouping bar or pie of a type. */
 export function isSource(w: LinkWidget): boolean {
   if (typeof w.type !== "string") return false;
-  return w.display === "grid" ? w.read === "view" : sourceGrouping(w) !== null;
+  return w.display === "grid" ? w.read === "view" || w.read === "query" : sourceGrouping(w) !== null;
 }
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
