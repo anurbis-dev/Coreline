@@ -701,6 +701,13 @@ ct-client-app {
     max-height: 70dvh;
   }
 
+  /* While drawing, the docked toolbars (app.css, ADR-0042 amendment) take their two rows above the picture: the box
+     grows by them, so the picture keeps its size. */
+  .ct-client-review__frame.an-narrow:has(> .an-top:not([hidden])) {
+    height: calc(56.25vw + 2 * var(--ct-touch) + 2 * (var(--ct-an-tool) + 5px));
+    max-height: calc(70dvh + 2 * (var(--ct-an-tool) + 5px));
+  }
+
   .ct-client-review__side {
     overflow: visible;
     border-top: 1px solid var(--ct-border);

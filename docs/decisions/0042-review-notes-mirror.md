@@ -164,3 +164,11 @@ The write path calls the mirror for batches that touch mirrored notes, in the sa
 - **Every review write that changes a note costs a few more queries**: the link lookup, plus the note write and its event.
 - **Authors other than the writer stay names.** A note from Sight or a `.srev` shows "Name: text" with no author person. A user id in the rows (proposed to Sight in ADR-0037) would let them link.
 - **The mirror owns the note's content.** Editing a review note's text in Coreline's note screens is refused; it is done on the review screen.
+
+## Amendment (2026-12-25): drawing toolbars on a phone
+
+A browser check on a phone (iPhone 13, 390 × 844) found that Sight's two drawing toolbars (the tools, then the colour and size of the tool) float over the top of the frame and wrap to four lines there, covering about two-thirds of a 16:9 picture: a first stroke in the middle landed on a toolbar. This held on the studio review screen and on the client review player (ADR-0098, ADR-0099 slice 4b).
+
+Decision: below the annotator's breakpoint (`.an-narrow`, set by Sight on the frame element under its own width, 720 px in both players), Coreline's stylesheet docks the toolbars above the picture, under the frame's bar, as two rows that each scroll sideways, with every control at least 40 px (`max(2.5rem, --ct-touch)`, 44 px on touch). This is the common layout of mobile annotation tools (a docked tool strip that scrolls, outside the content), rather than a floating palette. The picture is never under a toolbar; the stage gives up two rows of height while drawing, and the client's phone frame grows by them so its picture keeps its size. Collapsing the colour row behind a button was not chosen: it needs a control inside Sight's DOM, and the docked rows already leave the whole picture free.
+
+Wider frames, a desktop included, keep Sight's floating toolbars unchanged. Sight's files are not edited (ADR-0037): the rules are in `apps/web/src/styles/app.css` and `client.css`, and lean on Sight's class names (`.an-top`, `.an-bar`, `.an-props`), which a Sight update must keep or the tests in `styles/app-css.test.js` are updated with it. Screenshots: `docs/plans/sight-mobile-toolbars/`.
