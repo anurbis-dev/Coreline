@@ -11685,6 +11685,27 @@ button.ct-badge {
   overflow-wrap: anywhere;
 }
 
+/* A client's drawing (slice 4b): its picture and "Open at f…" (the review screen on that frame). */
+.ct-client-feedback-panel__attachment {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ct-space-1) var(--ct-space-3);
+  margin-bottom: var(--ct-space-1);
+}
+
+.ct-client-feedback-panel__pic img {
+  display: block;
+  max-width: min(100%, 22rem);
+  max-height: 14rem;
+  border-radius: var(--ct-radius, 6px);
+  border: 1px solid var(--ct-border-secondary);
+}
+
+.ct-client-feedback-panel__picked {
+  margin: 0;
+}
+
 .ct-client-feedback-panel__reply {
   display: flex;
   flex-direction: column;

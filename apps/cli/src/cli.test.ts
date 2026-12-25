@@ -1232,7 +1232,8 @@ describe("coreline tasks on the starter setup (ADR-0059)", { skip: skipWithoutDb
     for (const [i, k] of ["person", "project", "a", "b"].entries()) ids[k] = seeded.records[i]!.id;
     const auth = new AuthService(db.pool);
     await auth.createUser({ login: "admin", name: "Admin", password: "admin-password", isAdmin: true, person: { type: "person", id: ids.person! } });
-    app = buildApp({ checkDatabase: async () => {}, version: "test", api: { pool: db.pool, meta, auth, perms, secureCookies: false } });
+    const files = new FileService(db.pool, new StorageRegistry([new DiskStorage(await mkdtemp(join(tmpdir(), "cli-files-")))]), "cli-test-secret-long", null);
+    app = buildApp({ checkDatabase: async () => {}, version: "test", api: { pool: db.pool, meta, auth, perms, secureCookies: false, files } });
     await app.listen({ host: "127.0.0.1", port: 0 });
     dir = await mkdtemp(join(tmpdir(), "cli-tasks-"));
     await cli(["login", "--server", `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`, "--login", "admin", "--password-stdin"]);
@@ -1268,8 +1269,13 @@ describe("coreline tasks on the starter setup (ADR-0059)", { skip: skipWithoutDb
     const replied = await cli(["client-feedback", "reply", "version", String(version), "--text", "Here is v001", "--group", String(group.id)]);
     assert.deepEqual(replied.notes.map((n: { text: string; group: { id: number } }) => [n.text, n.group.id]), [["Here is v001", group.id]]);
     assert.deepEqual((await cli(["client-feedback", "show", "version", String(version)])).sharedWith, [{ id: group.id, name: "Acme" }]);
+    // A reply with a picture (slice 4b): the file goes up first, then rides along as the note's attachment.
+    const png = join(await mkdtemp(join(tmpdir(), "cli-pic-")), "markup.png");
+    await writeFile(png, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64"));
+    const withPic = await cli(["client-feedback", "reply", "version", String(version), "--text", "Marked up", "--reply-to", String(replied.notes[0].id), "--attach", png]);
+    assert.equal(withPic.notes.at(-1).attachment.name, "markup.png");
     const listed = await cli(["client-feedback", "list", "playlist", String(playlist)]);
-    assert.deepEqual(listed.items.map((i: { id: number; notes: unknown[]; decision: { current: unknown } }) => [i.id, i.notes.length, i.decision.current]), [[version, 1, null]]);
+    assert.deepEqual(listed.items.map((i: { id: number; notes: unknown[]; decision: { current: unknown } }) => [i.id, i.notes.length, i.decision.current]), [[version, 2, null]]);
     assert.deepEqual((await cli(["client-groups", "list", "--project", String(ids.project)])).groups.map((g: { id: number }) => g.id), [group.id]);
     assert.deepEqual((await cli(["client-groups", "unshare", String(group.id), "playlist", String(playlist)])).group.shares, []);
     assert.deepEqual((await cli(["client-groups", "remove", String(group.id), "acme"])).group.members, []);

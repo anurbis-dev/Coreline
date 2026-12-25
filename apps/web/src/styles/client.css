@@ -711,6 +711,24 @@ ct-client-app {
     display: none;
   }
 
+  /* Every tool of the bar stays on screen (Draw is the last): the item's name gives way, cut with an ellipsis. */
+  .ct-client-review__frame .ct-review__bar {
+    gap: 0;
+  }
+
+  .ct-client-review__frame .ct-review__title {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .ct-client-review__frame .ct-review__spacer,
+  .ct-client-review__frame .ct-client-review__pos {
+    display: none;
+  }
+
   .ct-client__thumb {
     width: 6rem;
   }
@@ -865,6 +883,64 @@ ct-client-app {
   margin: 0.15rem 0 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+/* A note's drawing (slice 4b): the flattened picture, and the frame it was drawn on (moves the player there). */
+.ct-client-feedback__attachment {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.75rem;
+  margin-top: 0.35rem;
+}
+
+.ct-client-feedback__pic {
+  display: block;
+  max-width: 100%;
+}
+
+.ct-client-feedback__pic img {
+  display: block;
+  max-width: 100%;
+  max-height: 12rem;
+  border-radius: 6px;
+  border: 1px solid var(--ct-border-secondary);
+}
+
+.ct-client-feedback__frame {
+  font-size: 0.85rem;
+}
+
+/* What goes with the note: the drawing on the frame, or an offer to draw. Filled in place, never empty space. */
+.ct-client-feedback__drawing {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin: 0;
+  font-size: 0.85rem;
+}
+
+.ct-client-feedback__drawing:empty {
+  display: none;
+}
+
+.ct-client-feedback__notice {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--ct-muted);
+}
+
+/* Drawing on the client site (slice 4b): Sight's annotator brings its tools only. Its notes panel and the button that
+   opens it are not offered: the client's notes are written in the side panel. */
+.ct-client-review__frame .an-panel,
+.ct-client-review__frame [data-act="panel"] {
+  display: none !important;
+}
+
+/* The draw button keeps its words on a desktop and turns to its icon on a phone, like play through. */
+.ct-client-review__draw[aria-pressed="true"],
+.ct-client-review__draw.on {
+  color: var(--ct-accent-highlight);
 }
 
 .ct-client-feedback__failed p {

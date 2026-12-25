@@ -217,11 +217,17 @@ export class ClientNotifier {
   }
 }
 
-/** A database or connection failure, not a problem with one event: the batch stops and is tried again later. */
+/**
+ * Whether an error stops the batch (tried again later) rather than skipping its event: every database error does, as
+ * it may pass (a lock, a migration, a stale schema), except bad data in the event itself (SQLSTATE class 22). Errors
+ * of our own reading code (no SQLSTATE) are about the event and skip it.
+ */
 function fatal(err: unknown): boolean {
   const code = (err as { code?: unknown } | null)?.code;
-  if (typeof code === "string" && /^(08|40|53|57|58|XX|E[A-Z]+$)/.test(code)) return true;
-  return /Connection terminated|not queryable/i.test(err instanceof Error ? err.message : "");
+  // A SQLSTATE is five digits and capitals; Node's network codes (ECONNRESET…) are fatal too; anything else is ours.
+  const database = typeof code === "string" && (/^[0-9A-Z]{5}$/.test(code) || /^E[A-Z]+$/.test(code));
+  if (!database) return /Connection terminated|not queryable/i.test(err instanceof Error ? err.message : "");
+  return !String(code).startsWith("22");
 }
 
 /** Active client accounts in the client groups of a project, or of one group. */

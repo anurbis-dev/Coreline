@@ -232,6 +232,18 @@ export class FileService {
     return (await this.get(file.id))!;
   }
 
+  /**
+   * A small file made on the server from bytes already in memory (a client's flattened drawing, ADR-0099 amendment):
+   * the same path as an upload, so the user's size and daily limits apply and the file lands in the default storage.
+   */
+  async storeBytes(user: { id: number; isAdmin: boolean }, input: { name: string; mime: string; bytes: Buffer }): Promise<FileRow> {
+    const size = input.bytes.length;
+    if (size < 1 || size > MAX_CHUNK) throw new FileError(413, `a stored file is 1..${MAX_CHUNK} bytes`);
+    const upload = await this.createUpload(user, { name: input.name, size, mime: input.mime });
+    await this.appendChunk(user.id, upload.id, { start: 0, end: size - 1, total: size }, Readable.from([input.bytes]));
+    return this.completeUpload(user.id, upload.id);
+  }
+
   /** Removes expired, unfinished uploads and their bytes. */
   async purgeExpiredUploads(): Promise<number> {
     const r = await this.pool.query("DELETE FROM uploads WHERE expires_at < now() RETURNING storage, key");

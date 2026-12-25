@@ -13,7 +13,7 @@ Sharing is moving from `client_shares` rows to a field on the playlist (`stage/p
 
 ### Stored per client, derived from the journal
 
-- **Table `client_notifications`** (migration 0044): `user_id`, `kind` (`items_added` | `studio_reply`), a target (the container for `items_added`, the item for `studio_reply`), the container to open, `ids` (the items added, or the reply notes), `created_at`, `updated_at`, `read_at`.
+- **Table `client_notifications`** (migration 0045): `user_id`, `kind` (`items_added` | `studio_reply`), a target (the container for `items_added`, the item for `studio_reply`), the container to open, `ids` (the items added, or the reply notes), `created_at`, `updated_at`, `read_at`.
 - **Grouping.** A partial unique index allows one unread notice per (user, kind, target). A new event merges its ids into the open notice and moves `updated_at`. Ten versions added in ten edits make one "10 new versions in Week 52". Once read, the next addition starts a new notice.
 - **Written by a journal follower** (`clients/notifications.ts`, `ClientNotifier`), like the rollup follower (ADR-0058). It keeps a cursor row (`client_notify_cursor`) locked `FOR UPDATE SKIP LOCKED`, so several server processes never write a notice twice, and it works with no client connected. Considered: writing notices in the write's own transaction. A playlist edit goes through the generic batch path (`applyBatch`), and hooking client logic into it would put client rules into every write. The follower reads the journal, as notifications (ADR-0023) and rollups do.
 - **Not journaled.** A notice is a per-reader view of events already in the journal, like studio notifications (ADR-0023). It is not a business record, and marking one read is personal state.

@@ -3,7 +3,8 @@
 // fields, and the container's items to step through. It shows only what the client's access returns: the item must be
 // in the shared container, its file comes from GET /api/records/:type/:id/files/:field (signed URLs through the
 // client's access) and nothing links into the studio app. The side panel holds the client's decision and notes
-// (ct-client-feedback.js, ADR-0099); drawing on the frame is not here yet.
+// (ct-client-feedback.js, ADR-0099). "Draw" turns on Sight's annotator over an in-memory store (lib/client-drawing.js,
+// slice 4b): the client draws on the frame on screen, and the note it sends carries the flattened picture.
 // /client/:type/:id/review/:item
 
 import { t, tOptional } from "../../i18n/index.js";
@@ -17,6 +18,9 @@ import { sightVideoHooks, videoBarElement, wireVideoBar } from "../../ui/sight-p
 import { mountImage } from "../../vendor/sight/viewers/image.js";
 import { mountVideo } from "../../vendor/sight/viewers/video.js";
 import { viewerFor } from "../../vendor/sight/viewers/viewer.js";
+import { createAnnotator } from "../../vendor/sight/annotate.js";
+import { createClientDrawStore, drawingsAt, flattenDrawing, frameOf, pictureFileName } from "../../lib/client-drawing.js";
+import { currentClient } from "./client-session.js";
 import { stateCard, waitLabel } from "./ct-client-app.js";
 import { forgetContainer, readContainer, recentContainer, rememberContainer } from "./ct-client-container.js";
 import { clientLive } from "../../lib/client-live.js";
@@ -24,6 +28,78 @@ import { pictureBox } from "./ct-client-home.js";
 
 /** Sight's strings through Coreline's i18n (rule 7): `sight.<key>`, else Sight's own English. */
 const sightT = (/** @type {string} */ key, /** @type {Record<string, unknown> | undefined} */ vars) => tOptional(`sight.${key}`, /** @type {any} */ (vars)) ?? undefined;
+
+/** The annotator's personal settings (tool, colour, width) are kept in this browser under this prefix. */
+const SETTING_PREFIX = "coreline-client-sight:";
+/** Below this width of the frame the annotator lays its panels out for a phone. */
+const NARROW_AT = 720;
+
+/**
+ * The page's one annotator and store (Sight's write queue is one per page and takes the first store; the annotator adds
+ * page listeners per frame element, so the frame element `light` is made once too). Bound to the signed-in client:
+ * another account in the same tab gets its own (the client site reloads on a sign-out).
+ * `media` holds, per asset id on screen, its frame rate and playable URL for the store.
+ * `onDrawings` is told when the drawings of the asset on screen change (the note box shows what goes with a note).
+ * `drawOn` says whether the item on screen takes drawings (its feedback answer says so).
+ * @type {{ userId: number, store: ReturnType<typeof createClientDrawStore>, annot: any, light: HTMLElement, media: Map<string, { fps: number, url: string }>, onDrawings: (() => void) | null, drawOn: boolean } | null}
+ */
+let shared = null;
+
+/** Annotator settings pinned closed (Sight setting names, not translation keys). */
+const CLOSED_SETTINGS = new Set(["panel", "read"].map((k) => `sight.annotate.${k}`));
+
+/** @param {number} userId */
+function sharedFor(userId) {
+  if (shared && shared.userId === userId) return shared;
+  /** @type {Map<string, { fps: number, url: string }>} */
+  const media = new Map();
+  const store = createClientDrawStore({ userId, fps: (aid) => media.get(aid)?.fps ?? 0, mediaUrl: (aid) => media.get(aid)?.url ?? "" });
+  const local = (/** @type {string} */ key) => {
+    // The annotator's notes panel stays closed: notes are written in the side panel (ct-client-feedback.js).
+    if (CLOSED_SETTINGS.has(key)) return "false";
+    try {
+      return localStorage.getItem(SETTING_PREFIX + key);
+    } catch {
+      return null;
+    }
+  };
+  const annot = createAnnotator({
+    store,
+    getSetting: local,
+    putSetting: (/** @type {string} */ key, /** @type {string} */ value) => {
+      try {
+        localStorage.setItem(SETTING_PREFIX + key, value);
+      } catch {
+        // Private mode: the tool settings last for this visit.
+      }
+    },
+    author: () => currentClient()?.name ?? "",
+    // Drawing only: the client's notes are written in the side panel, so the annotator's notes panel, note states and
+    // review states are not offered.
+    // The Draw button (Sight's #annoBtn) shows only while the server stores drawings with client notes.
+    can: (/** @type {string} */ cap) => cap === "write" && sh.drawOn,
+    readPanel: false,
+    notesBtnShown: () => false,
+    onLooseDrawings: () => sh.onDrawings?.(),
+    narrowAt: NARROW_AT,
+    t: sightT,
+  });
+  const sh = { userId, store, annot, light: h("div", { class: "light ct-review__light ct-client-review__frame" }), media, onDrawings: /** @type {(() => void) | null} */ (null), drawOn: false };
+  shared = sh;
+  return sh;
+}
+
+/**
+ * What the side panel asks of the player for a note with a drawing (ct-client-feedback.js).
+ * @typedef {{
+ *   drawable: () => boolean,
+ *   pending: () => { count: number, label: string } | null,
+ *   capture: () => Promise<{ blob: Blob, name: string, frame: { field: string, t: number, fps: number | null }, ids: string[], frameMissing: boolean } | null>,
+ *   clear: (ids: string[]) => Promise<void>,
+ *   startDrawing: () => void,
+ *   seek: (frame: { field: string, t: number }) => boolean,
+ * }} DrawingPlayer
+ */
 
 /**
  * What Sight's 2D viewers ask of the annotator (view2d.js, video.js, video-bar.js), for a frame without one: nothing
@@ -70,6 +146,8 @@ export class CtClientReview extends HTMLElement {
   viewer = null;
   /** @type {any} */
   vbar = null;
+  /** @type {import("./ct-client-feedback.js").CtClientFeedback | null} */
+  feedback = null;
 
   connectedCallback() {
     void this.open();
@@ -90,6 +168,7 @@ export class CtClientReview extends HTMLElement {
     }
     this.viewer = null;
     this.mounted = false;
+    if (shared) shared.onDrawings = null;
   }
 
   /** Whether "play through" is on: the end of a video moves to the next item (a link's `?all=1`). */
@@ -158,7 +237,20 @@ export class CtClientReview extends HTMLElement {
     const titleEl = h("h1", { class: "ct-review__title", tabindex: "-1", title: `${listName} · ${itemName}` }, itemName);
     const bar = h("div", { class: "light-bar ct-review__bar" }, back, prevEl, posEl, nextEl, titleEl, h("span", { class: "ct-review__spacer" }), thru);
     const stage = h("div", { class: "ct-review__stage" }, waitLabel(t("client.loadingMedia")));
-    const frame = h("div", { class: "light ct-review__light ct-client-review__frame" }, bar, stage);
+    const user = currentClient();
+    const sh = user ? sharedFor(user.id) : null;
+    // Draw (slice 4b): shown once the media is on screen and the server says drawings go with notes.
+    const drawBtn = h(
+      "button",
+      { type: "button", id: "annoBtn", class: "ct-review__tool an-btn ct-client-review__draw", hidden: true, title: t("client.draw.title"), "aria-label": t("client.draw.title"), onclick: () => sh?.annot.toggle() },
+      icon("pencil"),
+      h("span", { class: "ct-client-review__tool-text" }, t("client.draw.button")),
+      h("span", { class: "an-badge", hidden: true }),
+    );
+    const eyeBtn = h("button", { type: "button", id: "drawEyeBtn", class: "ct-review__tool an-btn", hidden: true, "aria-label": t("client.draw.hide") });
+    bar.append(eyeBtn, drawBtn);
+    const frame = sh?.light ?? h("div", { class: "light ct-review__light ct-client-review__frame" });
+    render(frame, bar, stage);
 
     const detailsOf = (/** @type {typeof fields} */ f, /** @type {string} */ name) =>
       f.length ? h("dl", { class: "ct-client-review__fields" }, ...f.filter((x) => x.text !== name).flatMap((x) => [h("dt", {}, x.label), h("dd", { class: x.type === "longtext" ? "ct-client-review__long" : "" }, x.text)])) : h("span", { hidden: true });
@@ -244,9 +336,12 @@ export class CtClientReview extends HTMLElement {
     side.querySelector(".ct-client-review__item--current")?.scrollIntoView({ block: "nearest" });
 
     let fileFps = 0;
-    // Keys: Space plays and pauses, ← and → step a frame, ↑ and ↓ go to the previous and next item.
+    // Keys: the annotator's while drawing (tools, undo), then Space plays and pauses, ← and → step a frame, ↑ and ↓ go
+    // to the previous and next item.
     const onKey = (/** @type {KeyboardEvent} */ e) => {
-      if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || isTyping(e.target)) return;
+      if (e.defaultPrevented) return;
+      if (this.mounted && !drawBtn.hidden && sh?.annot.onKey(e)) return;
+      if (e.ctrlKey || e.metaKey || e.altKey || isTyping(e.target)) return;
       const video = this.viewer?.media instanceof HTMLVideoElement ? /** @type {HTMLVideoElement} */ (this.viewer.media) : null;
       if (e.key === " " && video) {
         e.preventDefault();
@@ -291,12 +386,23 @@ export class CtClientReview extends HTMLElement {
     fileFps = Number(file.fps) || 0;
     const isVideo = kind === "video";
     const asset = { id: `client:${current.type}:${current.id}:${field}`, kind, name: String(file.name ?? ""), ext: extOf(file.name), width: Number(file.width) || 0, height: Number(file.height) || 0, duration: Number(file.duration) || 0 };
-    const annot = readOnlyAnnotator(() => fileFps);
+    let url = playUrl(file);
+    const annot = sh ? sh.annot : readOnlyAnnotator(() => fileFps);
     const vbarEl = isVideo ? videoBarElement() : null;
     if (vbarEl) frame.append(vbarEl);
     const ctl = /** @type {Record<string, any>} */ ({ el: frame, bar: vbarEl, asset });
+    if (sh) {
+      sh.drawOn = !!this.feedback?.drawingsOn;
+      sh.media.set(asset.id, { fps: fileFps, url });
+      sh.annot.mount(frame);
+      sh.annot.setAsset(asset);
+      sh.annot.refreshCaps?.();
+      this.cleanups.push(() => {
+        if (sh.annot.isOn()) sh.annot.toggle(false);
+        sh.annot.unmount();
+      });
+    }
     this.mounted = true;
-    let url = playUrl(file);
     /** @type {Record<string, any>} */
     let hooks = {};
     if (isVideo) {
@@ -322,6 +428,7 @@ export class CtClientReview extends HTMLElement {
     this.cleanups.push(() => this.viewer?.destroy?.());
     const media = /** @type {HTMLImageElement | HTMLVideoElement} */ (this.viewer.media);
     if (media instanceof HTMLVideoElement && vbarEl && this.vbar) this.cleanups.push(wireVideoBar(this.vbar, vbarEl, media));
+    if (sh) this.wireDrawing(sh, { media, asset, field, token });
     // An expired signed URL: new URLs, then the picture again, a video where it was. A second failure in a row, or no
     // new URLs, says so with Retry instead of leaving a blank stage (a format the browser cannot play, a copy not made yet).
     let retried = false;
@@ -340,6 +447,7 @@ export class CtClientReview extends HTMLElement {
           if (!playUrl(fresh)) return failed(fresh);
           file = fresh;
           url = playUrl(fresh);
+          sh?.media.set(asset.id, { fps: fileFps, url });
           media.src = url;
           if (media instanceof HTMLVideoElement && time) media.currentTime = time;
         },
@@ -364,9 +472,98 @@ export class CtClientReview extends HTMLElement {
   feedbackFor(type, id) {
     const el = /** @type {import("./ct-client-feedback.js").CtClientFeedback} */ (document.createElement("ct-client-feedback"));
     el.item = { type, id };
+    this.feedback = el;
     el.dataset.slot = "client-feedback";
     el.classList.add("ct-client-review__feedback");
     return el;
+  }
+
+  /**
+   * Drawing on the item on screen (slice 4b): the Draw button, and what the side panel asks of the player for a note
+   * with a drawing. The drawings shown at the playhead go with the next note; once it is sent they are cleared.
+   * @param {NonNullable<typeof shared>} sh
+   * @param {{ media: HTMLImageElement | HTMLVideoElement, asset: { id: string, name: string, width: number, height: number }, field: string, token: number }} at
+   */
+  wireDrawing(sh, { media, asset, field, token }) {
+    const video = media instanceof HTMLVideoElement ? media : null;
+    const fps = () => Number(sh.annot.fps?.()) || sh.media.get(asset.id)?.fps || 25;
+    const time = () => (video ? video.currentTime : null);
+    const live = () => token === this.token && this.mounted;
+    const fb = this.feedback;
+    /** @type {DrawingPlayer} */
+    const player = {
+      drawable: () => live(),
+      pending: () => {
+        // A playing video has no frame to draw on: what goes with a note is said once it stops.
+        if (!live() || (video && !video.paused)) return null;
+        const items = drawingsAt(sh.annot, time(), fps());
+        if (!items.length) return null;
+        const t0 = time();
+        return { count: items.length, label: t0 === null ? "" : frameOf(t0, fps()).label };
+      },
+      capture: async () => {
+        if (!live()) return null;
+        // What is being drawn right now counts: the annotator commits its open stroke or text first.
+        await sh.annot.flush?.();
+        if (video && !video.paused) return null;
+        const t0 = time();
+        const items = drawingsAt(sh.annot, t0, fps());
+        if (!items.length) return null;
+        const label = t0 === null ? "" : frameOf(t0, fps()).label;
+        const { blob, frameMissing } = await flattenDrawing({ media, items, width: asset.width, height: asset.height, label });
+        return { blob, name: pictureFileName(asset.name, label), frame: { field, t: t0 ?? 0, fps: t0 === null ? null : fps() }, ids: items.map((/** @type {any} */ it) => it.id), frameMissing };
+      },
+      clear: async (ids) => {
+        if (!ids.length) return;
+        await sh.annot.flush?.();
+        const now = Date.now() + 1;
+        sh.store.forget(ids);
+        if (token === this.token) sh.annot.applyRows(ids.map((id) => ({ id, kind: "shape", target_asset_id: asset.id, deleted_at: now, updated_at: now })));
+        if (sh.annot.isOn() && !drawingsAt(sh.annot, null, fps()).length) sh.annot.toggle(false);
+      },
+      startDrawing: () => {
+        if (!live()) return;
+        if (video && !video.paused) video.pause();
+        if (!sh.annot.isOn()) sh.annot.toggle(true);
+      },
+      seek: (frame) => {
+        if (!live() || frame.field !== field) return false;
+        if (video) {
+          video.pause();
+          video.currentTime = Math.max(0, frame.t);
+        }
+        media.scrollIntoView?.({ block: "nearest" });
+        return true;
+      },
+    };
+    const changed = () => fb?.drawingChanged();
+    sh.onDrawings = changed;
+    if (video) {
+      // The note box says which frame a drawing goes with, so it follows the playhead.
+      for (const ev of ["seeked", "pause", "play"]) video.addEventListener(ev, changed);
+      this.cleanups.push(() => {
+        for (const ev of ["seeked", "pause", "play"]) video.removeEventListener(ev, changed);
+      });
+    }
+    // Drawing changes the annotator makes without a new loose-drawing count (a moved stroke) need no new label.
+    if (fb) {
+      fb.player = player;
+      const known = (/** @type {boolean} */ on) => {
+        if (token !== this.token) return;
+        sh.drawOn = on;
+        if (!on && sh.annot.isOn()) sh.annot.toggle(false);
+        sh.annot.refreshCaps?.();
+      };
+      known(fb.drawingsOn);
+      fb.onDrawingsKnown = known;
+      fb.drawingChanged();
+    }
+    this.cleanups.push(() => {
+      if (fb && fb.player === player) {
+        fb.player = null;
+        fb.onDrawingsKnown = null;
+      }
+    });
   }
 
   /**

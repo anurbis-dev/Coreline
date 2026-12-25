@@ -24,7 +24,7 @@ import { loadSettings } from "../settings.ts";
 import { resolveSharing, type ResolvedSharing } from "../clients/config.ts";
 import { clientAccess, loadClientScope } from "../clients/access.ts";
 import { CLIENT_GROUP_EVENT } from "../clients/service.ts";
-import { CLIENT_NOTE_EVENT, FeedbackError, FeedbackService } from "../clients/feedback.ts";
+import { CLIENT_NOTE_EVENT, FeedbackError, FeedbackService, type FeedbackFiles } from "../clients/feedback.ts";
 import { ClientViews, type ClientContext } from "../clients/views.ts";
 import { unreadNotices } from "../clients/notifications.ts";
 
@@ -86,7 +86,8 @@ export interface ClientChannelDeps {
   schemas: SchemaCache;
   auth: AuthService;
   perms: PermissionService;
-  files?: PictureSource;
+  /** Signs thumbnails and note attachments (drawings) as the client GETs do. */
+  files?: PictureSource & FeedbackFiles;
   /** Runs work in the hub's order, so a subscription and the event pump never interleave. */
   serialize<T>(fn: () => Promise<T>): Promise<T>;
   /** The last journal position the hub processed. */
@@ -99,18 +100,20 @@ export class ClientChannel {
   private readonly conns = new Set<ClientConn>();
   private readonly unreadPending = new Set<number>();
   private unreadTimer: NodeJS.Timeout | null = null;
-  private unreadRun: Promise<void> = Promise.resolve();
+  private unreadBusy = false;
   private readonly views: ClientViews;
   private readonly feedback: FeedbackService;
   /** The hub position at the last pass of ready files: previews made after a client's `since` are not in the journal. */
   private picturesSeq = -1;
   /** The sharing setting as it resolved for a schema version; dropped by settings and schema events. */
   private sharing: { version: number; value: ResolvedSharing } | null = null;
+  /** Moves with every setting or schema change, so a read that raced one is not cached. */
+  private sharingGeneration = 0;
 
   constructor(deps: ClientChannelDeps) {
     this.deps = deps;
     this.views = new ClientViews(deps.pool, deps.files);
-    this.feedback = new FeedbackService(deps.pool);
+    this.feedback = new FeedbackService(deps.pool, deps.files ?? null);
   }
 
   /** Open client sockets and their views, for monitoring and tests. */
@@ -241,8 +244,13 @@ export class ClientChannel {
   }
 
   private async resolved(schema: LoadedSchema): Promise<ResolvedSharing> {
-    if (this.sharing?.version !== schema.version) this.sharing = { version: schema.version, value: resolveSharing(schema, (await loadSettings(this.deps.pool))["client.sharing"]) };
-    return this.sharing.value;
+    if (this.sharing?.version === schema.version) return this.sharing.value;
+    // Read outside the hub's queue too (badge counts): a setting change seen while reading must not be overwritten
+    // by what was read before it, so the result is kept only when no change came in meanwhile.
+    const generation = this.sharingGeneration;
+    const value = resolveSharing(schema, (await loadSettings(this.deps.pool))["client.sharing"]);
+    if (generation === this.sharingGeneration) this.sharing = { version: schema.version, value };
+    return value;
   }
 
   /** The client's view of the studio now: one scope read (ADR-0098: the scope is never cached across changes). */
@@ -273,7 +281,10 @@ export class ClientChannel {
    */
   async batch(events: ChannelEvent[], lastSeq: number): Promise<void> {
     // First, whatever else: a later subscription must never be built with a setting that changed meanwhile.
-    if (events.some((e) => e.entity_type === SETTINGS_EVENT || e.op === "schema")) this.sharing = null;
+    if (events.some((e) => e.entity_type === SETTINGS_EVENT || e.op === "schema")) {
+      this.sharing = null;
+      this.sharingGeneration++;
+    }
     if (!this.conns.size || !events.length) return;
     if (events.some((e) => e.entity_type === USER_EVENT)) await this.recheckSessions();
     if (!this.conns.size) return;
@@ -436,18 +447,28 @@ export class ClientChannel {
 
   /**
    * Counts the badge of these accounts again soon, coalesced and outside the hub's queue: counting reads the scope and
-   * the threads, and must not hold up anyone's deltas. Counts run one after another, so a later one is never overtaken.
+   * the threads, and must not hold up anyone's deltas. One pass runs at a time, so a later count is never overtaken.
    */
   scheduleUnread(users: Iterable<number>): void {
     for (const u of users) this.unreadPending.add(u);
-    if (this.unreadTimer || !this.unreadPending.size) return;
-    this.unreadTimer = setTimeout(() => {
-      this.unreadTimer = null;
-      const due = [...this.unreadPending];
-      this.unreadPending.clear();
-      this.unreadRun = this.unreadRun.then(() => this.pushUnread(due)).catch((e: unknown) => console.error("client channel: unread", e));
-    }, UNREAD_DELAY_MS);
+    if (this.unreadTimer || this.unreadBusy || !this.unreadPending.size) return;
+    this.unreadTimer = setTimeout(() => void this.countUnread(), UNREAD_DELAY_MS);
     this.unreadTimer.unref?.();
+  }
+
+  /** One recount pass at a time; accounts asked for meanwhile wait for the next pass. */
+  private async countUnread(): Promise<void> {
+    this.unreadTimer = null;
+    this.unreadBusy = true;
+    try {
+      while (this.unreadPending.size) {
+        const due = [...this.unreadPending];
+        this.unreadPending.clear();
+        await this.pushUnread(due).catch((e: unknown) => console.error("client channel: unread", e));
+      }
+    } finally {
+      this.unreadBusy = false;
+    }
   }
 
   /** Closes sockets whose session ended (revoked, deactivated, signed out, expired) and refreshes the others' user. */
