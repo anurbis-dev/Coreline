@@ -7,10 +7,11 @@ import { isClientAccount, safeClientNext } from "../../lib/client-site.js";
 import { h, render } from "../../lib/dom.js";
 import { navigate } from "../../lib/router.js";
 import { clientSignIn } from "./client-session.js";
+import { brandParts, setTitle } from "../../lib/client-branding.js";
 
 export class CtClientSignIn extends HTMLElement {
   connectedCallback() {
-    document.title = `${t("client.signInTitle")} · ${t("client.siteName")}`;
+    setTitle(t("client.signInTitle"));
     const login = h("input", { class: "ct-input", id: "ct-client-login", name: "username", autocomplete: "username", autocapitalize: "none", spellcheck: "false", required: true, maxlength: 64 });
     const password = h("input", { class: "ct-input", id: "ct-client-password", name: "password", type: "password", autocomplete: "current-password", required: true, maxlength: 1000 });
     const message = h("p", { class: "ct-client__error", role: "alert", id: "ct-client-sign-in-error" });
@@ -66,7 +67,7 @@ export class CtClientSignIn extends HTMLElement {
   }
 }
 
-/** The site's name above a bare page's card. */
+/** The studio's brand (ADR-0101) above a bare page's card: its logo and name, or Coreline's when unset. */
 export function brand() {
-  return h("p", { class: "ct-client__brand ct-client__brand--bare" }, h("span", { class: "ct-client__brand-name" }, t("app.name")), h("span", { class: "ct-client__brand-sub" }, t("client.siteName")));
+  return h("p", { class: "ct-client__brand ct-client__brand--bare", "data-ct-brand": "" }, ...brandParts());
 }

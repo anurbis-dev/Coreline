@@ -1,4 +1,4 @@
-// Admin panel, clients section (ADR-0098, slice 2): client accounts with their one-time invite links, client groups
+// Admin panel, clients section (ADR-0098, slice 2): the client site's branding (ADR-0101, admin-branding.js), client accounts with their one-time invite links, client groups
 // per project with their clients, the project's playlists on the client site (read only: that is each playlist's own
 // "Show on client site" field, set in the grid or on its page), and what clients see (the `client.sharing` setting).
 // Administrators only, as the server's calls are. The invite link is shown once, when it is made: the server keeps
@@ -27,6 +27,7 @@ import { showError, showMessage } from "../ui/toast.js";
 import { showSecretOnce } from "./account-view.js";
 import { loadProjects } from "./admin-projects.js";
 import { button } from "./admin-schema.js";
+import { drawBranding } from "./admin-branding.js";
 
 /**
  * @typedef {import("../lib/clients.js").ClientAccount} ClientAccount
@@ -64,7 +65,10 @@ export async function renderClients(el) {
     drawAccounts();
     drawGroups();
   };
-  render(el, h("div", { class: "ct-admin__bar" }, h("h2", { class: "ct-section-title" }, t("clients.title"))), h("p", { class: "ct-muted" }, t("clients.intro")), accounts, groups, sharing);
+  // The client site's branding (ADR-0101) comes first: it is what every client sees before anything else.
+  const branding = h("div", { class: "ct-clients__block ct-branding" });
+  render(el, h("div", { class: "ct-admin__bar" }, h("h2", { class: "ct-section-title" }, t("clients.title"))), h("p", { class: "ct-muted" }, t("clients.intro")), branding, accounts, groups, sharing);
+  drawBranding(branding);
   drawAccounts();
   drawGroups();
   drawSharing();

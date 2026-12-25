@@ -27,6 +27,7 @@ import { CLIENT_GROUP_EVENT } from "../clients/service.ts";
 import { CLIENT_NOTE_EVENT, FeedbackError, FeedbackService, type FeedbackFiles } from "../clients/feedback.ts";
 import { ClientViews, type ClientContext } from "../clients/views.ts";
 import { unreadNotices } from "../clients/notifications.ts";
+import { publicBranding } from "../clients/branding.ts";
 
 /** The path of the client channel. */
 export const CLIENT_CHANNEL_PATH = "/api/client/ws";
@@ -109,6 +110,8 @@ export class ClientChannel {
   private sharing: { version: number; value: ResolvedSharing } | null = null;
   /** Moves with every setting or schema change, so a read that raced one is not cached. */
   private sharingGeneration = 0;
+  /** The public branding last sent to sockets after a settings change (ADR-0101). */
+  private lastBranding: string | null = null;
 
   constructor(deps: ClientChannelDeps) {
     this.deps = deps;
@@ -161,7 +164,11 @@ export class ClientChannel {
         this.deps.serialize(() => this.onMessage(conn, raw)).catch(() => send(conn, { t: "error", message: "the request failed" }));
       });
       // No journal position here: a client hears positions only with its own views' changes.
-      send(conn, { t: "hello" });
+      // The branding (ADR-0101) as it is now rides on hello: a change between the page's read and this connect is not
+      // missed, and later changes come as `branding` messages.
+      void this.brandingBody()
+        .catch(() => null)
+        .then((branding) => send(conn, branding ? { t: "hello", branding } : { t: "hello" }));
       // The unread notices badge (ADR-0100), counted with what the client may see now.
       this.scheduleUnread([conn.user.id]);
     });
@@ -234,6 +241,22 @@ export class ClientChannel {
     return (r.rowCount ?? 0) > 0;
   }
 
+  /** The public branding (ADR-0101): the same body as GET /api/client/branding, and nothing else. */
+  private async brandingBody() {
+    const branding = publicBranding((await loadSettings(this.deps.pool))["client.branding"]);
+    this.lastBranding = JSON.stringify(branding);
+    return branding;
+  }
+
+  /** After a settings change: the branding to every client socket, when its public body changed. */
+  private async pushBranding(): Promise<void> {
+    // Every socket got the branding with hello, which also set lastBranding, so an unchanged body sends nothing.
+    const before = this.lastBranding;
+    const branding = await this.brandingBody();
+    if (this.lastBranding === before) return;
+    for (const conn of this.conns) send(conn, { t: "branding", branding });
+  }
+
   /** Journal types whose records the client site shows or reads through: containers, items, notes, thread rows. */
   private projectTypes(sharing: ResolvedSharing): Set<string> {
     const out = new Set<string>([CLIENT_NOTE_EVENT]);
@@ -286,6 +309,7 @@ export class ClientChannel {
       this.sharingGeneration++;
     }
     if (!this.conns.size || !events.length) return;
+    if (events.some((e) => e.entity_type === SETTINGS_EVENT)) await this.pushBranding();
     if (events.some((e) => e.entity_type === USER_EVENT)) await this.recheckSessions();
     if (!this.conns.size) return;
     const schema = await this.deps.schemas.get();

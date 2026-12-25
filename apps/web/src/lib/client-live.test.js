@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ClientLive, CLOSE_SESSION_ENDED, RECONNECT_GRACE_MS } from "./client-live.js";
+import { ClientLive, CLOSE_SESSION_ENDED, LIVE_BRANDING_EVENT, RECONNECT_GRACE_MS } from "./client-live.js";
 
 const g = /** @type {any} */ (globalThis);
 g.location ??= { protocol: "http:", host: "localhost" };
@@ -134,5 +134,18 @@ test("a view the server failed to read is asked for again from where it was", as
   assert.equal(sockets[0].sent.length, 0);
   t.mock.timers.tick(5000);
   assert.deepEqual(sockets[0].sent, [{ t: "sub", sub: "s1", view: "home", since: 4 }]);
+  live.close();
+});
+
+test("the branding (ADR-0101) comes with hello and on change", () => {
+  const { live, sockets } = setup();
+  /** @type {any[]} */
+  const got = [];
+  live.addEventListener(LIVE_BRANDING_EVENT, (e) => got.push(/** @type {CustomEvent} */ (e).detail));
+  live.subscribe({ view: "home" }, { seq: 1, projects: [] }, () => {});
+  const ws = sockets[0];
+  ws.server({ t: "hello", branding: { name: "Acme", color: null, colorText: null, logo: null } });
+  ws.server({ t: "branding", branding: { name: "Acme Pictures", color: null, colorText: null, logo: null } });
+  assert.deepEqual(got.map((b) => b.name), ["Acme", "Acme Pictures"]);
   live.close();
 });

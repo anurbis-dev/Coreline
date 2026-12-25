@@ -12,10 +12,11 @@ import { newPasswordInputs } from "../account-view.js";
 import { stateCard } from "./ct-client-app.js";
 import { acceptInvite, currentClient } from "./client-session.js";
 import { brand } from "./ct-client-sign-in.js";
+import { setTitle } from "../../lib/client-branding.js";
 
 export class CtClientInvite extends HTMLElement {
   connectedCallback() {
-    document.title = `${t("client.inviteTitle")} · ${t("client.siteName")}`;
+    setTitle(t("client.inviteTitle"));
     const token = inviteToken(location.hash);
     if (!token) return this.showInvalid(t("client.inviteMissing"));
 

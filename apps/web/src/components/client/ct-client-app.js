@@ -7,7 +7,8 @@ import { errorMessageKey, UNAUTHORIZED_EVENT } from "../../lib/api.js";
 import { clientHref, isClientAccount, resolveClientRoute, safeClientNext } from "../../lib/client-site.js";
 import { h, render } from "../../lib/dom.js";
 import { interceptLinks, navigate, onNavigate } from "../../lib/router.js";
-import { clientLive, LIVE_STATE_EVENT } from "../../lib/client-live.js";
+import { clientLive, LIVE_BRANDING_EVENT, LIVE_STATE_EVENT } from "../../lib/client-live.js";
+import { applyBranding, brandParts, loadBranding, setTitle } from "../../lib/client-branding.js";
 import { clientMustChangePassword, clientSignOut, currentClient, forgetClient, loadClientSession, onClientChange } from "./client-session.js";
 
 // Nothing read for one account stays live for the next one in the same tab.
@@ -73,6 +74,8 @@ export class CtClientApp extends HTMLElement {
     if (this.started) return;
     this.started = true;
     clientLive.addEventListener(LIVE_STATE_EVENT, () => this.showLive());
+    // The studio changed its branding (ADR-0101): applied in place, no reload.
+    clientLive.addEventListener(LIVE_BRANDING_EVENT, (e) => applyBranding(/** @type {CustomEvent} */ (e).detail));
     this.addEventListener("click", interceptLinks);
     onNavigate(() => this.route());
     window.addEventListener(UNAUTHORIZED_EVENT, () => {
@@ -85,7 +88,9 @@ export class CtClientApp extends HTMLElement {
 
   start() {
     render(this, h("main", { class: "ct-client__main ct-client__main--bare" }, waitLabel(t("app.loading"))));
-    loadClientSession().then(
+    // The branding is read alongside the session, so the first page is drawn with it (no flash of the default look);
+    // loadBranding never fails.
+    Promise.all([loadClientSession(), loadBranding()]).then(
       () => this.route(),
       (e) => this.showLoadFailure(e),
     );
@@ -119,7 +124,7 @@ export class CtClientApp extends HTMLElement {
     if (!this.contains(document.activeElement)) page.querySelector("h1")?.focus();
   }
 
-  /** The site's header: its name (home), and who is signed in with Sign out. Nothing links to the studio app. */
+  /** The site's header: the studio's brand (home), and who is signed in with Sign out. Nothing links to the studio app. */
   header() {
     const user = currentClient();
     const signOut = h("button", { type: "button", class: "ct-button ct-button--quiet ct-client__signout" }, t("client.signOut"));
@@ -138,7 +143,7 @@ export class CtClientApp extends HTMLElement {
     return h(
       "header",
       { class: "ct-client__header" },
-      h("a", { class: "ct-client__brand", href: clientHref.home() }, h("span", { class: "ct-client__brand-name" }, t("app.name")), h("span", { class: "ct-client__brand-sub" }, t("client.siteName"))),
+      h("a", { class: "ct-client__brand", href: clientHref.home(), "data-ct-brand": "" }, ...brandParts()),
       h("span", { class: "ct-client__spacer" }),
       (this.liveBadge = h("span", { class: "ct-client__live", role: "status", hidden: true })),
       // Notifications (ADR-0100): versions added to a list, studio replies.
@@ -190,7 +195,7 @@ export class CtClientApp extends HTMLElement {
 /** An address the client site does not know. */
 export class CtClientNotFound extends HTMLElement {
   connectedCallback() {
-    document.title = `${t("client.notFoundTitle")} · ${t("client.siteName")}`;
+    setTitle(t("client.notFoundTitle"));
     render(this, stateCard({ title: t("client.notFoundTitle"), text: t("client.notFoundText"), actions: [h("a", { class: "ct-button", href: clientHref.home() }, t("client.toHome"))] }));
   }
 }

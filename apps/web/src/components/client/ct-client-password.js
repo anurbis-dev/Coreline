@@ -7,10 +7,11 @@ import { navigate } from "../../lib/router.js";
 import { newPasswordInputs } from "../account-view.js";
 import { clientChangePassword, currentClient } from "./client-session.js";
 import { brand } from "./ct-client-sign-in.js";
+import { setTitle } from "../../lib/client-branding.js";
 
 export class CtClientPassword extends HTMLElement {
   connectedCallback() {
-    document.title = `${t("client.passwordTitle")} · ${t("client.siteName")}`;
+    setTitle(t("client.passwordTitle"));
     const currentPassword = h("input", { class: "ct-input", id: "ct-client-current", type: "password", autocomplete: "current-password", required: true, maxlength: 1000 });
     const inputs = newPasswordInputs(currentClient()?.login ?? null, "ct-client-change");
     const message = h("p", { class: "ct-client__error", role: "alert" });

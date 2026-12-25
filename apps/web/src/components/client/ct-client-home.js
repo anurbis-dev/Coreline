@@ -9,6 +9,7 @@ import { h, render } from "../../lib/dom.js";
 import { formatDateTime } from "../../lib/format.js";
 import { clientLive } from "../../lib/client-live.js";
 import { stateCard, waitLabel } from "./ct-client-app.js";
+import { setTitle } from "../../lib/client-branding.js";
 
 /**
  * A thumbnail picture as the client API gives it (ADR-0028): a signed URL, a picture still being made, or nothing.
@@ -33,7 +34,7 @@ export class CtClientHome extends HTMLElement {
   live = null;
 
   connectedCallback() {
-    document.title = t("client.siteName");
+    setTitle();
     void this.load();
   }
 

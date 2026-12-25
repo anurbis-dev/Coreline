@@ -443,6 +443,11 @@ export class FileService {
     return this.storages.get(name);
   }
 
+  /** The storage new files go to (ADR-0024). */
+  get defaultStorage(): string {
+    return this.storages.defaultName;
+  }
+
   /** The worker's queue, or null without a worker (tests, tools). */
   get mediaQueue(): MediaQueue | null {
     return this.queue;
