@@ -81,8 +81,9 @@ describe("client channel", { skip: skipWithoutDb }, () => {
   let hub: RealtimeHub;
   let base = "";
   const tokens: Record<string, string> = {};
-  const ids: Record<string, number> = {};
-  const v: Record<string, number> = {};
+  // Filled in `before` from batch results; every key is set before a test reads it.
+  const ids = {} as Record<string, number>;
+  const v = {} as Record<string, number>;
   const sockets: Socket[] = [];
 
   const call = async (who: string | null, method: "GET" | "POST" | "PUT" | "DELETE" | "PATCH", url: string, json?: unknown) => {
@@ -94,9 +95,9 @@ describe("client channel", { skip: skipWithoutDb }, () => {
     return r.body as Record<string, any>;
   };
   const batch = async (ops: unknown[]) => ok(await call("admin", "POST", "/api/batch", { ops })).records as Array<{ id: number; version: number }>;
-  const current = async (type: string, id: number) => ok(await call("admin", "POST", "/api/query", { type, filter: { field: "id", op: "is", value: id }, limit: 1, includeDeleted: true })).records[0];
-  const update = async (type: string, id: number, fields: Record<string, unknown>) => batch([{ op: "update", type, id, version: (await current(type, id)).version, fields }]);
-  const trash = async (type: string, id: number, op: "delete" | "restore") => batch([{ op, type, id, version: (await current(type, id)).version }]);
+  const current = async (type: string, id: number | undefined) => ok(await call("admin", "POST", "/api/query", { type, filter: { field: "id", op: "is", value: id }, limit: 1, includeDeleted: true })).records[0];
+  const update = async (type: string, id: number | undefined, fields: Record<string, unknown>) => batch([{ op: "update", type, id, version: (await current(type, id)).version, fields }]);
+  const trash = async (type: string, id: number | undefined, op: "delete" | "restore") => batch([{ op, type, id, version: (await current(type, id)).version }]);
   const accept = async (login: string, name: string) => {
     const r = ok(await call("admin", "POST", "/api/admin/clients", { login, name }), 201);
     const token = String(r.invite.path).split("#")[1];
@@ -111,12 +112,12 @@ describe("client channel", { skip: skipWithoutDb }, () => {
     return s;
   };
   /** Subscribes and returns the first answer (a view or gone). */
-  const sub = async (s: Socket, name: string, view: ClientLiveView, target: { type?: string; id?: number } = {}, since?: number) => {
+  const sub = async (s: Socket, name: string, view: ClientLiveView, target: { type?: string; id?: number | undefined } = {}, since?: number) => {
     s.send({ t: "sub", sub: name, view, ...target, ...(since !== undefined ? { since } : {}) });
     return s.next((m) => m.sub === name && (m.t === "view" || m.t === "gone" || m.t === "error"));
   };
   /** A client-visible studio reply to a group on an item: the marker that must reach that group's feedback views. */
-  const reply = async (item: number, text: string, group: number) => ok(await call("admin", "POST", `/api/client-feedback/version/${item}/replies`, { text, group }), 201);
+  const reply = async (item: number | undefined, text: string, group: number | undefined) => ok(await call("admin", "POST", `/api/client-feedback/version/${item}/replies`, { text, group }), 201);
   /** Every key and string of a message, to check that a word never appears in it. */
   const words = (m: unknown) => JSON.stringify(m);
 
@@ -144,13 +145,13 @@ describe("client channel", { skip: skipWithoutDb }, () => {
       { op: "create", type: "version", ref: "v4", fields: { project: { type: "project", ref: "m" }, code: "v004 beta only" } },
       { op: "create", type: "version", ref: "v5", fields: { project: { type: "project", ref: "s" }, code: "v005 other project" } },
     ]);
-    [ids.moon, ids.sun, v.v1, v.v2, v.v3, v.v4, v.v5] = p.map((r) => r.id);
+    [ids.moon, ids.sun, v.v1, v.v2, v.v3, v.v4, v.v5] = p.map((r) => r.id) as number[] as [number, number, number, number, number, number, number];
     const pl = await batch([
       { op: "create", type: "playlist", fields: { project: { type: "project", id: ids.moon }, code: "Acme dailies", versions: [{ type: "version", id: v.v1 }, { type: "version", id: v.v2 }] } },
       { op: "create", type: "playlist", fields: { project: { type: "project", id: ids.moon }, code: "Beta dailies", versions: [{ type: "version", id: v.v1 }, { type: "version", id: v.v4 }] } },
       { op: "create", type: "playlist", fields: { project: { type: "project", id: ids.moon }, code: "Acme extra", versions: [{ type: "version", id: v.v3 }] } },
     ]);
-    [ids.acmeList, ids.betaList, ids.extraList] = pl.map((r) => r.id);
+    [ids.acmeList, ids.betaList, ids.extraList] = pl.map((r) => r.id) as [number, number, number];
     ids.acme = await accept("acme", "Acme Director");
     ids.acme2 = await accept("acme2", "Acme Producer");
     ids.beta = await accept("beta", "Beta Agency");
