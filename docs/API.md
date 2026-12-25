@@ -2,7 +2,7 @@
 
 Every `/api` route except sign-in needs a signed-in user: the `coreline_session` cookie set by `POST /api/auth/login` (browsers; `cuetrack_session` from before the rename is still accepted and cleared on the next sign-in, ADR-0035), or `Authorization: Bearer <token>` with a session token or an API key (scripts, the desktop agent). Data routes run with the user's permissions (ADR-0009): hidden types and fields behave as if they did not exist, hidden records as if missing. Request and response bodies are JSON. Errors look like `{ "error": { "code", "message", ... } }` with codes `unauthorized` (401), `forbidden` (403), `password_change_required` (403, see below), `temporary_password_expired` (403, see below), `invalid` (400), `not_found` (404), `conflict` (409, with `current` record), `too_many_attempts` (429), `internal` (500).
 
-Every other `GET` path outside `/api` and `/health` serves the web client (ADR-0025): a file from `apps/web/src`, or `index.html` for client pages such as `/login`.
+Every other `GET` path outside `/api` and `/health` serves the web client (ADR-0025): a file from `apps/web/src`, or `index.html` for client pages such as `/login`; pages under `/client` get the client review site's own entry, `client.html` (ADR-0098).
 
 `deploy/install.sh` creates the first administrator (`admin`) and prints the generated password once.
 
@@ -49,10 +49,12 @@ A rule: `{ "entityType": "task", "ops": ["view", "edit"], "where": { "field": "a
 | Method and path | Body | Returns |
 |---|---|---|
 | `POST /api/client/invite/accept` | `{ token, password, returnToken? }` | like `/auth/login`; no session needed; 404 `invite_invalid` for an unknown, used, replaced or expired link (72 hours); a password that breaks the rule (400) leaves the link usable |
-| `GET /api/client/home` | | `{ user, projects: [{ id, fields, shared: [{ type, id, fields, items, sharedAt }] }] }` (client accounts only) |
-| `GET /api/client/containers/:type/:id` | | `{ container: { type, id, fields, sharedAt }, project, items: [{ type, id, fields }] }` in list order; 404 alike for a record that is not shared and one that does not exist |
+| `GET /api/client/home` | | `{ user, types, projects: [{ id, fields, shared: [{ type, id, fields, items, sharedAt, cover }] }] }` (client accounts only); `cover` is the thumbnail of the first of the container's first four items that has one, or null |
+| `GET /api/client/containers/:type/:id` | | `{ types, container: { type, id, fields, sharedAt }, project, items: [{ type, id, fields, thumbnail }] }` in list order; `thumbnail` as in `{ thumbnail: true }` columns (ADR-0028) through the client's access, or null; 404 alike for a record that is not shared and one that does not exist |
 
 Administrators: `GET /api/admin/clients` (`{ clients: [{ user, createdAt, lastSignInAt, invite: { expiresAt } | null, groups }] }`), `POST /api/admin/clients` (`{ login, name, email? }` → 201 `{ user, invite: { token, path, expiresAt } }`; `path` is `/client/invite#<token>`, shown once), `POST /api/admin/clients/:id/invite` (a new link; the earlier one stops working), `POST /api/admin/clients/:id/revoke` (deactivates, ends sessions and the invite: `{ sessionsRevoked }`), `GET /api/admin/client-sharing` (the setting as it resolves now, with `problems`), `GET /api/admin/client-groups?project=`, `POST /api/admin/client-groups` (`{ project, name }`), `GET|PATCH|DELETE /api/admin/client-groups/:id`, `PUT|DELETE /api/admin/client-groups/:id/members/:user`, `PUT|DELETE /api/admin/client-groups/:id/shares/:type/:record` (a configured container type, live, in the group's project). Group, member and share changes write `_client_group` events; invites and revocations write `_user` events (never a token).
+
+`types` (both client routes): per type shown, `{ label, labelPlural, displayField, fields: [{ key, label, type }] }`: the visible fields that are not built in, in schema order; `displayField` is null unless the client may see it. The client site (`/client`, served from `client.html`) names records and labels fields with it.
 
 The setting `client.sharing`: `{ containers: [{ type, items, fields }], items: { TYPE: { fields } }, project: { fields } }`. `items` names an ordered `multi_entity` of one type listed in `items`. Listed fields must be stored, non-link, non-finance fields (no query or formula fields); `PATCH /api/settings` refuses others, and a field that later stops qualifying is left out. CLI: `coreline clients list|create|invite|revoke|sharing`, `coreline client-groups list|show|create|rename|delete|add|remove|share|unshare`.
 

@@ -9,6 +9,7 @@ import { DEFAULT_WEB_ROOT, importMapHashes } from "./web.ts";
 
 const root = mkdtempSync(join(tmpdir(), "coreline-web-"));
 writeFileSync(join(root, "index.html"), "<!doctype html><title>app</title>");
+writeFileSync(join(root, "client.html"), "<!doctype html><title>client</title>");
 mkdirSync(join(root, "lib"));
 writeFileSync(join(root, "lib", "a.js"), "export const a = 1;");
 writeFileSync(join(root, "lib", "a.test.js"), "test");
@@ -26,6 +27,20 @@ test("serves index.html with a content security policy at / and at client paths"
     assert.equal(res.headers["cache-control"], "no-cache");
     assert.equal(res.body, "<!doctype html><title>app</title>");
   }
+});
+
+test("pages under /client get the client review site's own entry, and only those (ADR-0098)", async () => {
+  for (const url of ["/client", "/client/", "/client/invite", "/client/playlist/4/review/9?x=1"]) {
+    const res = await app.inject({ method: "GET", url });
+    assert.equal(res.statusCode, 200, url);
+    assert.match(res.headers["content-security-policy"] as string, /script-src 'self'/);
+    assert.equal(res.body, "<!doctype html><title>client</title>", url);
+  }
+  for (const url of ["/clients", "/clientx/1", "/data/client/1"]) {
+    assert.equal((await app.inject({ method: "GET", url })).body, "<!doctype html><title>app</title>", url);
+  }
+  // An asset under /client that does not exist stays a 404, not a page.
+  assert.equal((await app.inject({ method: "GET", url: "/client/missing.js" })).statusCode, 404);
 });
 
 test("serves modules with their type and answers 304 to a matching ETag", async () => {
@@ -61,6 +76,9 @@ test("the default root is the web client in the repository", async () => {
   const real = buildApp({ checkDatabase: async () => {}, version: "test", webRoot: DEFAULT_WEB_ROOT });
   const page = await real.inject({ method: "GET", url: "/login" });
   assert.match(page.body, /<ct-app>/);
+  const client = await real.inject({ method: "GET", url: "/client/invite" });
+  assert.match(client.body, /<ct-client-app>/);
+  assert.doesNotMatch(client.body, /<ct-app>|\/main\.js/);
   const strings = await real.inject({ method: "GET", url: "/locales/en.json" });
   assert.equal(strings.json()["app.name"], "Coreline");
 });

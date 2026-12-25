@@ -1,0 +1,609 @@
+/* The client review site (ADR-0098): its own few rules on the studio app's design tokens (app.css). Desktop first;
+   below 48rem the review screen stacks the player over its details, and lists narrow their pictures. */
+
+.ct-client-body {
+  min-height: 100dvh;
+}
+
+ct-client-app {
+  display: flex;
+  min-height: 100dvh;
+  flex-direction: column;
+}
+
+.ct-client__header {
+  position: sticky;
+  z-index: 20;
+  top: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--ct-space-3);
+  min-height: var(--ct-bar-global);
+  padding: 0 var(--ct-space-4);
+  padding-left: max(var(--ct-space-4), env(safe-area-inset-left));
+  padding-right: max(var(--ct-space-4), env(safe-area-inset-right));
+  background: var(--ct-bg-header);
+  border-bottom: 1px solid var(--ct-border);
+}
+
+.ct-client__brand {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--ct-space-2);
+  color: var(--ct-text);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.ct-client__brand-name {
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+
+.ct-client__brand-sub {
+  color: var(--ct-muted);
+  font-size: var(--ct-text-sm);
+}
+
+.ct-client__brand--bare {
+  justify-content: center;
+  margin: 0 0 var(--ct-space-4);
+  font-size: var(--ct-text-lg);
+}
+
+.ct-client__spacer {
+  flex: 1;
+}
+
+.ct-client__signout {
+  white-space: nowrap;
+}
+
+.ct-client__who {
+  overflow: hidden;
+  max-width: 14rem;
+  color: var(--ct-muted);
+  font-size: var(--ct-text-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ct-client__main {
+  width: 100%;
+  max-width: 76rem;
+  box-sizing: border-box;
+  margin: 0 auto;
+  padding: var(--ct-space-6) var(--ct-space-4) var(--ct-space-8);
+}
+
+.ct-client__main--bare {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+}
+
+.ct-client__main--wide {
+  display: flex;
+  max-width: none;
+  height: calc(100dvh - var(--ct-bar-global) - 1px);
+  padding: 0;
+}
+
+.ct-client__main--wide > * {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* A wait shorter than 300 ms draws nothing (docs/ui-states.md rule 9). */
+.ct-client__wait {
+  margin: var(--ct-space-6) auto;
+  color: var(--ct-muted);
+  text-align: center;
+  opacity: 0;
+  animation: ct-client-appear 0s linear 300ms forwards;
+}
+
+@keyframes ct-client-appear {
+  to {
+    opacity: 1;
+  }
+}
+
+.ct-client__centered {
+  width: min(26rem, 100%);
+}
+
+.ct-client__card,
+.ct-client__state {
+  box-sizing: border-box;
+  padding: var(--ct-space-6);
+  background: var(--ct-surface);
+  border: 1px solid var(--ct-border-secondary);
+  border-radius: calc(var(--ct-radius) * 2);
+}
+
+.ct-client__form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-space-3);
+}
+
+.ct-client__title,
+.ct-client__state-title {
+  margin: 0;
+  font-size: var(--ct-text-xl);
+}
+
+.ct-client__subtitle,
+.ct-client__state-text,
+.ct-client__muted,
+.ct-client__hint {
+  margin: 0;
+  color: var(--ct-muted);
+}
+
+.ct-client__hint {
+  font-size: var(--ct-text-sm);
+}
+
+.ct-client__note {
+  margin: 0;
+  padding: var(--ct-space-2) var(--ct-space-3);
+  background: var(--ct-bg-elevated);
+  border-left: 3px solid var(--ct-accent-highlight);
+  font-size: var(--ct-text-sm);
+}
+
+.ct-client__error {
+  min-height: 1.5em;
+  margin: 0;
+  color: var(--ct-danger);
+  font-size: var(--ct-text-sm);
+}
+
+.ct-client__error:empty {
+  min-height: 0;
+}
+
+.ct-client__submit {
+  width: 100%;
+}
+
+.ct-client__state {
+  max-width: 34rem;
+  margin: var(--ct-space-6) auto;
+}
+
+.ct-client__state-text {
+  margin-top: var(--ct-space-2);
+}
+
+.ct-client__state-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ct-space-2);
+  margin-top: var(--ct-space-4);
+}
+
+.ct-client__state-actions .ct-button {
+  text-decoration: none;
+}
+
+.ct-client__intro {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-space-2);
+  margin-bottom: var(--ct-space-6);
+}
+
+.ct-client__intro-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ct-space-3);
+  margin-top: var(--ct-space-2);
+}
+
+.ct-client__intro-actions .ct-button {
+  text-decoration: none;
+}
+
+.ct-client__page-title {
+  margin: 0;
+  font-size: var(--ct-text-xl);
+  overflow-wrap: anywhere;
+}
+
+.ct-client__desc {
+  max-width: 60rem;
+  margin: 0;
+  white-space: pre-line;
+}
+
+.ct-client__trail {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ct-space-2);
+  color: var(--ct-muted);
+  font-size: var(--ct-text-sm);
+}
+
+.ct-client__trail a {
+  color: var(--ct-muted);
+}
+
+.ct-client__trail a:hover {
+  color: var(--ct-text);
+}
+
+.ct-client__project + .ct-client__project {
+  margin-top: var(--ct-space-8);
+}
+
+.ct-client__project-name {
+  margin: 0 0 var(--ct-space-3);
+  color: var(--ct-muted);
+  font-size: var(--ct-text-sm);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.ct-client__cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr));
+  gap: var(--ct-space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ct-client__share {
+  display: flex;
+  height: 100%;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--ct-surface);
+  border: 1px solid var(--ct-border-secondary);
+  border-radius: calc(var(--ct-radius) * 2);
+  color: var(--ct-text);
+  text-decoration: none;
+}
+
+.ct-client__share:hover,
+.ct-client__share:focus-visible {
+  border-color: var(--ct-accent-highlight);
+}
+
+/* Pictures: 16:9 boxes, dark while empty, with a label while the media worker makes them. */
+.ct-client__cover,
+.ct-client__thumb,
+.ct-client-review__thumb {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  background: #050507;
+}
+
+.ct-client__cover {
+  aspect-ratio: 16 / 9;
+}
+
+.ct-client__cover-img,
+.ct-client__thumb-img,
+.ct-client-review__thumb-img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.ct-client__processing {
+  color: var(--ct-muted);
+  font-size: var(--ct-text-xs);
+}
+
+.ct-client__share-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ct-space-1);
+  padding: var(--ct-space-3) var(--ct-space-4) var(--ct-space-4);
+}
+
+.ct-client__share-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.ct-client__share-desc {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--ct-muted);
+  font-size: var(--ct-text-sm);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+.ct-client__share-meta {
+  color: var(--ct-text-muted);
+  font-size: var(--ct-text-xs);
+}
+
+.ct-client__items {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--ct-border);
+}
+
+.ct-client__item {
+  border-bottom: 1px solid var(--ct-border);
+}
+
+.ct-client__item-link {
+  display: flex;
+  align-items: center;
+  gap: var(--ct-space-4);
+  padding: var(--ct-space-3) var(--ct-space-2);
+  color: var(--ct-text);
+  text-decoration: none;
+}
+
+.ct-client__item-link:hover,
+.ct-client__item-link:focus-visible {
+  background: var(--ct-hover-bg);
+}
+
+.ct-client__item-index {
+  min-width: 2.5ch;
+  color: var(--ct-text-muted);
+  font-size: var(--ct-text-sm);
+  text-align: right;
+}
+
+.ct-client__thumb {
+  width: 10rem;
+  aspect-ratio: 16 / 9;
+  border-radius: var(--ct-radius);
+}
+
+.ct-client__item-body {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 0.125rem;
+}
+
+.ct-client__item-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.ct-client__item-field {
+  color: var(--ct-muted);
+  font-size: var(--ct-text-sm);
+}
+
+.ct-client__item-desc {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--ct-muted);
+  font-size: var(--ct-text-sm);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+/* The review screen in client mode: the player and its bar, the details and the list beside it. */
+.ct-client-review {
+  display: grid;
+  flex: 1;
+  grid-template-columns: minmax(0, 1fr) 21rem;
+  min-height: 0;
+}
+
+.ct-client-review__frame {
+  min-width: 0;
+}
+
+.ct-client-review__off {
+  opacity: 0.3;
+  cursor: default;
+}
+
+.ct-client-review__off:hover {
+  background: none;
+  color: var(--ct-muted);
+}
+
+.ct-client-review__pos {
+  min-width: 4.5ch;
+  color: var(--ct-muted);
+  font-size: var(--ct-text-sm);
+  text-align: center;
+}
+
+.ct-client-review__message {
+  display: flex;
+  height: 100%;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--ct-space-3);
+  padding: var(--ct-space-4);
+  color: var(--ct-muted);
+  text-align: center;
+}
+
+.ct-client-review__message p {
+  max-width: 28rem;
+  margin: 0;
+}
+
+.ct-client-review__side {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+  overflow: auto;
+  padding: var(--ct-space-4);
+  background: var(--ct-surface);
+  border-left: 1px solid var(--ct-border);
+  overscroll-behavior: contain;
+}
+
+.ct-client-review__list-name {
+  margin: 0;
+  color: var(--ct-muted);
+  font-size: var(--ct-text-sm);
+}
+
+.ct-client-review__item-name {
+  margin: var(--ct-space-1) 0 var(--ct-space-3);
+  font-size: var(--ct-text-lg);
+  overflow-wrap: anywhere;
+}
+
+.ct-client-review__fields {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--ct-space-1) var(--ct-space-3);
+  margin: 0 0 var(--ct-space-4);
+  font-size: var(--ct-text-sm);
+}
+
+.ct-client-review__fields dt {
+  color: var(--ct-muted);
+}
+
+.ct-client-review__fields dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.ct-client-review__fields .ct-client-review__long {
+  white-space: pre-line;
+}
+
+.ct-client-review__items-title {
+  margin: var(--ct-space-2) 0;
+  color: var(--ct-muted);
+  font-size: var(--ct-text-xs);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.ct-client-review__items {
+  margin: 0 calc(-1 * var(--ct-space-4));
+  padding: 0;
+  list-style: none;
+}
+
+.ct-client-review__item {
+  display: flex;
+  align-items: center;
+  gap: var(--ct-space-2);
+  min-height: var(--ct-touch);
+  padding: var(--ct-space-1) var(--ct-space-4);
+  color: var(--ct-text);
+  font-size: var(--ct-text-sm);
+  text-decoration: none;
+}
+
+.ct-client-review__item:hover {
+  background: var(--ct-hover-bg);
+}
+
+.ct-client-review__item--current {
+  background: var(--ct-row-selected);
+  box-shadow: inset 3px 0 0 var(--ct-accent-highlight);
+}
+
+.ct-client-review__n {
+  min-width: 2ch;
+  color: var(--ct-text-muted);
+  font-size: var(--ct-text-xs);
+  text-align: right;
+}
+
+.ct-client-review__thumb {
+  width: 4.5rem;
+  aspect-ratio: 16 / 9;
+  border-radius: var(--ct-radius);
+}
+
+.ct-client-review__item-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ct-client-review__page {
+  flex: 1;
+  padding: var(--ct-space-6) var(--ct-space-4);
+}
+
+@media (max-width: 48rem) {
+  .ct-client__main--wide {
+    height: auto;
+    min-height: calc(100dvh - var(--ct-bar-global) - 1px);
+  }
+
+  .ct-client-review {
+    display: flex;
+    flex-direction: column;
+  }
+
+  /* The player keeps a 16:9 box with room for its bars; the details and the list follow it on the page. */
+  .ct-client-review__frame {
+    flex: none;
+    height: calc(56.25vw + 2 * var(--ct-touch));
+    min-height: 16rem;
+    max-height: 70dvh;
+  }
+
+  .ct-client-review__side {
+    overflow: visible;
+    border-top: 1px solid var(--ct-border);
+    border-left: 0;
+  }
+
+  .ct-client-review__tool-text {
+    display: none;
+  }
+
+  .ct-client__thumb {
+    width: 6rem;
+  }
+
+  .ct-client__item-link {
+    gap: var(--ct-space-3);
+  }
+
+  .ct-client__item-index {
+    display: none;
+  }
+
+  .ct-client__who {
+    max-width: 9rem;
+  }
+
+  .ct-client__header {
+    gap: var(--ct-space-2);
+    padding-right: max(var(--ct-space-2), env(safe-area-inset-right));
+  }
+
+  .ct-client__header .ct-client__brand-sub {
+    display: none;
+  }
+
+  .ct-client__main {
+    padding-top: var(--ct-space-4);
+  }
+}
