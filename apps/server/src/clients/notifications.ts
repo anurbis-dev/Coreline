@@ -5,13 +5,12 @@
 
 import pg from "pg";
 import type { EntityRef } from "@coreline/shared";
-import type { User } from "../auth/auth.ts";
 import type { SchemaCache } from "../api/schema-cache.ts";
 import type { LoadedSchema } from "../meta/meta.ts";
 import { loadSettings } from "../settings.ts";
 import { resolveSharing, type ResolvedSharing } from "./config.ts";
 import { loadClientScope, type ClientScope } from "./access.ts";
-import { CLIENT_NOTE_EVENT, FeedbackError, FeedbackService } from "./feedback.ts";
+import { CLIENT_NOTE_EVENT, FeedbackService } from "./feedback.ts";
 import type { ClientContext, ClientViews } from "./views.ts";
 
 /** The NOTIFY channel that tells the client channel whose unread count moved (payload: user ids, comma-separated). */
@@ -167,13 +166,32 @@ export class ClientNotifier {
       return s;
     };
     for (const e of rows) {
+      // One event that cannot be read (a broken record, a setting that no longer resolves) is logged and skipped, so
+      // the cursor moves and later events still notify; its savepoint keeps the transaction usable.
+      await c.query("SAVEPOINT client_notice");
+      try {
+        out.push(...(await this.noticesOf(c, schema, sharing, e, scopeOf)));
+        await c.query("RELEASE SAVEPOINT client_notice");
+      } catch (err) {
+        if (fatal(err)) throw err;
+        await c.query("ROLLBACK TO SAVEPOINT client_notice");
+        console.error(`client notifications: event ${e.seq} skipped`, err);
+      }
+    }
+    return out;
+  }
+
+  /** The notices one event makes. */
+  private async noticesOf(c: pg.ClientBase, schema: LoadedSchema, sharing: ResolvedSharing, e: Record<string, any>, scopeOf: (user: number) => Promise<ClientScope>): Promise<NewNotice[]> {
+    const out: NewNotice[] = [];
+    {
       const project = e.project_id === null ? null : Number(e.project_id);
       const spec = sharing.containers.get(e.entity_type);
       if (spec && e.op === "update" && Array.isArray(e.changes?.[spec.items]) && project !== null) {
         const [before, after] = e.changes[spec.items] as [unknown, unknown];
         const had = new Set(refIds(before, spec.itemType));
         const added = [...new Set(refIds(after, spec.itemType).filter((id) => !had.has(id)))];
-        if (!added.length) continue;
+        if (!added.length) return out;
         const id = Number(e.entity_id);
         for (const user of await clientsOf(c, project, null)) {
           const held = (await scopeOf(user)).containers.find((x) => x.type === e.entity_type && x.id === id);
@@ -182,20 +200,14 @@ export class ClientNotifier {
         }
       } else if (e.entity_type === CLIENT_NOTE_EVENT && e.op === "create" && project !== null) {
         const thread = (e.changes?.thread as unknown[] | undefined)?.[1] as { note?: EntityRef; item?: EntityRef; group?: number | null; author?: number } | undefined;
-        if (!thread?.note || !thread.item || !thread.author) continue;
+        if (!thread?.note || !thread.item || !thread.author) return out;
         const author = await c.query("SELECT kind FROM users WHERE id = $1", [thread.author]);
-        if (author.rows[0]?.kind !== "studio") continue;
+        if (author.rows[0]?.kind !== "studio") return out;
         const item = { type: thread.item.type, id: Number(thread.item.id) };
         for (const user of await clientsOf(c, project, thread.group ?? null)) {
           const scope = await scopeOf(user);
-          let fb: Awaited<ReturnType<FeedbackService["clientFeedback"]>>;
-          try {
-            fb = await this.feedback.clientFeedback(schema, sharing, scope, { id: user } as User, item.type, item.id);
-          } catch (err) {
-            if (err instanceof FeedbackError && err.status === 404) continue;
-            throw err;
-          }
-          if (!(fb.notes as Array<{ id: number }> | null)?.some((n) => n.id === Number(thread.note!.id))) continue;
+          const note = Number(thread.note.id);
+          if (!(await this.feedback.clientVisibleNotes(schema, sharing, scope, [{ item, note }], c)).has(note)) continue;
           const holder = scope.containers.find((x) => sharing.containers.get(x.type)?.itemType === item.type && x.items.includes(item.id));
           if (holder) out.push({ user, kind: "studio_reply", target: item, container: { type: holder.type, id: holder.id }, ids: [Number(thread.note.id)] });
         }
@@ -203,6 +215,13 @@ export class ClientNotifier {
     }
     return out;
   }
+}
+
+/** A database or connection failure, not a problem with one event: the batch stops and is tried again later. */
+function fatal(err: unknown): boolean {
+  const code = (err as { code?: unknown } | null)?.code;
+  if (typeof code === "string" && /^(08|40|53|57|58|XX|E[A-Z]+$)/.test(code)) return true;
+  return /Connection terminated|not queryable/i.test(err instanceof Error ? err.message : "");
 }
 
 /** Active client accounts in the client groups of a project, or of one group. */
@@ -251,42 +270,56 @@ async function readRows(db: pg.Pool, user: number, unreadOnly: boolean): Promise
 }
 
 /**
- * A stored notice as the reader may see it now: its container still shared, its items still in the list, its reply
- * still one the reader's thread shows. Null when nothing of it is visible any more.
+ * Stored notices as the reader may see them now: the container still shared, the items still in the list, the reply
+ * still one the reader's thread shows. Missing from the map when nothing of a notice is visible any more. A few
+ * queries whatever the number of notices (the badge is counted often).
  */
-async function visible(feedback: FeedbackService, ctx: ClientContext, n: NoticeRow): Promise<{ container: EntityRef; ids: number[] } | null> {
-  if (n.kind === "items_added") {
-    const c = ctx.scope.containers.find((x) => x.type === n.containerType && x.id === n.containerId);
-    const ids = c ? n.ids.filter((i) => c.items.includes(i)) : [];
-    return ids.length ? { container: { type: n.containerType, id: n.containerId }, ids } : null;
+async function visible(feedback: FeedbackService, ctx: ClientContext, rows: NoticeRow[]): Promise<Map<number, { container: EntityRef; ids: number[] }>> {
+  const out = new Map<number, { container: EntityRef; ids: number[] }>();
+  const replies: Array<{ row: NoticeRow; holder: EntityRef }> = [];
+  for (const n of rows) {
+    if (n.kind === "items_added") {
+      const c = ctx.scope.containers.find((x) => x.type === n.containerType && x.id === n.containerId);
+      const ids = c ? n.ids.filter((i) => c.items.includes(i)) : [];
+      if (ids.length) out.set(n.id, { container: { type: n.containerType, id: n.containerId }, ids });
+      continue;
+    }
+    const holders = ctx.scope.containers.filter((x) => ctx.sharing.containers.get(x.type)?.itemType === n.targetType && x.items.includes(n.targetId));
+    if (!holders.length) continue;
+    const holder = holders.find((x) => x.type === n.containerType && x.id === n.containerId) ?? holders[0]!;
+    replies.push({ row: n, holder: { type: holder.type, id: holder.id } });
   }
-  const holders = ctx.scope.containers.filter((x) => ctx.sharing.containers.get(x.type)?.itemType === n.targetType && x.items.includes(n.targetId));
-  if (!holders.length) return null;
-  const holder = holders.find((x) => x.type === n.containerType && x.id === n.containerId) ?? holders[0]!;
-  try {
-    const fb = await feedback.clientFeedback(ctx.schema, ctx.sharing, ctx.scope, ctx.access.user, n.targetType, n.targetId);
-    const shown = new Set(((fb.notes as Array<{ id: number }> | null) ?? []).map((x) => x.id));
-    const ids = n.ids.filter((i) => shown.has(i));
-    return ids.length ? { container: { type: holder.type, id: holder.id }, ids } : null;
-  } catch (e) {
-    if (e instanceof FeedbackError && e.status === 404) return null;
-    throw e;
+  if (replies.length) {
+    const notes = replies.flatMap(({ row }) => row.ids.map((note) => ({ item: { type: row.targetType, id: row.targetId }, note })));
+    const shown = await feedback.clientVisibleNotes(ctx.schema, ctx.sharing, ctx.scope, notes);
+    for (const { row, holder } of replies) {
+      const ids = row.ids.filter((i) => shown.has(i));
+      if (ids.length) out.set(row.id, { container: holder, ids });
+    }
   }
+  return out;
 }
 
 /** How many unread notices the reader may see now (the header badge). */
 export async function unreadNotices(pool: pg.Pool, feedback: FeedbackService, ctx: ClientContext): Promise<number> {
-  let n = 0;
-  for (const row of await readRows(pool, ctx.access.user.id, true)) if (await visible(feedback, ctx, row)) n++;
-  return n;
+  return (await visible(feedback, ctx, await readRows(pool, ctx.access.user.id, true))).size;
 }
 
-/** The reader's latest notices, newest first, each as visible now, with the names it shows (GET /api/client/notifications). */
+/**
+ * The reader's latest notices, newest first, each as visible now, with the names it shows (GET
+ * /api/client/notifications). `unread` counts every unread notice, also those older than the latest 50, so the badge
+ * and "Mark all as read" agree with the header.
+ */
 export async function listNotices(pool: pg.Pool, feedback: FeedbackService, views: ClientViews, ctx: ClientContext) {
-  const rows = await readRows(pool, ctx.access.user.id, false);
+  const unreadRows = await readRows(pool, ctx.access.user.id, true);
+  const latest = await readRows(pool, ctx.access.user.id, false);
+  const all = new Map<number, NoticeRow>();
+  for (const r of [...unreadRows, ...latest]) all.set(r.id, r);
+  const seen = await visible(feedback, ctx, [...all.values()]);
+  const unread = unreadRows.filter((r) => seen.has(r.id)).length;
   const shown: Array<{ row: NoticeRow; container: EntityRef; ids: number[] }> = [];
-  for (const row of rows) {
-    const v = await visible(feedback, ctx, row);
+  for (const row of latest) {
+    const v = seen.get(row.id);
     if (v) shown.push({ row, ...v });
   }
   const want = new Map<string, Set<number>>();
@@ -299,7 +332,7 @@ export async function listNotices(pool: pg.Pool, feedback: FeedbackService, view
   for (const [t, ids] of want) records.set(t, await views.read(ctx, t, [...ids]));
   const itemTypes = [...new Set([...ctx.sharing.containers.values()].map((c) => c.itemType))];
   return {
-    unread: shown.filter((s) => !s.row.readAt).length,
+    unread,
     types: views.describeTypes(ctx, [...new Set([...want.keys(), ...itemTypes])]),
     notifications: shown.map((s) => ({
       id: s.row.id,

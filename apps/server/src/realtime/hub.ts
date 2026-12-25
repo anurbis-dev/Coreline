@@ -197,7 +197,7 @@ export class RealtimeHub {
       else if (n.channel === "files") this.fileReady(Number(n.payload));
       else if (n.channel === CLIENT_NOTIFY_CHANNEL) {
         const users = (n.payload ?? "").split(",").map(Number).filter((x) => Number.isSafeInteger(x) && x > 0);
-        void this.serialize(() => this.clients.pushUnread(users)).catch(() => {});
+        this.clients.scheduleUnread(users);
       }
       else this.schedulePump();
     });

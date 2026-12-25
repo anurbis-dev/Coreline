@@ -470,5 +470,57 @@ describe("client channel", { skip: skipWithoutDb }, () => {
       assert.doesNotMatch(words(a), /Acme dailies|v002/);
       ok(await call("admin", "PUT", `/api/admin/client-groups/${ids.acmeGroup}/shares/playlist/${ids.acmeList}`));
     });
+
+    test("notifications: "+"the badge follows a reply made internal, counts unread notices past the latest 50, and a broken event is skipped", async () => {
+      await notifier.runOnce();
+      for (const who of ["acme", "beta"]) ok(await call(who, "POST", "/api/client/notifications/read", { all: true }));
+      // A socket with no views: its badge still follows changes in its projects.
+      const acme = await open("acme");
+      await acme.next((m) => m.t === "notifications" && m.unread === 0);
+      await reply(v.v2, "Reply that turns internal", ids.acmeGroup);
+      await notifier.runOnce();
+      assert.equal((await acme.next((m) => m.t === "notifications")).unread, 1);
+      const note = Number((await db.pool.query("SELECT note_id FROM client_notes WHERE group_id = $1 ORDER BY note_id DESC LIMIT 1", [ids.acmeGroup])).rows[0].note_id);
+      await update("note", note, { note_type: "internal" });
+      assert.equal((await acme.next((m) => m.t === "notifications")).unread, 0, "the reply is no longer the client's, so neither is its notice");
+      assert.equal((await notices("acme")).unread, 0);
+
+      // An unread notice older than 50 read ones is still counted, so "Mark all as read" can clear it.
+      await setList(ids.acmeList, [v.v1, v.v2, v.v3]);
+      await notifier.runOnce();
+      assert.equal((await acme.next((m) => m.t === "notifications")).unread, 1);
+      await db.pool.query(
+        `INSERT INTO client_notifications (user_id, kind, target_type, target_id, container_type, container_id, ids, created_at, updated_at, read_at)
+         SELECT $1, 'items_added', 'playlist', $2, 'playlist', $2, ARRAY[$3::bigint], now() + g * interval '1 second', now() + g * interval '1 second', now() + g * interval '1 second' FROM generate_series(1, 55) g`,
+        [ids.acme, ids.acmeList, v.v1],
+      );
+      const listed = await notices("acme");
+      assert.equal(listed.notifications.length, 50);
+      assert.equal(unread(listed).length, 0, "the latest 50 are all read");
+      assert.equal(listed.unread, 1, "the older unread notice still counts");
+      ok(await call("acme", "POST", "/api/client/notifications/read", { all: true }));
+      assert.equal((await notices("acme")).unread, 0);
+      await db.pool.query("DELETE FROM client_notifications WHERE user_id = $1", [ids.acme]);
+
+      // An event that fails to read is logged and skipped; the cursor moves and later events still notify.
+      const feedback = (notifier as unknown as { feedback: { clientVisibleNotes: (...a: unknown[]) => Promise<Set<number>> } }).feedback;
+      const real = feedback.clientVisibleNotes.bind(feedback);
+      feedback.clientVisibleNotes = async () => {
+        throw new Error("broken record");
+      };
+      const quiet = console.error;
+      console.error = () => {};
+      try {
+        await reply(v.v2, "Reply that cannot be read", ids.acmeGroup);
+        await notifier.runOnce();
+      } finally {
+        feedback.clientVisibleNotes = real;
+        console.error = quiet;
+      }
+      await setList(ids.acmeList, [v.v1, v.v2, v.v3, v.v4]);
+      await notifier.runOnce();
+      assert.deepEqual(unread(await notices("acme")).map((x: any) => [x.kind, x.count]), [["items_added", 1]]);
+      acme.ws.close();
+    });
   }
 });

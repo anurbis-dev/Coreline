@@ -32,6 +32,8 @@ import { unreadNotices } from "../clients/notifications.ts";
 export const CLIENT_CHANNEL_PATH = "/api/client/ws";
 /** A client site page holds at most a few views (home, or a container with one item's feedback). */
 export const MAX_CLIENT_SUBS = 8;
+/** How long badge recounts are gathered before they run (ADR-0100). */
+const UNREAD_DELAY_MS = 200;
 /** Beyond this many events since a reconnect's `since`, the view is sent whole without looking for a relevant one. */
 const MAX_SINCE_SCAN = 10_000;
 /**
@@ -95,6 +97,9 @@ export class ClientChannel {
   private readonly deps: ClientChannelDeps;
   private readonly wss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 });
   private readonly conns = new Set<ClientConn>();
+  private readonly unreadPending = new Set<number>();
+  private unreadTimer: NodeJS.Timeout | null = null;
+  private unreadRun: Promise<void> = Promise.resolve();
   private readonly views: ClientViews;
   private readonly feedback: FeedbackService;
   /** The hub position at the last pass of ready files: previews made after a client's `since` are not in the journal. */
@@ -116,6 +121,8 @@ export class ClientChannel {
   }
 
   stop(): void {
+    if (this.unreadTimer) clearTimeout(this.unreadTimer);
+    this.unreadTimer = null;
     for (const c of this.conns) c.ws.terminate();
     this.conns.clear();
     this.wss.close();
@@ -153,7 +160,7 @@ export class ClientChannel {
       // No journal position here: a client hears positions only with its own views' changes.
       send(conn, { t: "hello" });
       // The unread notices badge (ADR-0100), counted with what the client may see now.
-      this.deps.serialize(() => this.pushUnread([conn.user.id], conn)).catch(() => {});
+      this.scheduleUnread([conn.user.id]);
     });
   }
 
@@ -311,8 +318,9 @@ export class ClientChannel {
         }
       }
     }
-    // What a notice may show moves with the scope (an unshare hides its notices): the badge follows.
-    if (global || shown.some((e) => containerTypes.has(e.entity_type))) await this.pushUnread([...contexts.keys()]);
+    // What a notice may show moves with the scope and the threads (an unshare, an item off the list, a reply deleted or
+    // made internal hides it): the badge of every client the batch may concern is counted again, soon and off the queue.
+    this.scheduleUnread([...this.conns].filter((c) => global || [...c.projects].some((p) => touched.has(p))).map((c) => c.user.id));
   }
 
   /** A view that could not be built: it ends with an error the page answers by subscribing again. */
@@ -402,20 +410,44 @@ export class ClientChannel {
    * The unread notice count of these client accounts (ADR-0100) to their sockets (or to one new socket): after the
    * notifier wrote notices, after a read elsewhere, and when a socket connects. Counted per account, once.
    */
-  async pushUnread(users: number[], only?: ClientConn): Promise<void> {
+  async pushUnread(users: number[]): Promise<void> {
     const wanted = new Set(users);
-    const targets = only ? [only] : [...this.conns].filter((c) => wanted.has(c.user.id));
+    const targets = [...this.conns].filter((c) => wanted.has(c.user.id));
     if (!targets.length) return;
     const schema = await this.deps.schemas.get();
     const counts = new Map<number, Promise<number>>();
     for (const conn of targets) {
       let n = counts.get(conn.user.id);
-      if (!n) counts.set(conn.user.id, (n = this.context(conn.user, schema).then((ctx) => unreadNotices(this.deps.pool, this.feedback, ctx))));
+      if (!n)
+        counts.set(
+          conn.user.id,
+          (n = this.context(conn.user, schema).then((ctx) => {
+            // The projects a socket without views follows too, so later batches recount its badge.
+            for (const c of targets) if (c.user.id === conn.user.id) c.projects = new Set(ctx.scope.projects);
+            return unreadNotices(this.deps.pool, this.feedback, ctx);
+          })),
+        );
       const unread = await n.catch(() => null);
       if (unread === null || !this.conns.has(conn) || unread === conn.unread) continue;
       conn.unread = unread;
       send(conn, { t: "notifications", unread });
     }
+  }
+
+  /**
+   * Counts the badge of these accounts again soon, coalesced and outside the hub's queue: counting reads the scope and
+   * the threads, and must not hold up anyone's deltas. Counts run one after another, so a later one is never overtaken.
+   */
+  scheduleUnread(users: Iterable<number>): void {
+    for (const u of users) this.unreadPending.add(u);
+    if (this.unreadTimer || !this.unreadPending.size) return;
+    this.unreadTimer = setTimeout(() => {
+      this.unreadTimer = null;
+      const due = [...this.unreadPending];
+      this.unreadPending.clear();
+      this.unreadRun = this.unreadRun.then(() => this.pushUnread(due)).catch((e: unknown) => console.error("client channel: unread", e));
+    }, UNREAD_DELAY_MS);
+    this.unreadTimer.unref?.();
   }
 
   /** Closes sockets whose session ended (revoked, deactivated, signed out, expired) and refreshes the others' user. */
