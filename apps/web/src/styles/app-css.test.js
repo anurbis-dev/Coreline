@@ -112,3 +112,12 @@ test("client.css: the docked toolbars never widen the client's phone layout", ()
   assert.match(phone.match(/\.ct-client-review\s*\{([^}]*)\}/)?.[1] ?? "", /min-width:\s*0/);
   assert.match(phone.match(/\.ct-client-review__frame\s*\{([^}]*)\}/)?.[1] ?? "", /max-width:\s*100%/);
 });
+
+// The query field drill-down list (ADR-0104): rows once sized their own columns, so statuses did not line up and long
+// ones were cut. The list is one grid as wide as its columns, and each row a subgrid of it.
+test("app.css: the drill-down list's rows share the list's columns", () => {
+  const text = readFileSync(new URL("./app.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const rule = (selector) => text.slice(text.indexOf(`${selector} {`), text.indexOf("}", text.indexOf(`${selector} {`)));
+  assert.match(rule(".ct-drill__list"), /width: max-content;/);
+  assert.match(rule(".ct-drill__list > .ct-record__linked-row"), /grid-template-columns: subgrid;/);
+});

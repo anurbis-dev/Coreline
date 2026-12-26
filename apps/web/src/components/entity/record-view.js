@@ -22,6 +22,8 @@ import { TAB_ACTIVITY, TAB_FIELDS, fieldGroups, followShared, hasOwnLayout, head
 import { sharedLayouts } from "../../lib/shared-layouts.js";
 import { openSharedLayout } from "./record-layout-editor.js";
 import { linkedColumns, linkFilter, linkingFields, needsProjectSchema, recordHref } from "../../lib/record-paths.js";
+import { QUERY_DRILL_EVENT } from "../../lib/query-drill.js";
+import { openDrillSheet } from "./query-records.js";
 import { saveField } from "../../lib/save.js";
 import { isRolledUp, noteRollupFilter, SIDE_PANEL_MIN } from "../../lib/record-rollup.js";
 import { entityType, loadSchema, rereadFields, volatileFields } from "../../lib/schema.js";
@@ -315,6 +317,11 @@ export class CtRecordView extends HTMLElement {
       },
       // Only for the page's own record: rows of other types in its tabs share this context, not its columns.
       linkPicture: (record, field) => (record.type === type.key ? linkPicture(this.view?.columns, record.id, field.key) : undefined),
+      // A query field's value (ADR-0104): the page around shows its records in its right pane; else the phone sheet.
+      drill: (record, field) => {
+        const event = new CustomEvent(QUERY_DRILL_EVENT, { bubbles: true, cancelable: true, detail: { record, field } });
+        if (this.dispatchEvent(event)) openDrillSheet({ schema, projectId: props.projectId, record, field });
+      },
     };
     this.failure = null;
     this.absence = null;

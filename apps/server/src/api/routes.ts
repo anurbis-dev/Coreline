@@ -24,6 +24,7 @@ const MAX_READS = 20;
 const READ_PARALLEL = 4;
 import { exportSchema, importSchema, planImport } from "../meta/transfer.ts";
 import { formulaReadable } from "../data/computed.ts";
+import { queryDrill } from "../data/query-drill.ts";
 import { checkFormulaValues, FORMULA_SAMPLE, type FormulaCheckInput } from "../data/formula-check.ts";
 import { FieldJobs } from "../meta/field-jobs.ts";
 import { recordHistory } from "../data/history.ts";
@@ -1248,6 +1249,24 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
           const entries = await recordHistory(deps.pool, await schemas.get(), { type, id, ...q }, access);
           if (!entries) return reply.code(404).send({ error: { code: "not_found", message: `${type} ${id} does not exist` } });
           return { entries };
+        },
+      );
+
+      // The records behind a query field's value (ADR-0104): the filter the reader's value is computed from.
+      api.get(
+        "/records/:type/:id/query-fields/:field",
+        {
+          schema: {
+            params: { type: "object", properties: { type: KEY, id: { type: "integer", minimum: 1 }, field: KEY } },
+            querystring: { type: "object", properties: { timeZone: { type: "string", maxLength: 64 } } },
+          },
+        },
+        async (req, reply) => {
+          const { type, id, field } = req.params as { type: string; id: number; field: string };
+          const { timeZone } = req.query as { timeZone?: string };
+          const drill = await queryDrill(deps.pool, await schemas.get(), await accessOf(req), { type, id, field, timeZone });
+          if (!drill) return reply.code(404).send({ error: { code: "not_found", message: `no query field ${type}.${field} on ${type} ${id}` } });
+          return drill;
         },
       );
 

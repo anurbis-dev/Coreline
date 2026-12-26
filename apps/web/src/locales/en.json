@@ -4006,5 +4006,21 @@
   "embedHosts.removed": "Removed {host}.",
   "embedHosts.empty": "No sites yet: web page widgets link to their pages instead of showing them.",
   "embedHosts.invalid": "Type a site such as grafana.example.com, wiki.example.com:8443 or *.example.com.",
-  "embedHosts.subdomains": "Every subdomain"
+  "embedHosts.subdomains": "Every subdomain",
+  "drill.label": "Records behind a value",
+  "drill.open": "Show the records behind {field}",
+  "drill.openRecord": "Open the record {field} comes from",
+  "drill.source": "{type} {name}",
+  "drill.openFull": "Open in full",
+  "drill.close": "Close the list",
+  "drill.retry": "Retry",
+  "drill.empty": "No {type} here.",
+  "drill.unavailable": "These records are not available to you.",
+  "drill.viewError": "The list could not be loaded. Check the connection and retry.",
+  "drill.noLatest": "{field} has no record yet.",
+  "drill.listLabel": "Records behind {field}",
+  "drill.showMore": {
+    "one": "Show {count} more",
+    "other": "Show {count} more"
+  }
 }

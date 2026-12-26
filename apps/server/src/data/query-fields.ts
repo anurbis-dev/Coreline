@@ -144,6 +144,11 @@ export interface QuerySqlOptions {
    * way, and the lookup per row is as fast or faster there.
    */
   selective?: ReadonlySet<string>;
+  /**
+   * For `latest`: the id of the child record the value comes from, under the same WHERE and ORDER BY, instead of the
+   * value (the drill-down, ADR-0104). Never grouped.
+   */
+  latestId?: boolean;
 }
 
 /** Share of a child type's rows a row condition may keep and still count as selective (tests may change it). */
@@ -209,12 +214,17 @@ export function querySql(ctx: QuerySqlContext, alias: string, parentType: string
   const meta = schema.types.get(parentType)?.fields.get(def.key);
   if (!meta || meta.storage.kind !== "query") throw new Error(`"${parentType}.${def.key}" is not a query field`);
   const spec = meta.storage.spec;
-  const none = `NULL::${sqlType(def)}`;
+  const latestId = opts.latestId === true && spec.op === "latest";
+  const none = latestId ? "NULL::bigint" : `NULL::${sqlType(def)}`;
   const view = access?.schema ?? schema;
   const child = view.types.get(spec.type);
   if (!child || !child.fields.has(spec.via) || (spec.field && !child.fields.has(spec.field)) || (spec.sort ?? []).some((s) => !child.fields.has(s.field))) return none;
   const rows = access?.rows(spec.type, "view") ?? null;
   if (rows === "deny") return none;
+  // Read as this reader: a field of the filter they may not see makes the value unknown to them, not an error. Checked
+  // before any parameter is added, so an unknown value leaves the statement's parameters as they were.
+  const checkedFilter = spec.filter === undefined ? null : validateFilter(spec.filter, view.schema, spec.type, { me: access?.user.person ?? null, myProjects: access?.myProjects ?? [], ...(ctx.timeZone ? { timeZone: ctx.timeZone } : {}) });
+  if (checkedFilter && !checkedFilter.ok) return none;
   const param = (value: unknown, cast: string): string => {
     params.push(value);
     return `$${at()}::${cast}`;
@@ -223,7 +233,7 @@ export function querySql(ctx: QuerySqlContext, alias: string, parentType: string
   const storage = schema.storage;
   const via = schema.types.get(spec.type)!.fields.get(spec.via)!.def;
   const conds: string[] = [];
-  const grouped = opts.joins !== undefined && rows !== null && !!opts.selective?.has(spec.type);
+  const grouped = !latestId && opts.joins !== undefined && rows !== null && !!opts.selective?.has(spec.type);
   /** The grouped pass: the parent id each child row counts for, and the join that gives one row per element of a list. */
   let key = "";
   let elements = "";
@@ -247,10 +257,8 @@ export function querySql(ctx: QuerySqlContext, alias: string, parentType: string
     params.push(...compiled.params);
     conds.push(compiled.sql);
   }
-  if (spec.filter !== undefined) {
-    // Read as this reader: a field of the filter they may not see makes the value unknown to them, not an error.
-    const v = validateFilter(spec.filter, view.schema, spec.type, { me: access?.user.person ?? null, myProjects: access?.myProjects ?? [], ...(ctx.timeZone ? { timeZone: ctx.timeZone } : {}) });
-    if (!v.ok) return none;
+  if (checkedFilter?.ok) {
+    const v = checkedFilter;
     const rowFilter = access
       ? (t: string) => {
           const r = access.rows(t, "view");
@@ -263,7 +271,7 @@ export function querySql(ctx: QuerySqlContext, alias: string, parentType: string
   }
   const from = `FROM ${storage.table(spec.type)} ${c} ${elements} WHERE ${conds.join(" AND ")}`;
   // latest without a field: the child record itself, read as its id (ADR-0097).
-  const value = spec.field ? fieldValueExpr(storage, c, spec.type, schema.types.get(spec.type)!.fields.get(spec.field)!.def).expr : `${c}.id`;
+  const value = spec.field && !latestId ? fieldValueExpr(storage, c, spec.type, schema.types.get(spec.type)!.fields.get(spec.field)!.def).expr : `${c}.id`;
   const latestOrder = () => {
     const keys = spec.sort?.length ? spec.sort : [{ field: "created_at", dir: "desc" as const }];
     return keys.map((k) => {
@@ -294,7 +302,7 @@ export function querySql(ctx: QuerySqlContext, alias: string, parentType: string
     case "max":
       return `(SELECT ${spec.op}(${value})::${sqlType(def)} ${from})`;
     case "latest":
-      return `(SELECT (${value})::${sqlType(def)} ${from} ORDER BY ${[...latestOrder(), `${c}.id DESC`].join(", ")} LIMIT 1)`;
+      return `(SELECT (${value})::${latestId ? "bigint" : sqlType(def)} ${from} ORDER BY ${[...latestOrder(), `${c}.id DESC`].join(", ")} LIMIT 1)`;
   }
 }
 

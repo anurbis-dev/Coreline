@@ -12,6 +12,7 @@ import { amountState, isReadOnlyField } from "../lib/money.js";
 import { recordHref } from "../lib/record-paths.js";
 import { choicesOf } from "../lib/schema.js";
 import { chip } from "./controls.js";
+import { drillKind, drillable } from "../lib/query-drill.js";
 import { icon } from "./icons.js";
 import { openMenu, openPopover } from "./popover.js";
 import { showError } from "./toast.js";
@@ -23,8 +24,10 @@ import { showError } from "./toast.js";
  * @typedef {{ schema: Schema, projectId: number | null,
  *   save?: ((record: RecordData, field: Field, value: unknown) => Promise<boolean>) | undefined,
  *   editStart?: (() => void) | undefined, editEnd?: (() => void) | undefined,
- *   linkPicture?: ((record: RecordData, field: Field) => { url?: string } | null | undefined) | undefined }} FieldContext
+ *   linkPicture?: ((record: RecordData, field: Field) => { url?: string } | null | undefined) | undefined,
+ *   drill?: ((record: RecordData, field: Field) => void) | undefined }} FieldContext
  *   `linkPicture`: the thumbnail of the record a query field's latest-record link points at (ADR-0097), when fetched
+ *   `drill`: opens the records behind a query field's value (ADR-0104); with it such values are buttons
  */
 
 /** Files are uploaded, and day ranges (ADR-0071) are edited on the Gantt. */
@@ -73,6 +76,37 @@ export function fieldText(schema, field, value) {
  * @returns {Node | string}
  */
 export function fieldView(field, record, ctx) {
+  const view = valueView(field, record, ctx);
+  const drill = ctx.drill;
+  if (!drill || !drillable(field, record.fields[field.key])) return view;
+  // A value that is itself a link (a url or email) keeps its link: a button must not hold one.
+  if (view instanceof Element && (view.matches("a, button") || view.querySelector("a, button"))) return view;
+  // A query field's value opens the records it is computed from (ADR-0104), or for latest the record itself.
+  const label = t(drillKind(field) === "record" ? "drill.openRecord" : "drill.open", { field: field.label });
+  return h(
+    "button",
+    {
+      type: "button",
+      class: "ct-field__drill",
+      title: label,
+      "aria-label": `${field.label}: ${fieldText(ctx.schema, field, record.fields[field.key])}. ${label}`,
+      onclick: (/** @type {Event} */ e) => {
+        e.stopPropagation();
+        drill(record, field);
+      },
+    },
+    view,
+  );
+}
+
+/**
+ * The value as shown, without the drill-down button.
+ * @param {Field} field
+ * @param {RecordData} record
+ * @param {FieldContext} ctx
+ * @returns {Node | string}
+ */
+function valueView(field, record, ctx) {
   const value = record.fields[field.key];
   const { schema } = ctx;
   const editable = Boolean(ctx.save) && isEditable(field);

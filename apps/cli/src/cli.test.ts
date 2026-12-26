@@ -281,6 +281,15 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     const shown = await ok("admin", ["schema", "show"]);
     const field = shown.entityTypes.find((t: { key: string }) => t.key === "person").fields.find((f: { key: string }) => f.key === "n_tasks");
     assert.deepEqual([field.label, field.computed, field.type, field.settings.query.filter.field], ["Open tasks", true, "number", "status"]);
+    // The records behind a value (ADR-0104): as many as it counts.
+    const person = busy.records[0] as { id: number };
+    const drill = await ok("admin", ["query-field", "records", "person", String(person.id), "n_tasks"]);
+    const value = (await ok("admin", ["get", "person", String(person.id)])).fields.n_tasks;
+    assert.equal(drill.type, "task");
+    assert.deepEqual([drill.count, drill.records.length], [value, value]);
+    assert.equal((await cli("admin", ["query-field", "records", "person", String(person.id), "name"])).code, EXIT.invalid);
+    assert.equal((await cli("admin", ["query-field", "records", "person", String(person.id), "nope"])).code, EXIT.notFound);
+    assert.equal((await cli("admin", ["query-field", "list", "person"])).code, EXIT.usage);
     // A definition alone, and one that changes the derived type.
     await ok("admin", ["schema", "update-field", "person", "n_tasks", "--query", '{"type":"task","via":"assignees","op":"latest","field":"status"}']);
     const again = (await ok("admin", ["schema", "show"])).entityTypes.find((t: { key: string }) => t.key === "person").fields.find((f: { key: string }) => f.key === "n_tasks");

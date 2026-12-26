@@ -100,7 +100,7 @@ export function formulaReadable(schema: LoadedSchema, access: Access | undefined
 const readableCache = new WeakMap<Access, Map<string, boolean>>();
 
 /** A query field whose child type and every field it reads the reader may see. */
-function queryReadable(schema: LoadedSchema, access: Access, f: FieldMeta): boolean {
+export function queryReadable(schema: LoadedSchema, access: Access, f: FieldMeta): boolean {
   if (f.storage.kind !== "query") return true;
   const spec = f.storage.spec;
   if (access.rows(spec.type, "view") === "deny") return false;

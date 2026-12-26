@@ -56,6 +56,8 @@ import { RecordList } from "./entity/record-list.js";
 import { openRowMenu, selectedInOrder } from "./entity/row-menu.js";
 import { openedByKey } from "../ui/long-press.js";
 import { createRecordView } from "./entity/record-view.js";
+import { QueryRecords, openDrillSheet, openLatest } from "./entity/query-records.js";
+import { QUERY_DRILL_EVENT, drillKind, sameDrill } from "../lib/query-drill.js";
 import { editFormat, editRules } from "./entity/rules-dialog.js";
 import { editHighlights } from "./entity/highlights-dialog.js";
 import { NO_MARKS, RECOMPILE_MS, compileHighlights, marksOf, sharedSchema } from "../lib/highlights.js";
@@ -279,11 +281,30 @@ export class CtGrid extends HTMLElement {
   detail = null;
   /** @type {{ close: () => void } | null} */
   sheet = null;
+  /**
+   * The records behind a query field's value (ADR-0104), shown in the right pane over whatever the page config puts
+   * there; closing it gives that view back (the config never changes for it).
+   * @type {import("./entity/query-records.js").DrillTarget | null}
+   */
+  drillTarget = null;
+  /** @type {QueryRecords | null} */
+  drillPane = null;
 
   onChange = () => this.scheduleDraw();
+  /** A query field's value clicked in the inspector (a record view inside this page). */
+  onDrill = (/** @type {Event} */ e) => {
+    const detail = /** @type {CustomEvent<{ record: RecordData, field: Field }>} */ (e).detail;
+    if (this.phone.matches || !detail) return;
+    e.preventDefault();
+    this.openDrill(detail.record, detail.field);
+  };
   onNames = () => this.scheduleDraw();
   onLive = () => this.drawFooter();
-  onLayout = () => this.buildBody();
+  onLayout = () => {
+    // A phone has no right pane: an open records list closes (a click opens it in the sheet there).
+    if (this.phone.matches) this.closeDrill(false);
+    this.buildBody();
+  };
   onSchema = () => {
     loadSchema(this.projectId).then(
       (schema) => this.adoptSchema(schema),
@@ -357,6 +378,10 @@ export class CtGrid extends HTMLElement {
     this.removeEventListener("dragover", refuseStrayDrop);
     this.removeEventListener("drop", refuseStrayDrop);
     window.removeEventListener("keydown", this.onKey);
+    this.removeEventListener(QUERY_DRILL_EVENT, this.onDrill);
+    this.drillPane?.dispose();
+    this.drillPane = null;
+    this.drillTarget = null;
     this.sheet?.close();
   }
 
@@ -382,6 +407,7 @@ export class CtGrid extends HTMLElement {
     realtime.addEventListener(SCHEMA_EVENT, this.onSchema);
     this.phone.addEventListener("change", this.onLayout);
     window.addEventListener("keydown", this.onKey);
+    this.addEventListener(QUERY_DRILL_EVENT, this.onDrill);
     this.buildBody();
     this.subscribe();
     // The views, for the menu and the view's name.
@@ -520,6 +546,7 @@ export class CtGrid extends HTMLElement {
         this.scheduleDraw();
       },
       linkPicture: (record, field) => (record.type === type.key ? linkPicture(this.view?.columns, record.id, field.key) : undefined),
+      drill: (record, field) => this.openDrill(record, field),
     };
     // Choice columns as wide as their longest label, hidden ones too (records may still hold them), so a status
     // pill is read whole; a column through links gets the same.
@@ -1274,6 +1301,7 @@ export class CtGrid extends HTMLElement {
       config.inspector = false;
       config.gantt = false;
     }
+    this.closeDrill(false);
     this.saveConfig();
     this.buildBody();
   }
@@ -1534,7 +1562,8 @@ export class CtGrid extends HTMLElement {
       }
     }
     this.closeFacets();
-    if (this.hasGantt() && config.gantt) parts.push(...this.buildGanttPane(config));
+    if (this.drillTarget && !this.phone.matches) parts.push(...this.buildDrillPane(config));
+    else if (this.hasGantt() && config.gantt) parts.push(...this.buildGanttPane(config));
     else if (this.docksFacets() && config.filters) parts.push(...this.buildFiltersPane(config));
     else if (!this.phone.matches && (config.viewMode === "list" || config.inspector)) parts.push(...this.buildDetailPane(config));
     render(this.body, parts);
@@ -1565,6 +1594,7 @@ export class CtGrid extends HTMLElement {
       config.filters = false;
       config.inspector = false;
     }
+    this.closeDrill(false);
     this.saveConfig();
     this.buildBody();
   }
@@ -1660,6 +1690,78 @@ export class CtGrid extends HTMLElement {
         max: 680,
       }),
       detail,
+    ];
+  }
+
+  /**
+   * Shows the records behind a query field's value (ADR-0104): in the right pane on a desktop (in place when it is
+   * open), in the sheet on a phone; latest of a field opens its record.
+   * @param {RecordData} record the source record
+   * @param {Field} field
+   */
+  openDrill(record, field) {
+    const target = { schema: this.schema, projectId: this.projectId, record, field };
+    if (drillKind(field) === "record") return void openLatest(target);
+    if (this.phone.matches) {
+      this.sheet?.close();
+      this.sheet = openDrillSheet(target);
+      return;
+    }
+    // What the pane shows now: a list's own query field may have replaced the value first clicked.
+    const shown = this.drillPane?.target ?? this.drillTarget;
+    const same = sameDrill(shown ? { source: shown.record, field: shown.field.key } : null, { source: record, field: field.key });
+    if (this.drillPane?.el.isConnected) {
+      if (!same) {
+        this.drillTarget = target;
+        this.drillPane.show(target);
+      }
+      return;
+    }
+    this.drillTarget = target;
+    this.buildBody();
+  }
+
+  /**
+   * Closes the records list; the pane shows again what the page config puts there.
+   * @param {boolean} [rebuild] false when the caller rebuilds the body itself
+   */
+  closeDrill(rebuild = true) {
+    if (!this.drillTarget && !this.drillPane) return;
+    this.drillTarget = null;
+    this.drillPane?.dispose();
+    this.drillPane = null;
+    if (rebuild) this.buildBody();
+  }
+
+  /**
+   * The records list in the inspector's slot and width.
+   * @param {PageConfig} config
+   */
+  buildDrillPane(config) {
+    const target = /** @type {import("./entity/query-records.js").DrillTarget} */ (this.drillTarget);
+    let pane = this.drillPane;
+    if (!pane) {
+      pane = new QueryRecords({ docked: true, onClose: () => this.closeDrill() });
+      this.drillPane = pane;
+      pane.show(target);
+    } else if (pane.target) this.drillTarget = pane.target;
+    const el = pane.el;
+    el.classList.add("ct-page__drill");
+    el.style.width = `${config.inspectorWidth}px`;
+    return [
+      splitResizer({
+        label: t("grid.resizePanel"),
+        invert: true,
+        get: () => config.inspectorWidth,
+        set: (w) => {
+          config.inspectorWidth = w;
+          el.style.width = `${w}px`;
+        },
+        done: () => this.saveConfig(),
+        min: 260,
+        max: 680,
+      }),
+      el,
     ];
   }
 
@@ -1772,7 +1874,8 @@ export class CtGrid extends HTMLElement {
       class: "ct-tool--text",
       onclick: (e) => {
         if (this.docksFacets()) {
-          this.setFiltersPanel(!config.filters);
+          // Over the records list (ADR-0104), the button brings the panel back.
+          this.setFiltersPanel(this.drillTarget ? true : !config.filters);
           return;
         }
         openFacets({
@@ -1795,7 +1898,7 @@ export class CtGrid extends HTMLElement {
     // highlight still says a filter applies.
     if (this.docksFacets()) {
       filterButton.removeAttribute("aria-haspopup");
-      filterButton.setAttribute("aria-pressed", String(config.filters));
+      filterButton.setAttribute("aria-pressed", String(config.filters && !this.drillTarget));
     }
     // Right-click, or a long press on a touch screen: "Clear all filters" and the advanced builder.
     filterButtonMenu(filterButton, { schema: this.schema, type, state: () => this.state, update: (state) => this.updateFromOutside(state) });
@@ -1852,17 +1955,19 @@ export class CtGrid extends HTMLElement {
         ? iconButton({
             icon: "gantt",
             label: t("gantt.title"),
-            active: config.gantt,
-            onclick: () => this.setGantt(!config.gantt),
+            active: config.gantt && !this.drillTarget,
+            onclick: () => this.setGantt(this.drillTarget ? true : !config.gantt),
           })
         : null,
       !this.phone.matches && config.viewMode !== "list"
         ? iconButton({
-            icon: config.inspector ? "panel-close" : "panel-open",
+            icon: config.inspector && !this.drillTarget ? "panel-close" : "panel-open",
             label: t("grid.inspector"),
-            active: config.inspector,
+            active: config.inspector && !this.drillTarget,
             onclick: () => {
-              config.inspector = !config.inspector;
+              // Over the records list (ADR-0104), the button brings the inspector back.
+              config.inspector = this.drillTarget ? true : !config.inspector;
+              this.closeDrill(false);
               // One panel on the right at a time: the inspector takes the Filters panel's place.
               if (config.inspector) {
                 config.filters = false;
