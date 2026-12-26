@@ -33,13 +33,16 @@ export class Windowed {
   /**
    * Scrolls item `index` into sight when it is out of it, a third of the way down.
    * @param {number} index
+   * @param {boolean} [atTop] put its line first in sight, whether or not it is in sight now
    */
-  reveal(index) {
+  reveal(index, atTop = false) {
     const height = this.o.height();
     const top = Math.floor(index / Math.max(1, this.o.perRow?.() ?? 1)) * height;
     const head = this.headHeight();
     const s = this.scroller;
-    if (top < s.scrollTop || top > s.scrollTop + s.clientHeight - head - height) s.scrollTop = Math.max(0, top - Math.round((s.clientHeight - head) / 3));
+    // `atTop`: its line becomes the first in sight (a rebuilt page giving back where it was).
+    if (atTop) s.scrollTop = top;
+    else if (top < s.scrollTop || top > s.scrollTop + s.clientHeight - head - height) s.scrollTop = Math.max(0, top - Math.round((s.clientHeight - head) / 3));
   }
 
   /** The list's rows for what is in view: items per row (cards) count as one row. */
