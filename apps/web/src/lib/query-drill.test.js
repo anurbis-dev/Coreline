@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { drillGridHref, drillKind, drillPath, drillable, sameDrill } from "./query-drill.js";
+import { drillGridHref, drillKind, drillPath, drillable, drillSource, sameDrill } from "./query-drill.js";
 
 /** @param {string} key @param {object} query */
 const qf = (key, query) => /** @type {any} */ ({ key, label: key, type: "number", computed: true, settings: { query } });
@@ -44,4 +44,13 @@ test("the same drill-down is the same field of the same record", () => {
   assert.equal(sameDrill(a, { source: { type: "shot", id: 1 }, field: "n" }), true);
   assert.equal(sameDrill(a, { source: { type: "shot", id: 2 }, field: "n" }), false);
   assert.equal(sameDrill(a, null), false);
+});
+
+test("the source row is marked by id, only on a page of its type", () => {
+  const target = { record: { type: "shot", id: 12 }, field: { key: "open_notes" } };
+  assert.deepEqual(drillSource(target, "shot"), { id: 12, field: "open_notes" });
+  // A list switched to a listed note's own query field has its source on another type's page.
+  assert.equal(drillSource(target, "note"), null);
+  assert.equal(drillSource(null, "shot"), null);
+  assert.equal(drillSource(target, null), null);
 });

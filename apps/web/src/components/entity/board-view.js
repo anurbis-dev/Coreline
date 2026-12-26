@@ -757,16 +757,20 @@ export class BoardView {
     const title = page.type?.displayField ? page.fieldOf(page.type.displayField) : undefined;
     const thumbs = Boolean(page.type?.thumbnailSources?.length);
     const movable = this.canMove();
+    // The record whose query field value the right pane lists (ADR-0104).
+    const drill = page.drillSource;
     const out = [];
     for (let i = first; i < last; i++) {
       const id = /** @type {number} */ (cell.ids[i]);
       const record = view?.records.get(id);
       if (!record) continue;
+      const drillField = drill?.id === id ? drill.field : null;
       out.push(
         h(
           "article",
           {
-            class: `ct-card-item ct-board__card${page.selected.has(id) ? " ct-card-item--selected" : ""}${this.pending.has(id) ? " ct-board__card--saving" : ""}${movable ? " ct-board__card--movable" : ""}`,
+            class: `ct-card-item ct-board__card${page.selected.has(id) ? " ct-card-item--selected" : ""}${this.pending.has(id) ? " ct-board__card--saving" : ""}${movable ? " ct-board__card--movable" : ""}${drillField !== null ? " ct-card-item--drill" : ""}`,
+            "aria-current": drillField !== null ? "true" : null,
             "data-id": id,
             "data-hl": page.marksFor(record).row?.color ?? null,
             "data-from": cell.col,
@@ -787,7 +791,7 @@ export class BoardView {
                 )
               : null,
           ),
-          fields.map((f) => h("div", { class: "ct-card-item__line", title: f.label }, fieldView(f, record, page.fieldCtx))),
+          fields.map((f) => h("div", { class: `ct-card-item__line${drillField === f.key ? " ct-card-item__line--drill" : ""}`, title: f.label }, fieldView(f, record, page.fieldCtx))),
         ),
       );
     }

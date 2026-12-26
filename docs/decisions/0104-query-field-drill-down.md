@@ -60,3 +60,11 @@ Records are not projected (no project condition is added): the value counts link
 - One endpoint call per drill-down; the list then costs what any live view costs. No migration, nothing stored, nothing new in the grid's per-row cost.
 - The list's membership follows the server's live view, so a record that starts or stops matching appears or disappears by delta; the source grid's count follows through `columns_stale` (ADR-0070). Both are judged under the same reader, so they agree once settled.
 - Known limit, as for query fields: a change of the reader's own permissions (a row condition) reaches an open list at the next view resend.
+
+## Amendment: the source row is marked (2026-12-26, p58)
+
+While the list is docked, the grid marks the record whose value it lists, so it is clear which row the list belongs to once the person picks other rows.
+
+- **State.** The mark is derived, not stored: `drillSource(target, typeKey)` (`lib/query-drill.js`) gives `{ id, field }` from the pane's current target, or null when the target's record is not of the page's type (a list switched to a listed record's own query field) or on a phone (the sheet covers the grid). Every row draw reads it by record id, so the mark follows the record through windowed redraws, scrolling, sorting, grouping and deltas, and disappears with the record when it leaves the view; the pane calls `onShow` when it switches value, and closing it redraws.
+- **Look.** A frame, not a fill, with the `accentHighlight` token: the table row gets 2 px lines at top and bottom (on the cells, since pinned cells paint over the row) and the clicked cell a dashed 2 px outline over a light tint; a card gets a 2 px ring and its clicked line a dashed outline; a master-detail list row the same top and bottom lines (with the active row's left stripe when both). The selection stays a fill and the inspected row a left stripe, so the three read apart without relying on colour alone, in every preset. Rows and cards carry `aria-current="true"`.
+- No new per-row cost beyond one comparison; no server change.
