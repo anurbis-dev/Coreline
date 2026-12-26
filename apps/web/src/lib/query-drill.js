@@ -55,15 +55,18 @@ export function drillPath(source, field, timeZone) {
 
 /**
  * The target type's grid with the drill-down's filter in the address, so it can be saved as a view: inside the
- * project for a project-scoped type when one is known, else the studio-wide page.
+ * project for a project-scoped type, the studio-wide page for another. A project-scoped type has no grid outside a
+ * project (a person's tasks seen from /data/person): null, no link.
  * @param {Schema} schema
  * @param {Drill} drill
  * @param {number | null} projectId
+ * @returns {string | null}
  */
 export function drillGridHref(schema, drill, projectId) {
   const type = schema.entityTypes.find((x) => x.key === drill.type);
   const f = `?f=${encodeURIComponent(JSON.stringify(drill.filter))}`;
-  return type?.projectScoped && projectId !== null ? `/projects/${projectId}/${drill.type}${f}` : `/data/${drill.type}${f}`;
+  if (!type?.projectScoped) return `/data/${drill.type}${f}`;
+  return projectId !== null ? `/projects/${projectId}/${drill.type}${f}` : null;
 }
 
 /**

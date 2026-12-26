@@ -300,7 +300,11 @@ export class CtGrid extends HTMLElement {
   };
   onNames = () => this.scheduleDraw();
   onLive = () => this.drawFooter();
-  onLayout = () => this.buildBody();
+  onLayout = () => {
+    // A phone has no right pane: an open records list closes (a click opens it in the sheet there).
+    if (this.phone.matches) this.closeDrill(false);
+    this.buildBody();
+  };
   onSchema = () => {
     loadSchema(this.projectId).then(
       (schema) => this.adoptSchema(schema),
@@ -1703,12 +1707,17 @@ export class CtGrid extends HTMLElement {
       this.sheet = openDrillSheet(target);
       return;
     }
-    const same = sameDrill(this.drillTarget ? { source: this.drillTarget.record, field: this.drillTarget.field.key } : null, { source: record, field: field.key });
-    this.drillTarget = target;
+    // What the pane shows now: a list's own query field may have replaced the value first clicked.
+    const shown = this.drillPane?.target ?? this.drillTarget;
+    const same = sameDrill(shown ? { source: shown.record, field: shown.field.key } : null, { source: record, field: field.key });
     if (this.drillPane?.el.isConnected) {
-      if (!same) this.drillPane.show(target);
+      if (!same) {
+        this.drillTarget = target;
+        this.drillPane.show(target);
+      }
       return;
     }
+    this.drillTarget = target;
     this.buildBody();
   }
 
@@ -1735,7 +1744,7 @@ export class CtGrid extends HTMLElement {
       pane = new QueryRecords({ docked: true, onClose: () => this.closeDrill() });
       this.drillPane = pane;
       pane.show(target);
-    } else if (pane.target !== target) pane.show(target);
+    } else if (pane.target) this.drillTarget = pane.target;
     const el = pane.el;
     el.classList.add("ct-page__drill");
     el.style.width = `${config.inspectorWidth}px`;

@@ -31,11 +31,12 @@ test("the API path and the grid address", () => {
   const schema = /** @type {any} */ ({ entityTypes: [{ key: "task", projectScoped: true }, { key: "person", projectScoped: false }] });
   const filter = { field: "entity", op: "is", value: { type: "shot", id: 4 } };
   const drill = { field: "n", source: { type: "shot", id: 4 }, op: "count", value: 1, type: "task", via: "entity", filter };
-  const href = drillGridHref(schema, drill, 2);
+  const href = drillGridHref(schema, drill, 2) ?? "";
   assert.equal(href.split("?")[0], "/projects/2/task");
   assert.deepEqual(JSON.parse(new URLSearchParams(href.split("?")[1]).get("f") ?? ""), filter);
-  assert.equal(drillGridHref(schema, drill, null).split("?")[0], "/data/task");
-  assert.equal(drillGridHref(schema, { ...drill, type: "person" }, 2).split("?")[0], "/data/person");
+  // A project-scoped type has no grid outside a project.
+  assert.equal(drillGridHref(schema, drill, null), null);
+  assert.equal(drillGridHref(schema, { ...drill, type: "person" }, 2)?.split("?")[0], "/data/person");
 });
 
 test("the same drill-down is the same field of the same record", () => {

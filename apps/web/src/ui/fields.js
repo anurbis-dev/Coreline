@@ -79,6 +79,8 @@ export function fieldView(field, record, ctx) {
   const view = valueView(field, record, ctx);
   const drill = ctx.drill;
   if (!drill || !drillable(field, record.fields[field.key])) return view;
+  // A value that is itself a link (a url or email) keeps its link: a button must not hold one.
+  if (view instanceof Element && (view.matches("a, button") || view.querySelector("a, button"))) return view;
   // A query field's value opens the records it is computed from (ADR-0104), or for latest the record itself.
   const label = t(drillKind(field) === "record" ? "drill.openRecord" : "drill.open", { field: field.label });
   return h(

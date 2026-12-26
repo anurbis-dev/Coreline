@@ -33,12 +33,18 @@ const QUIET_MS = 300;
 const MAX_COLUMNS = 4;
 
 /** The reader's time zone, for relative dates in a definition, as record reads send it. */
-function timeZone() {
+function readerZone() {
   try {
     return Intl.DateTimeFormat().resolvedOptions().timeZone;
   } catch {
     return undefined;
   }
+}
+
+/** The reader's time zone as a request field, when known. */
+function zone() {
+  const timeZone = readerZone();
+  return timeZone ? { timeZone } : {};
 }
 
 /**
@@ -60,7 +66,7 @@ function recordName(schema, record) {
 export async function openLatest(target) {
   try {
     /** @type {Drill} */
-    const drill = await api("GET", drillPath({ type: target.record.type, id: target.record.id }, target.field.key, timeZone()));
+    const drill = await api("GET", drillPath({ type: target.record.type, id: target.record.id }, target.field.key, readerZone()));
     if (drill.latest) navigate(recordHref(target.schema, drill.latest, target.projectId ?? target.record.projectId ?? null));
     else showError(t("drill.noLatest", { field: target.field.label }));
   } catch (e) {
@@ -146,7 +152,7 @@ export class QueryRecords {
     this.draw();
     try {
       /** @type {Drill} */
-      const drill = await api("GET", drillPath({ type: target.record.type, id: target.record.id }, target.field.key, timeZone()));
+      const drill = await api("GET", drillPath({ type: target.record.type, id: target.record.id }, target.field.key, readerZone()));
       if (ticket !== this.ticket) return;
       this.drill = drill;
       this.openView(target.schema, drill);
@@ -165,9 +171,10 @@ export class QueryRecords {
   openView(schema, drill) {
     const fields = schema.entityTypes.find((x) => x.key === drill.type)?.fields ?? [];
     const { view, release } = views.open(
-      { type: drill.type, filter: drill.filter, sort: [{ field: "id", dir: "asc" }] },
+      // In the reader's time zone, as the value was: relative dates in the definition agree (rule 4).
+      { type: drill.type, filter: drill.filter, sort: [{ field: "id", dir: "asc" }], ...zone() },
       {
-        fetchRecords: async (ids) => (await api("POST", "/query", { type: drill.type, filter: { field: "id", op: "in", value: ids }, limit: ids.length })).records,
+        fetchRecords: async (ids) => (await api("POST", "/query", { type: drill.type, filter: { field: "id", op: "in", value: ids }, limit: ids.length, ...zone() })).records,
         eager: DRILL_PAGE,
         pool: "record",
         computed: rereadFields(fields),
@@ -228,6 +235,7 @@ export class QueryRecords {
     const type = drill ? schema.entityTypes.find((x) => x.key === drill.type) : undefined;
     const ready = Boolean(view?.ready);
     const sourceType = schema.entityTypes.find((x) => x.key === record.type);
+    const fullHref = drill ? drillGridHref(schema, drill, target.projectId ?? record.projectId ?? null) : null;
     render(
       this.head,
       h(
@@ -236,7 +244,7 @@ export class QueryRecords {
         h("h2", { class: "ct-drill__title" }, field.label, ready && view ? h("span", { class: "ct-count ct-num" }, view.ids.length) : null),
         h("p", { class: "ct-drill__source ct-muted" }, t("drill.source", { type: sourceType?.label ?? record.type, name: recordName(schema, record) })),
       ),
-      drill ? h("a", { class: "ct-link ct-drill__full", href: drillGridHref(schema, drill, target.projectId ?? record.projectId ?? null) }, t("drill.openFull")) : null,
+      drill && fullHref ? h("a", { class: "ct-link ct-drill__full", href: fullHref }, t("drill.openFull")) : null,
       this.options.docked ? h("button", { type: "button", class: "ct-tool ct-drill__close", title: t("drill.close"), "aria-label": t("drill.close"), onclick: () => this.options.onClose() }, icon("x")) : null,
     );
     const failure = this.error ?? (view?.error ? t("drill.viewError") : null);

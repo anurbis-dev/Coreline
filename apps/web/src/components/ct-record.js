@@ -5,10 +5,10 @@ import { errorMessageKey } from "../lib/api.js";
 import { refuseStrayDrop } from "../lib/file-drop.js";
 import { h, render } from "../lib/dom.js";
 import { goBack } from "../lib/router.js";
-import { QUERY_DRILL_EVENT, sameDrill } from "../lib/query-drill.js";
+import { QUERY_DRILL_EVENT, drillKind, sameDrill } from "../lib/query-drill.js";
 import { entityType, loadSchema } from "../lib/schema.js";
 import { splitResizer } from "../ui/split.js";
-import { QueryRecords } from "./entity/query-records.js";
+import { QueryRecords, openLatest } from "./entity/query-records.js";
 import { createRecordView } from "./entity/record-view.js";
 
 /** Below this width the records behind a value open in the phone sheet instead of beside the record. */
@@ -33,6 +33,8 @@ export class CtRecord extends HTMLElement {
     if (this.phone.matches || !detail || !this.schema) return;
     e.preventDefault();
     const target = { schema: this.schema, projectId: this.params.project ? Number(this.params.project) : null, record: detail.record, field: detail.field };
+    // Latest of a field opens the record its value comes from, as everywhere.
+    if (drillKind(detail.field) === "record") return void openLatest(target);
     let pane = this.drillPane;
     if (pane && pane.target && sameDrill({ source: pane.target.record, field: pane.target.field.key }, { source: detail.record, field: detail.field.key })) return;
     if (!pane) {
@@ -68,6 +70,12 @@ export class CtRecord extends HTMLElement {
     if (e.key !== "Escape" || e.defaultPrevented || document.querySelector("dialog[open]")) return;
     const target = /** @type {Element} */ (e.target);
     if (target.closest?.("input, textarea, select")) return;
+    // An open records list closes first; the next Escape leaves the page.
+    if (this.drillPane) {
+      e.preventDefault();
+      this.closeDrill();
+      return;
+    }
     goBack(this.params.project ? `/projects/${this.params.project}/${this.params.type}` : `/data/${this.params.type}`);
   };
 
