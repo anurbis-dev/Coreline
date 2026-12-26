@@ -65,6 +65,8 @@ Records      query TYPE [--filter JSON] [--sort f,-g] [--limit N] [--all] [--del
              get TYPE ID | history TYPE ID [--limit N] | count TYPE [--filter JSON] [--tz ZONE] | group TYPE FIELD [--bucket B] [--filter JSON] [--tz ZONE]
              group TYPE --section JSON... [--filter JSON] [--tz ZONE]
              tree TYPE LINK>PARENT[>PARENT...] [--depth N] [--filter JSON] [--tz ZONE]   (ADR-0094: a Filters panel tree with counts, e.g. "entity:shot>sequence>episode")
+             query-field records TYPE ID FIELD [--limit N] [--tz ZONE]   (ADR-0104: the filter behind a query field's value for one record,
+                  its count and first records, as you may see them; latest gives the record itself)
              aggregate TYPE --agg FIELD:OP[:V1,V2]|count... [--group PATH[:BUCKET]...] [--filter JSON] [--tz ZONE] [--limit N] [--order value|count]
              create TYPE --set k=v... [--tz ZONE] | update TYPE ID --version N --set k=v... | delete TYPE ID --version N
              restore TYPE ID --version N | batch FILE|-
@@ -310,6 +312,8 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
       return aggregate(rest, io);
     case "tree":
       return treeCounts(rest, io);
+    case "query-field":
+      return queryFieldRecords(rest, io);
     case "create":
     case "update":
     case "delete":
@@ -3686,6 +3690,22 @@ function parse<T extends OptionSpec>(args: string[], options: T) {
 }
 
 /** Checks the number of positional arguments; the tuple type lets callers destructure up to three. */
+/** `query-field records TYPE ID FIELD` (ADR-0104): the drill-down's filter, with its count and first records. */
+async function queryFieldRecords(args: string[], io: Io): Promise<unknown> {
+  const usage = "query-field records TYPE ID FIELD [--limit N] [--tz ZONE]";
+  const { values, positionals } = parse(args, { limit: { type: "string" }, tz: { type: "string" } });
+  const [action, ...rest] = positionals;
+  if (action !== "records") throw new CliError(EXIT.usage, usage);
+  const [type, id, field] = need(rest, 3, usage);
+  const limit = values.limit ? int(values.limit, "--limit") : 100;
+  const tz = values.tz ? { timeZone: values.tz } : {};
+  const api = await client(io);
+  const drill = (await api.call("GET", `/api/records/${enc(type)}/${int(id, "ID")}/query-fields/${enc(field)}${values.tz ? `?timeZone=${enc(values.tz)}` : ""}`)) as { type: string; filter: unknown };
+  const { count } = (await api.call("POST", "/api/count", { type: drill.type, filter: drill.filter, ...tz })) as { count: number };
+  const { records } = (await api.call("POST", "/api/query", { type: drill.type, filter: drill.filter, sort: [{ field: "id" }], limit, ...tz })) as { records: unknown[] };
+  return { ...drill, count, records };
+}
+
 function need(positionals: string[], count: number, usage: string): [string, string, string] {
   if (positionals.length !== count) throw new CliError(EXIT.usage, `usage: coreline ${usage}`);
   return positionals as [string, string, string];
