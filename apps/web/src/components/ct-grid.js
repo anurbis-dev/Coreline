@@ -158,6 +158,15 @@ export class CtGrid extends HTMLElement {
   phone = matchMedia(PHONE);
   /** The scroll position to give back once rows are drawn (Back, Forward, reload). @type {number | null} */
   pendingScroll = restoredScroll();
+  /**
+   * The scroll position a rebuild of the body gives back once the new rows are drawn; a new view (subscribe) drops it.
+   * @type {{ top: number, left: number } | null}
+   */
+  keptScroll = null;
+  /** The view mode and layout the body was last built for; a rebuild for the same keeps its scroll position. */
+  builtFor = "";
+  /** Once the rows are drawn, scroll the open records list's source cell into sight (the pane narrowed the table). */
+  revealDrill = false;
 
   thumbs = new Thumbnails({
     type: () => this.type,
@@ -1069,6 +1078,8 @@ export class CtGrid extends HTMLElement {
     if (this.hasThumbnail()) this.thumbnailTimer = setInterval(() => view.markColumnsStale([...view.columns.keys()]), 3600_000);
     const scroller = this.scrollerEl();
     if (scroller) scroller.scrollTop = 0;
+    // Another view starts at the top, whatever a rebuild just kept.
+    this.keptScroll = null;
     this.drawToolbar();
     this.scheduleDraw();
     // The filter may have changed: the summaries cover what it matches now.
@@ -1515,6 +1526,13 @@ export class CtGrid extends HTMLElement {
   buildBody() {
     const config = this.config;
     if (!config) return;
+    // A rebuild for the same view (a right pane opened, switched or closed) keeps the scroll position and the cell
+    // cursor; the new scroller takes them once its rows are drawn.
+    const builtFor = `${config.viewMode}:${this.phone.matches ? "phone" : "wide"}`;
+    const before = builtFor === this.builtFor ? this.scrollerEl() : null;
+    if (before) this.keptScroll = { top: before.scrollTop, left: before.scrollLeft };
+    const cursor = before && this.table ? { active: this.table.cells.active, anchor: this.table.cells.anchor } : null;
+    this.builtFor = builtFor;
     this.table = null;
     this.cards = null;
     this.board?.dispose();
@@ -1526,6 +1544,7 @@ export class CtGrid extends HTMLElement {
     const parts = [];
     if (config.viewMode === "table") {
       this.table = new TableView(this);
+      if (cursor) Object.assign(this.table.cells, cursor);
       this.table.drawHead();
       parts.push(this.table.el);
     } else if (config.viewMode === "cards") {
@@ -1728,7 +1747,20 @@ export class CtGrid extends HTMLElement {
       return;
     }
     this.drillTarget = target;
+    this.revealDrill = true;
     this.buildBody();
+  }
+
+  /** Scrolls the open records list's source cell into sight in the table, when it is there. */
+  revealDrillCell() {
+    const table = this.table;
+    const source = this.drillSource;
+    if (!table || !source) return;
+    const row = table.cells.rowOf(source.id);
+    const col = table.drawn.findIndex((c) => c.key === source.field);
+    if (row < 0 || col < 0) return;
+    table.cells.reveal({ row, col });
+    this.drawRows();
   }
 
   /**
@@ -2104,6 +2136,17 @@ export class CtGrid extends HTMLElement {
         scroller.scrollTop = this.pendingScroll;
         this.pendingScroll = null;
         this.drawRows();
+      }
+      const kept = this.keptScroll;
+      if (kept && scroller) {
+        this.keptScroll = null;
+        scroller.scrollTop = kept.top;
+        scroller.scrollLeft = kept.left;
+        this.drawRows();
+      }
+      if (this.revealDrill) {
+        this.revealDrill = false;
+        this.revealDrillCell();
       }
     }
     const count = this.toolbarLeft.querySelector(".ct-count");
