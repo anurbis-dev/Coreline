@@ -57,7 +57,7 @@ import { openRowMenu, selectedInOrder } from "./entity/row-menu.js";
 import { openedByKey } from "../ui/long-press.js";
 import { createRecordView } from "./entity/record-view.js";
 import { QueryRecords, openDrillSheet, openLatest } from "./entity/query-records.js";
-import { QUERY_DRILL_EVENT, drillKind, sameDrill } from "../lib/query-drill.js";
+import { QUERY_DRILL_EVENT, drillKind, drillSource, sameDrill } from "../lib/query-drill.js";
 import { editFormat, editRules } from "./entity/rules-dialog.js";
 import { editHighlights } from "./entity/highlights-dialog.js";
 import { NO_MARKS, RECOMPILE_MS, compileHighlights, marksOf, sharedSchema } from "../lib/highlights.js";
@@ -289,6 +289,15 @@ export class CtGrid extends HTMLElement {
   drillTarget = null;
   /** @type {QueryRecords | null} */
   drillPane = null;
+
+  /**
+   * The row and cell whose value the open records list shows (ADR-0104), marked in the grid; null when no list is
+   * docked or its source is not a record of this page's type.
+   */
+  get drillSource() {
+    if (this.phone.matches) return null;
+    return drillSource(this.drillPane?.target ?? this.drillTarget, this.type?.key);
+  }
 
   onChange = () => this.scheduleDraw();
   /** A query field's value clicked in the inspector (a record view inside this page). */
@@ -1532,6 +1541,7 @@ export class CtGrid extends HTMLElement {
         count: () => this.flatCount(),
         idAt: (i) => this.flatIdAt(i),
         isActive: (id) => this.inspected === id,
+        isDrill: (id) => this.drillSource?.id === id,
         ready: () => Boolean(this.view?.ready),
         drawn: (first, last) => this.rowsDrawn(first, last),
         draw: (id) => this.drawListRow(id),
@@ -1731,6 +1741,8 @@ export class CtGrid extends HTMLElement {
     this.drillPane?.dispose();
     this.drillPane = null;
     if (rebuild) this.buildBody();
+    // The source row's mark goes with the list.
+    else this.scheduleDraw();
   }
 
   /**
@@ -1741,7 +1753,7 @@ export class CtGrid extends HTMLElement {
     const target = /** @type {import("./entity/query-records.js").DrillTarget} */ (this.drillTarget);
     let pane = this.drillPane;
     if (!pane) {
-      pane = new QueryRecords({ docked: true, onClose: () => this.closeDrill() });
+      pane = new QueryRecords({ docked: true, onClose: () => this.closeDrill(), onShow: () => this.scheduleDraw() });
       this.drillPane = pane;
       pane.show(target);
     } else if (pane.target) this.drillTarget = pane.target;

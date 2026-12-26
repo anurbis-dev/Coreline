@@ -114,8 +114,9 @@ export class QueryRecords {
   onChange = () => this.schedule();
 
   /**
-   * @param {{ onClose: () => void, docked: boolean }} o `docked`: in the page's right pane (else in the phone sheet,
-   *   whose own close button is enough)
+   * @param {{ onClose: () => void, docked: boolean, onShow?: (target: DrillTarget) => void }} o `docked`: in the page's
+   *   right pane (else in the phone sheet, whose own close button is enough); `onShow`: the list now shows another
+   *   value (the page moves its source row's mark)
    */
   constructor(o) {
     this.options = o;
@@ -140,6 +141,7 @@ export class QueryRecords {
     this.error = null;
     this.limit = DRILL_PAGE;
     void this.load();
+    this.options.onShow?.(target);
   }
 
   /** Reads the drill-down, then opens its live view. */

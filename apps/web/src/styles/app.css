@@ -3796,6 +3796,52 @@ ct-record-view {
   background: var(--ct-row-selected);
 }
 
+/* The source of the open query drill-down list (ADR-0104): the record whose value the right pane lists. A frame, not
+   a fill, so it reads apart from the selection (a fill) and the inspected row (a left stripe), and not by colour alone;
+   the clicked value is outlined. Drawn on the cells, since pinned cells paint over the row. */
+/* The cell cursor's and a refused cell's rings stay theirs. */
+.ct-table__row--drill > .ct-table__cell:not(.ct-table__cell--active, .ct-table__cell--refused) {
+  box-shadow: inset 0 2px 0 var(--ct-accent-highlight), inset 0 -2px 0 var(--ct-accent-highlight);
+}
+
+.ct-table__row--drill[data-hl] > .ct-table__cell--index:not(.ct-table__cell--active, .ct-table__cell--refused) {
+  box-shadow: inset 3px 0 0 var(--ct-hl), inset 0 2px 0 var(--ct-accent-highlight), inset 0 -2px 0 var(--ct-accent-highlight);
+}
+
+.ct-table__row .ct-table__cell--drill {
+  background: color-mix(in srgb, var(--ct-accent-highlight) 16%, var(--ct-row-bg, var(--ct-bg)));
+  /* Dashed, so it reads apart from the cell cursor's solid outline. */
+  outline: 2px dashed var(--ct-accent-highlight);
+  outline-offset: -2px;
+}
+
+.ct-record-row--drill {
+  box-shadow: inset 0 2px 0 var(--ct-accent-highlight), inset 0 -2px 0 var(--ct-accent-highlight);
+}
+
+.ct-record-row--drill.ct-record-row--active {
+  box-shadow: inset 3px 0 0 var(--ct-accent-highlight), inset 0 2px 0 var(--ct-accent-highlight), inset 0 -2px 0 var(--ct-accent-highlight);
+}
+
+.ct-record-row--drill[data-hl]:not(.ct-record-row--active) {
+  box-shadow: inset 3px 0 0 var(--ct-hl), inset 0 2px 0 var(--ct-accent-highlight), inset 0 -2px 0 var(--ct-accent-highlight);
+}
+
+.ct-card-item--drill,
+.ct-card-item--drill:hover {
+  box-shadow: inset 0 0 0 2px var(--ct-accent-highlight);
+}
+
+.ct-card-item--drill[data-hl] {
+  box-shadow: inset 3px 0 0 var(--ct-hl), inset 0 0 0 2px var(--ct-accent-highlight);
+}
+
+.ct-card-item__line--drill {
+  border-radius: var(--ct-radius);
+  outline: 2px dashed var(--ct-accent-highlight);
+  outline-offset: 0;
+}
+
 .ct-highlights {
   display: grid;
   gap: var(--ct-space-2);

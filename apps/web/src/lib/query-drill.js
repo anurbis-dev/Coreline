@@ -77,3 +77,16 @@ export function drillGridHref(schema, drill, projectId) {
 export function sameDrill(a, b) {
   return Boolean(a && b && a.field === b.field && a.source.type === b.source.type && a.source.id === b.source.id);
 }
+
+/**
+ * The row and cell a page marks while its records list is open: the list's source record when it is a record of the
+ * page's type (a list switched to a listed record's own query field has its source elsewhere: nothing to mark).
+ * Keyed by id, so the mark follows the record through scrolling, sorting, grouping and deltas.
+ * @param {{ record: { type: string, id: number }, field: { key: string } } | null | undefined} target
+ * @param {string | null | undefined} typeKey the page's type
+ * @returns {{ id: number, field: string } | null}
+ */
+export function drillSource(target, typeKey) {
+  if (!target || !typeKey || target.record.type !== typeKey) return null;
+  return { id: target.record.id, field: target.field.key };
+}

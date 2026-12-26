@@ -92,20 +92,23 @@ export class CardsView {
     const { page } = this;
     this.win.scroller.style.setProperty("--ct-cards-per-row", String(this.perRow()));
     const fields = this.fields();
+    // The record whose query field value the right pane lists (ADR-0104).
+    const drill = page.drillSource;
     const out = [];
     for (let i = first; i < last; i++) {
       const id = page.flatIdAt(i);
+      const drillField = drill?.id === id ? drill.field : null;
       const record = page.view?.records.get(id);
       const title = page.type?.displayField ? page.fieldOf(page.type.displayField) : undefined;
       out.push(
         h(
           "article",
-          { class: `ct-card-item${page.selected.has(id) ? " ct-card-item--selected" : ""}`, "data-id": id, "data-hl": record ? (page.marksFor(record).row?.color ?? null) : null },
+          { class: `ct-card-item${page.selected.has(id) ? " ct-card-item--selected" : ""}${drillField !== null ? " ct-card-item--drill" : ""}`, "data-id": id, "data-hl": record ? (page.marksFor(record).row?.color ?? null) : null, "aria-current": drillField !== null ? "true" : null },
           page.thumbs.draw(id, page.view?.columns.get(id)?.[THUMBNAIL_KEY], "ct-card-item__thumb"),
           record
             ? [
                 h("a", { class: "ct-table__title ct-card-item__title", href: page.titleHref(record) }, title ? fieldText(page.schema, title, record.fields[title.key]) || `#${id}` : `#${id}`),
-                fields.map((f) => h("div", { class: "ct-card-item__line", title: f.label }, fieldView(f, record, page.fieldCtx))),
+                fields.map((f) => h("div", { class: `ct-card-item__line${drillField === f.key ? " ct-card-item__line--drill" : ""}`, title: f.label }, fieldView(f, record, page.fieldCtx))),
               ].flat()
             : h("span", { class: "ct-table__placeholder" }),
         ),

@@ -220,11 +220,14 @@ export class TableView {
     const record = page.view?.records.get(row.id);
     const selected = page.selected.has(row.id);
     const inspected = page.inspected === row.id;
+    // The record whose query field value the right pane lists (ADR-0104): the row framed, the cell outlined.
+    const drill = page.drillSource;
+    const drillField = drill?.id === row.id ? drill.field : null;
     // Conditional formatting (ADR-0089): the first matching rule for the row and for each cell.
     const marks = record ? page.marksFor(record) : NO_MARKS;
     return h(
       "div",
-      { class: `ct-table__row${selected ? " ct-table__row--selected" : ""}${inspected ? " ct-table__row--inspected" : ""}${marks.row?.bold ? " ct-hl-bold" : ""}`, "data-hl": marks.row?.color ?? null, role: "row", "aria-rowindex": i + 2, "aria-selected": String(selected), "data-id": row.id, "data-index": row.index, "data-i": i },
+      { class: `ct-table__row${selected ? " ct-table__row--selected" : ""}${inspected ? " ct-table__row--inspected" : ""}${drillField !== null ? " ct-table__row--drill" : ""}${marks.row?.bold ? " ct-hl-bold" : ""}`, "data-hl": marks.row?.color ?? null, role: "row", "aria-rowindex": i + 2, "aria-selected": String(selected), "aria-current": drillField !== null ? "true" : null, "data-id": row.id, "data-index": row.index, "data-i": i },
       h(
         "div",
         { class: "ct-table__cell ct-table__cell--index ct-table__cell--pinned ct-num", role: "rowheader", title: t("grid.selectRow"), "data-no-pan": "" },
@@ -242,7 +245,7 @@ export class TableView {
         const cell = h(
           "div",
           {
-            class: `ct-table__cell${col.pinned ? " ct-table__cell--pinned" : ""}${last ? " ct-table__cell--pin-end" : ""}${NUMERIC.has(field.type) ? " ct-table__cell--number" : ""}${format?.wrap ? " ct-table__cell--wrap" : ""}${mark?.bold ? " ct-hl-bold" : ""}`,
+            class: `ct-table__cell${col.pinned ? " ct-table__cell--pinned" : ""}${last ? " ct-table__cell--pin-end" : ""}${NUMERIC.has(field.type) ? " ct-table__cell--number" : ""}${format?.wrap ? " ct-table__cell--wrap" : ""}${mark?.bold ? " ct-hl-bold" : ""}${drillField === col.key ? " ct-table__cell--drill" : ""}`,
             "data-hl": mark?.color ?? null,
             role: "gridcell",
             "aria-colindex": c + 2,
