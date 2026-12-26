@@ -160,9 +160,12 @@ export class CtGrid extends HTMLElement {
   pendingScroll = restoredScroll();
   /**
    * The scroll position a rebuild of the body gives back once the new rows are drawn; a new view (subscribe) drops it.
-   * @type {{ top: number, left: number } | null}
+   * Cards keep their first card in sight (`index`), since a narrower page fits fewer of them on a line.
+   * @type {{ top: number, left: number, index?: number } | null}
    */
   keptScroll = null;
+  /** The cell cursor a rebuild carried over; a new view (subscribe) drops it. @type {{ active: unknown, anchor: unknown } | null} */
+  carriedCursor = null;
   /** The view mode and layout the body was last built for; a rebuild for the same keeps its scroll position. */
   builtFor = "";
   /** Once the rows are drawn, scroll the open records list's source cell into sight (the pane narrowed the table). */
@@ -1078,8 +1081,14 @@ export class CtGrid extends HTMLElement {
     if (this.hasThumbnail()) this.thumbnailTimer = setInterval(() => view.markColumnsStale([...view.columns.keys()]), 3600_000);
     const scroller = this.scrollerEl();
     if (scroller) scroller.scrollTop = 0;
-    // Another view starts at the top, whatever a rebuild just kept.
+    // Another view starts at the top, whatever a rebuild just kept, with no cursor or reveal from the last one.
     this.keptScroll = null;
+    this.revealDrill = false;
+    if (this.carriedCursor && this.table) {
+      this.table.cells.active = null;
+      this.table.cells.anchor = null;
+    }
+    this.carriedCursor = null;
     this.drawToolbar();
     this.scheduleDraw();
     // The filter may have changed: the summaries cover what it matches now.
@@ -1529,9 +1538,15 @@ export class CtGrid extends HTMLElement {
     // A rebuild for the same view (a right pane opened, switched or closed) keeps the scroll position and the cell
     // cursor; the new scroller takes them once its rows are drawn.
     const builtFor = `${config.viewMode}:${this.phone.matches ? "phone" : "wide"}`;
-    const before = builtFor === this.builtFor ? this.scrollerEl() : null;
-    if (before) this.keptScroll = { top: before.scrollTop, left: before.scrollLeft };
-    const cursor = before && this.table ? { active: this.table.cells.active, anchor: this.table.cells.anchor } : null;
+    // Only a drawn view's position is kept, and a Back/Forward position still waiting to be applied wins.
+    const shown = builtFor === this.builtFor && this.view?.ready && this.view.ids.length && this.pendingScroll === null;
+    const before = shown ? this.scrollerEl() : null;
+    const cards = this.cards;
+    this.keptScroll = before
+      ? { top: before.scrollTop, left: before.scrollLeft, ...(cards ? { index: Math.floor(before.scrollTop / cards.win.o.height()) * Math.max(1, cards.win.o.perRow?.() ?? 1) } : {}) }
+      : null;
+    const cursor = builtFor === this.builtFor && this.table ? { active: this.table.cells.active, anchor: this.table.cells.anchor } : null;
+    this.carriedCursor = cursor;
     this.builtFor = builtFor;
     this.table = null;
     this.cards = null;
@@ -1770,6 +1785,7 @@ export class CtGrid extends HTMLElement {
   closeDrill(rebuild = true) {
     if (!this.drillTarget && !this.drillPane) return;
     this.drillTarget = null;
+    this.revealDrill = false;
     this.drillPane?.dispose();
     this.drillPane = null;
     if (rebuild) this.buildBody();
@@ -2137,10 +2153,13 @@ export class CtGrid extends HTMLElement {
         this.pendingScroll = null;
         this.drawRows();
       }
+      // The rebuild is settled: a later new view (a search) leaves the cursor where the person has it.
+      this.carriedCursor = null;
       const kept = this.keptScroll;
       if (kept && scroller) {
         this.keptScroll = null;
-        scroller.scrollTop = kept.top;
+        if (kept.index !== undefined && this.cards) this.cards.win.reveal(kept.index, true);
+        else scroller.scrollTop = kept.top;
         scroller.scrollLeft = kept.left;
         this.drawRows();
       }
