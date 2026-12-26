@@ -2167,6 +2167,133 @@ ct-record-view {
   background: var(--ct-bg-secondary);
 }
 
+/* The record page with the records behind a query field's value docked at its right (ADR-0104). */
+.ct-record-page {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+
+/* The records behind a query field's value (ADR-0104): the inspector's slot on the right, or the phone sheet. */
+.ct-drill {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--ct-bg-secondary);
+}
+
+.ct-drill--docked {
+  flex: none;
+}
+
+.ct-drill__head {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--ct-space-2);
+  padding: var(--ct-space-2) var(--ct-space-3);
+  border-bottom: 1px solid var(--ct-border);
+}
+
+.ct-drill__titles {
+  flex: 1;
+  min-width: 0;
+}
+
+.ct-drill__title {
+  display: flex;
+  align-items: center;
+  gap: var(--ct-space-2);
+  margin: 0;
+  font-size: var(--ct-text-md);
+}
+
+.ct-drill__source {
+  margin: 0;
+  overflow: hidden;
+  font-size: var(--ct-text-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ct-drill__full {
+  align-self: center;
+  font-size: var(--ct-text-sm);
+  white-space: nowrap;
+}
+
+.ct-drill__body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--ct-space-2) var(--ct-space-3);
+}
+
+.ct-drill__state {
+  display: grid;
+  justify-items: start;
+  gap: var(--ct-space-2);
+  margin: 0;
+  padding: var(--ct-space-4) 0;
+}
+
+.ct-drill__state > p {
+  margin: 0;
+}
+
+/* One grid for the whole list; each row is a subgrid of it, so columns line up across rows. */
+.ct-drill__list {
+  display: grid;
+  column-gap: var(--ct-space-2);
+  /* As wide as its columns need: the pane's body scrolls sideways when they do not fit. */
+  width: max-content;
+  min-width: 100%;
+}
+
+.ct-drill__list > .ct-record__linked-row {
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  min-width: 0;
+}
+
+.ct-drill__more {
+  margin-top: var(--ct-space-2);
+}
+
+/* A query field's value that opens the records behind it: a link-colored value, a real button for keys. */
+.ct-field__drill {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 0;
+  font: inherit;
+  color: var(--ct-accent-highlight);
+  text-align: inherit;
+  text-decoration: underline dotted;
+  text-underline-offset: 0.2em;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
+.ct-field__drill:hover {
+  text-decoration-style: solid;
+}
+
+.ct-field__drill:focus-visible {
+  outline: 2px solid var(--ct-focus);
+  outline-offset: 1px;
+}
+
+/* On a touch screen the value is a 40 px target, as every control is. */
+@media (pointer: coarse) {
+  .ct-drill .ct-field__drill,
+  .ct-record__value .ct-field__drill {
+    min-height: 2.5rem;
+  }
+}
+
 /* The docked Filters panel (plan F1): the inspector's slot on the right, scrolling on its own. */
 .ct-page__filters {
   flex: none;
