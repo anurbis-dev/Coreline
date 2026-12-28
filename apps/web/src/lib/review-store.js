@@ -643,6 +643,19 @@ export function createCorelineStore(options) {
     return opts?.copy ? `${url}${url.includes("?") ? "&" : "?"}copy=${now()}` : url;
   };
 
+  /**
+   * The file's scrub copy (ADR-0107): a small video with a keyframe every 4 frames that the media worker makes beside
+   * the web version. Sight's player and compare seek it while a timeline is dragged. "" when the file has none (an
+   * image, or a video processed before scrub copies existed).
+   * @param {string} aid
+   */
+  const scrubUrl = (aid) => {
+    const r = reviews.get(aid);
+    const url = String(r?.file?.urls?.scrub_copy ?? "");
+    if (url && r && r.expiresAt && r.expiresAt - now() < REFRESH_BEFORE_MS) void refresh(aid).catch(() => {});
+    return url;
+  };
+
   return {
     kind: "coreline",
     mergesOnServer: true,
@@ -666,6 +679,16 @@ export function createCorelineStore(options) {
     /** @param {{ id: string }} asset */
     fps: async (asset) => Number(reviews.get(asset?.id)?.file?.fps) || 0,
     mediaUrl,
+    /**
+     * Sight's call for a server copy (viewers/video.js, compare.js). Coreline's worker makes the copies when the file
+     * is uploaded, so nothing is converted here: a scrub copy is ready when the file has one; the playback copy is the
+     * web version itself, so there is no other to offer.
+     * @param {string} aid @param {unknown} _onProgress @param {unknown} _alive @param {string} [kind]
+     * @returns {Promise<{ ok: boolean, error?: string }>}
+     */
+    convertForPlayback: async (aid, _onProgress, _alive, kind) => (kind === "scrub" && scrubUrl(aid) ? { ok: true } : { ok: false, error: "" }),
+    // Only the scrub copy's URL: no RAM window (focus / cache / release) and no scrub sound, so Sight skips those.
+    video: { scrubUrl },
     putShot,
     // Sight 0.151.0: the annotator offers only these exports (Coreline builds no PDF, HTML or ZIP report; ADR-0041).
     exportKinds: ["package"],

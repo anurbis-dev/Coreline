@@ -104,6 +104,28 @@ test("loadRows reads the review: live rows with the asset id, file fps and media
   store.close();
 });
 
+test("the scrub copy (ADR-0107): Sight's convertForPlayback answers at once, video.scrubUrl gives its URL", async () => {
+  const withCopy = reviewAnswer();
+  withCopy.body.file.urls = { ...withCopy.body.file.urls, scrub_copy: "/api/media/3/scrub_copy?exp=1&sig=c" };
+  const fetch = fakeFetch({ [`GET ${BASE}`]: () => withCopy, "GET /api/review/version/8/media": () => reviewAnswer({ target: { type: "version", id: 8, field: "media" } }) });
+  const store = createCorelineStore({ userId: 1, fetch, storage: memoryStorage() });
+  await store.loadRows("asset", AID);
+  assert.equal(store.video.scrubUrl(AID), "/api/media/3/scrub_copy?exp=1&sig=c");
+  assert.deepEqual(await store.convertForPlayback(AID, null, () => true, "scrub"), { ok: true });
+  // No other copy: the web version is the playback copy, so a playback conversion is never offered.
+  assert.equal((await store.convertForPlayback(AID, null, () => true)).ok, false);
+  // Sight skips the RAM window and the scrub sound when the store has none.
+  assert.equal("focus" in store.video, false);
+  assert.equal("scrubAudio" in store.video, false);
+  // A video processed before scrub copies existed: no copy, so Sight seeks the web version.
+  const old = "version/8/media";
+  await store.loadRows("asset", old);
+  assert.equal(store.video.scrubUrl(old), "");
+  assert.equal((await store.convertForPlayback(old, null, () => true, "scrub")).ok, false);
+  assert.equal(fetch.calls.filter((c) => c.url.includes("scrub")).length, 0, "no request: the worker made the copy with the upload");
+  store.close();
+});
+
 test("the contract's flags: merges on the server, a per-user queue prefix without stray colons", () => {
   const store = createCorelineStore({ userId: 12, fetch: fakeFetch({}), storage: memoryStorage() });
   assert.equal(store.mergesOnServer, true);

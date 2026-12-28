@@ -220,10 +220,11 @@ export function sourceMatrix(p: Pick<Probe, "colorSpace" | "width" | "height">):
   return (p.colorSpace && MATRICES[p.colorSpace]) || (hd ? "bt709" : "smpte170m");
 }
 
-/** ffmpeg arguments for the web version: H.264 High, capped CRF, keyframes every N seconds, BT.709 tagged (ADR-0072). */
-export function webVideoArgs(input: string, output: string, p: Probe, o: MediaOptions, color: ColorStep | null = null): { args: string[]; width: number; height: number } {
-  const web = fitBox(p.width ?? 1920, p.height ?? 1080, o.long, o.short);
-  const gop = Math.max(1, Math.round((p.fps && p.fps > 0 ? p.fps : 25) * o.keyframeSeconds));
+/**
+ * The scale filter and colour tags of a browser video (the web version and the scrub copy): BT.709, or the source's
+ * own tags for wide-colour sources (ADR-0072). A converted source (ADR-0106) goes through its LUT after scaling.
+ */
+function videoColour(p: Probe, width: number, height: number, color: ColorStep | null = null): { vf: string; tags: string[] } {
   const matrix = sourceMatrix(p);
   // A converted source is Rec.709 display RGB after its LUT, whatever it was tagged.
   const wide = !color && isWideColour(p);
@@ -241,21 +242,54 @@ export function webVideoArgs(input: string, output: string, p: Probe, o: MediaOp
   const frameTags = wide
     ? ["setparams=range=tv", p.colorSpace && `colorspace=${p.colorSpace}`, p.colorPrimaries && `color_primaries=${p.colorPrimaries}`, p.colorTransfer && `color_trc=${p.colorTransfer}`].filter(Boolean).join(":")
     : "setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709";
+  const vf = color
+    ? `scale=${width}:${height}:flags=lanczos:in_color_matrix=${matrix},${lutFilter(color)},scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,${frameTags}`
+    : `scale=${width}:${height}:flags=lanczos:in_color_matrix=${matrix}:out_color_matrix=${wide ? matrix : "bt709"}:out_range=tv,format=yuv420p,${frameTags}`;
+  return { vf, tags: colourTags };
+}
+
+/** ffmpeg arguments for the web version: H.264 High, capped CRF, keyframes every N seconds, BT.709 tagged (ADR-0072). */
+export function webVideoArgs(input: string, output: string, p: Probe, o: MediaOptions, color: ColorStep | null = null): { args: string[]; width: number; height: number } {
+  const web = fitBox(p.width ?? 1920, p.height ?? 1080, o.long, o.short);
+  const gop = Math.max(1, Math.round((p.fps && p.fps > 0 ? p.fps : 25) * o.keyframeSeconds));
+  const colour = videoColour(p, web.width, web.height, color);
   const args = [
     "-v", "error", "-y", "-i", input,
     "-map", "0:v:0", "-map", "0:a:0?",
-    "-vf", color
-      ? `scale=${web.width}:${web.height}:flags=lanczos:in_color_matrix=${matrix},${lutFilter(color)},scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,${frameTags}`
-      : `scale=${web.width}:${web.height}:flags=lanczos:in_color_matrix=${matrix}:out_color_matrix=${wide ? matrix : "bt709"}:out_range=tv,format=yuv420p,${frameTags}`,
+    "-vf", colour.vf,
     "-c:v", "libx264", "-preset", o.preset, "-crf", String(o.crf), "-profile:v", "high",
     "-maxrate", `${o.maxrate}k`, "-bufsize", `${o.maxrate * 2}k`,
     "-g", String(gop), "-keyint_min", String(gop),
-    ...colourTags,
+    ...colour.tags,
     "-c:a", "aac", "-b:a", `${o.audioBitrate}k`, "-ac", "2",
     "-movflags", "+faststart",
     output,
   ];
   return { args, width: web.width, height: web.height };
+}
+
+/** The scrub copy's size cap (long side, short side) and keyframe interval in frames (ADR-0107). */
+export const SCRUB_COPY = { long: 960, short: 540, keyframeFrames: 4, crf: 26 } as const;
+
+/**
+ * ffmpeg arguments for the scrub copy (ADR-0107): the picture only, small, a keyframe every 4 frames and no B-frames,
+ * so a seek decodes at most 3 frames. Sight's player shows it over the web version while a timeline is dragged and
+ * seeks the web version once when the drag ends.
+ */
+export function scrubCopyArgs(input: string, output: string, p: Probe, color: ColorStep | null = null): { args: string[]; width: number; height: number } {
+  const size = fitBox(p.width ?? 1920, p.height ?? 1080, SCRUB_COPY.long, SCRUB_COPY.short);
+  const colour = videoColour(p, size.width, size.height, color);
+  const args = [
+    "-v", "error", "-y", "-i", input,
+    "-map", "0:v:0", "-an",
+    "-vf", colour.vf,
+    "-c:v", "libx264", "-preset", "veryfast", "-crf", String(SCRUB_COPY.crf), "-profile:v", "high",
+    "-g", String(SCRUB_COPY.keyframeFrames), "-keyint_min", String(SCRUB_COPY.keyframeFrames), "-sc_threshold", "0", "-bf", "0",
+    ...colour.tags,
+    "-movflags", "+faststart",
+    output,
+  ];
+  return { args, width: size.width, height: size.height };
 }
 
 /** The scale filter for a JPEG (poster, filmstrip): JPEG viewers read BT.601 full range. A converted source goes through its LUT first. */
@@ -272,6 +306,11 @@ export async function makeVideoRenditions(input: string, dir: string, p: Probe, 
   const web = webVideoArgs(input, join(dir, "web.mp4"), p, o, color);
   await runTool("ffmpeg", web.args);
   out.push({ kind: "web", file: join(dir, "web.mp4"), mime: "video/mp4", width: web.width, height: web.height });
+
+  // The scrub copy (ADR-0107): what Sight's player seeks while a timeline is dragged.
+  const scrub = scrubCopyArgs(input, join(dir, "scrub_copy.mp4"), p, color);
+  await runTool("ffmpeg", scrub.args);
+  out.push({ kind: "scrub_copy", file: join(dir, "scrub_copy.mp4"), mime: "video/mp4", width: scrub.width, height: scrub.height });
 
   // The picture's own length: audio may run on past the last frame.
   const duration = p.videoDuration ?? p.duration ?? 0;

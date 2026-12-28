@@ -124,7 +124,7 @@ describe("colour conversion with ffmpeg", { skip: skipFfmpeg }, () => {
     assert.ok(Math.abs(px[0]! - 188) <= 4 && Math.abs(px[3]! - 128) <= 4, `rgba ${[...px.slice(0, 4)]}`);
   });
 
-  test("a log video's web version, poster and scrub sprite are converted; poster stays unchanged without a plan", async () => {
+  test("a log video's web version, scrub copy, poster and scrub sprite are converted; poster stays unchanged without a plan", async () => {
     // ACEScct code value 0.41176 (105/255) is scene-linear 0.1763, sRGB 0.457 (117).
     const clip = join(dir, "acescct.mkv");
     await runTool("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=0x696969:s=320x240:r=24:d=1", "-c:v", "ffv1", "-pix_fmt", "gbrp16le", clip]);
@@ -136,6 +136,7 @@ describe("colour conversion with ffmpeg", { skip: skipFfmpeg }, () => {
     close(await patchColours(kinds.poster!.file, kinds.poster!.width!, kinds.poster!.height!, 1), [[117, 117, 117]], 4, "poster");
     close(await patchColours(kinds.scrub!.file, kinds.scrub!.width!, kinds.scrub!.height!, 1), [[117, 117, 117]], 4, "scrub sprite");
     close(await patchColours(kinds.web!.file, kinds.web!.width!, kinds.web!.height!, 1), [[117, 117, 117]], 4, "web version");
+    close(await patchColours(kinds.scrub_copy!.file, kinds.scrub_copy!.width!, kinds.scrub_copy!.height!, 1), [[117, 117, 117]], 4, "scrub copy (ADR-0107)");
     const tags = JSON.parse(await runTool("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=color_space,color_primaries,color_transfer", "-print_format", "json", kinds.web!.file])).streams[0];
     assert.deepEqual(tags, { color_space: "bt709", color_primaries: "bt709", color_transfer: "bt709" });
 

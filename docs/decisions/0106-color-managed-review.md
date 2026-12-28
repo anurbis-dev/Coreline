@@ -111,7 +111,7 @@ Why a per-file override and not a version field:
 
 ### Worker (`apps/worker/src/media.ts`)
 
-- **Filter chain.** A converted source is scaled first, in linear light. Then it becomes `gbrpf32le`, goes through `lut3d`, and is converted to the output's YUV or RGB. This applies to the image web and thumbnail versions, the video's web version, the poster and the scrub sprite. Still images with alpha (an RGBA render) use `gbrapf32le`, so their WebP versions keep transparency.
+- **Filter chain.** A converted source is scaled first, in linear light. Then it becomes `gbrpf32le`, goes through `lut3d`, and is converted to the output's YUV or RGB. This applies to the image web and thumbnail versions, the video's web version, the scrub copy (ADR-0107), the poster and the scrub sprite. Still images with alpha (an RGBA render) use `gbrapf32le`, so their WebP versions keep transparency.
 - **Video tags.** A converted video is Rec.709 afterwards, so it is tagged BT.709 even if its source carried wide-gamut tags.
 - **Record.** `files.color` records what was applied (`{ space, view, display }`), or null when nothing was converted.
 - **Graceful fallback.**
