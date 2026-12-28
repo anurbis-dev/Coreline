@@ -1,11 +1,29 @@
 // Admin panel, notification rules (ADR-0023): who is told about what. Rules are data; people mute them for
-// themselves, administrators add, edit, switch off, delete, and import them from a rules file.
+// themselves, administrators add, edit, switch off, delete, and import them from a rules file. Watch and "created"
+// rules tell the people at paths through links and the members of groups (ADR-0109).
 
 import { t } from "../i18n/index.js";
 import { api } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
 import { confirmAction, errorText, FormError, openForm } from "../lib/form.js";
-import { fieldsForKind, hasChoices, KIND_HINTS, KIND_LABELS, notifyFields, parseRulesFile, RULE_KEY, RULE_KINDS, RuleFormError, ruleBody, ruleWith } from "../lib/notification-rules.js";
+import {
+  fieldsForKind,
+  hasChoices,
+  hasRecipients,
+  isPath,
+  KIND_HINTS,
+  KIND_LABELS,
+  MAX_RECIPIENT_HOPS,
+  notifyFields,
+  parseRulesFile,
+  pathLabel,
+  pathOptions,
+  RULE_KEY,
+  RULE_KINDS,
+  RuleFormError,
+  ruleBody,
+  ruleWith,
+} from "../lib/notification-rules.js";
 import { choicesOf, entityType, loadSchema } from "../lib/schema.js";
 import { button, reload } from "./admin-schema.js";
 
@@ -14,6 +32,7 @@ import { button, reload } from "./admin-schema.js";
  * @typedef {import("../lib/notification-rules.js").RuleKind} RuleKind
  * @typedef {import("../lib/notification-rules.js").RuleBody} RuleBody
  * @typedef {import("../lib/schema.js").Schema} Schema
+ * @typedef {{ key: string, name: string }} Group
  */
 
 /**
@@ -25,15 +44,24 @@ import { button, reload } from "./admin-schema.js";
 const fieldName = (schema, type, key) => entityType(schema, type)?.fields.find((f) => f.key === key)?.label ?? key;
 
 /**
- * "Tasks · Status · tells Assignees · when Final" for the list.
+ * A group's name, or its key when it was deleted.
+ * @param {Group[]} groups
+ * @param {string} key
+ */
+const groupName = (groups, key) => groups.find((g) => g.key === key)?.name ?? t("notify.deletedGroup", { key });
+
+/**
+ * "Tasks · Status · tells Assignees, Leads · when Final" for the list.
  * @param {Schema} schema
+ * @param {Group[]} groups
  * @param {NotificationRule} rule
  */
-function ruleSummary(schema, rule) {
+function ruleSummary(schema, groups, rule) {
   const type = entityType(schema, rule.entityType);
-  const parts = [type?.labelPlural ?? rule.entityType, fieldName(schema, rule.entityType, rule.field)];
-  if (rule.kind === "watch_field") {
-    parts.push(t("notify.tells", { fields: rule.notify.map((k) => fieldName(schema, rule.entityType, k)).join(", ") }));
+  const parts = [type?.labelPlural ?? rule.entityType, rule.field ? fieldName(schema, rule.entityType, rule.field) : t("notify.whenCreated")];
+  if (hasRecipients(rule.kind)) {
+    const tells = [...rule.notify.map((p) => pathLabel(schema.entityTypes, rule.entityType, p)), ...(rule.notifyGroups ?? []).map((g) => groupName(groups, g))];
+    parts.push(t("notify.tells", { fields: tells.join(", ") }));
     if (rule.values?.length) {
       const field = type?.fields.find((f) => f.key === rule.field);
       const choices = field ? choicesOf(schema, field) : [];
@@ -48,7 +76,12 @@ function ruleSummary(schema, rule) {
  * @param {string} [message] the result of the last import or a failed switch
  */
 export async function renderNotificationRules(el, message = "") {
-  const [schema, data] = await Promise.all([loadSchema(), /** @type {Promise<{ rules: NotificationRule[] }>} */ (api("GET", "/notification-rules"))]);
+  const [schema, data, groupList] = await Promise.all([
+    loadSchema(),
+    /** @type {Promise<{ rules: NotificationRule[] }>} */ (api("GET", "/notification-rules")),
+    /** @type {Promise<{ groups: Group[] }>} */ (api("GET", "/admin/groups")),
+  ]);
+  const groups = groupList.groups;
   const redraw = (text = "") => reload(el, () => renderNotificationRules(el, text));
   const file = h("input", {
     type: "file",
@@ -70,7 +103,7 @@ export async function renderNotificationRules(el, message = "") {
         "div",
         { class: "ct-admin__actions" },
         button(t("notify.import"), () => file.click()),
-        button(t("notify.add"), () => void editRule(schema, null).then((ok) => ok && redraw()), "ct-button--primary"),
+        button(t("notify.add"), () => void editRule(schema, groups, null).then((ok) => ok && redraw()), "ct-button--primary"),
         file,
       ),
     ),
@@ -90,12 +123,12 @@ export async function renderNotificationRules(el, message = "") {
             h("span", { class: "ct-admin__name" }, rule.label),
             h("code", { class: "ct-muted" }, rule.key),
             h("span", { class: "ct-admin__flags" }, h("span", { class: "ct-badge" }, t(KIND_LABELS[rule.kind] ?? rule.kind)), rule.enabled ? null : h("span", { class: "ct-badge" }, t("notify.off"))),
-            h("span", { class: "ct-muted ct-admin__choices" }, ruleSummary(schema, rule)),
+            h("span", { class: "ct-muted ct-admin__choices" }, ruleSummary(schema, groups, rule)),
           ),
           h(
             "div",
             { class: "ct-admin__actions" },
-            button(t("admin.edit"), () => void editRule(schema, rule).then((ok) => ok && redraw())),
+            button(t("admin.edit"), () => void editRule(schema, groups, rule).then((ok) => ok && redraw())),
             button(rule.enabled ? t("notify.disable") : t("notify.enable"), () =>
               void api("PUT", `/notification-rules/${rule.key}`, ruleWith(rule, { enabled: !rule.enabled })).then(
                 () => redraw(),
@@ -114,19 +147,25 @@ export async function renderNotificationRules(el, message = "") {
 
 /**
  * The part of the rule form that depends on itself: the kind decides which fields can be chosen, the type which
- * fields exist, a watched field with choices offers "only when it becomes…".
+ * fields exist, a watched field with choices offers "only when it becomes…"; watch and "created" rules choose the
+ * people told: link fields of the record, paths through links built step by step, and groups (ADR-0109).
  * @param {Schema} schema
+ * @param {Group[]} groups
  * @param {NotificationRule | null} rule
- * @returns {{ element: HTMLElement, read: () => Omit<RuleBody, "label"> }}
+ * @returns {{ element: HTMLElement, read: () => Omit<RuleBody, "label"> & { field: string } }}
  */
-function ruleEditor(schema, rule) {
+function ruleEditor(schema, groups, rule) {
   const state = {
     kind: /** @type {RuleKind} */ (rule?.kind ?? "link_added"),
     entityType: rule?.entityType ?? schema.entityTypes[0]?.key ?? "",
     field: rule?.field ?? "",
-    notify: new Set(rule?.notify ?? []),
+    /** Recipient paths, in the order chosen (a plain link field is a path of one segment). */
+    notify: [...(rule?.notify ?? [])],
+    groups: new Set(rule?.notifyGroups ?? []),
     values: new Set((rule?.values ?? []).map(String)),
     enabled: rule?.enabled ?? true,
+    /** The path being built: the segments chosen so far. */
+    building: /** @type {string[]} */ ([]),
   };
   const box = h("div", { class: "ct-form__rows" });
   const select = (/** @type {string} */ label, /** @type {string} */ value, /** @type {{ value: string, label: string }[]} */ options, /** @type {(v: string) => void} */ set) =>
@@ -140,12 +179,19 @@ function ruleEditor(schema, rule) {
         options.map((o) => h("option", { value: o.value, selected: o.value === value }, o.label)),
       ),
     );
-  const checks = (/** @type {string} */ legend, /** @type {{ value: string, label: string }[]} */ options, /** @type {Set<string>} */ chosen, /** @type {string} */ hint) =>
+  /**
+   * @param {string} legend
+   * @param {{ value: string, label: string }[]} options
+   * @param {{ has: (v: string) => boolean, add: (v: string) => unknown, delete: (v: string) => unknown }} chosen
+   * @param {string} hint
+   * @param {string} [empty]
+   */
+  const checks = (legend, options, chosen, hint, empty = t("notify.noLinkFields")) =>
     h(
       "fieldset",
       { class: "ct-form__checks" },
       h("legend", { class: "ct-label" }, legend),
-      options.length ? null : h("p", { class: "ct-muted" }, t("notify.noLinkFields")),
+      options.length ? null : h("p", { class: "ct-muted" }, empty),
       options.map((o) =>
         h(
           "label",
@@ -156,6 +202,110 @@ function ruleEditor(schema, rule) {
       ),
       hint ? h("p", { class: "ct-form__hint ct-muted" }, hint) : null,
     );
+  // The record's own link fields are boxes; longer paths are a list with Remove, and a builder adds one.
+  const directPaths = {
+    has: (/** @type {string} */ v) => state.notify.includes(v),
+    add: (/** @type {string} */ v) => {
+      if (!state.notify.includes(v)) state.notify.push(v);
+    },
+    delete: (/** @type {string} */ v) => {
+      state.notify = state.notify.filter((x) => x !== v);
+    },
+  };
+  const pathBuilder = () => {
+    const types = schema.entityTypes;
+    let at = state.entityType;
+    /** @type {import("../lib/notification-rules.js").PathOption | undefined} */
+    let last;
+    for (const segment of state.building) {
+      last = pathOptions(types, at).find((o) => o.segment === segment);
+      if (!last) break;
+      at = last.to;
+    }
+    const path = state.building.join(".");
+    const canAdd = Boolean(last?.final) && isPath(types, state.entityType, path) && !state.notify.includes(path);
+    const hops = state.building.length;
+    // A polymorphic link without a type cannot be followed; past the depth limit only people fields are offered.
+    const options = (last && !last.to) || hops > MAX_RECIPIENT_HOPS ? [] : pathOptions(types, at).filter((o) => hops < MAX_RECIPIENT_HOPS || o.final);
+    return h(
+      "div",
+      { class: "ct-notify-path" },
+      hops ? h("p", { class: "ct-notify-path__so-far" }, pathLabel(types, state.entityType, path)) : null,
+      options.length
+        ? h(
+            "label",
+            { class: "ct-form__field" },
+            h("span", { class: "ct-label" }, hops ? t("notify.pathNext") : t("notify.pathStart")),
+            h(
+              "select",
+              {
+                class: "ct-input",
+                onchange: (e) => {
+                  const v = /** @type {HTMLSelectElement} */ (e.target).value;
+                  if (v) state.building.push(v);
+                  draw();
+                },
+              },
+              h("option", { value: "" }, t("notify.pathChoose")),
+              options.map((o) => h("option", { value: o.segment }, o.label)),
+            ),
+          )
+        : null,
+      hops
+        ? h(
+            "div",
+            { class: "ct-notify-path__actions" },
+            button(t("notify.pathBack"), () => {
+              state.building.pop();
+              draw();
+            }),
+            canAdd
+              ? button(
+                  t("notify.pathAdd"),
+                  () => {
+                    state.notify.push(path);
+                    state.building = [];
+                    draw();
+                  },
+                  "ct-button--primary",
+                )
+              : null,
+          )
+        : null,
+    );
+  };
+  const recipients = (/** @type {import("../lib/schema.js").EntityType} */ type) => {
+    const direct = notifyFields(type).map((f) => ({ value: f.key, label: f.label }));
+    const longer = state.notify.filter((p) => !direct.some((d) => d.value === p));
+    return [
+      checks(t("notify.notify"), direct, directPaths, ""),
+      h(
+        "fieldset",
+        { class: "ct-form__checks" },
+        h("legend", { class: "ct-label" }, t("notify.paths")),
+        h("p", { class: "ct-form__hint ct-muted" }, t("notify.pathsHint")),
+        longer.length
+          ? h(
+              "ul",
+              { class: "ct-notify-path__list" },
+              longer.map((p) =>
+                h(
+                  "li",
+                  { class: "ct-notify-path__item" },
+                  h("span", {}, pathLabel(schema.entityTypes, state.entityType, p)),
+                  button(t("notify.pathRemove"), () => {
+                    directPaths.delete(p);
+                    draw();
+                  }),
+                ),
+              ),
+            )
+          : null,
+        pathBuilder(),
+      ),
+      checks(t("notify.groups"), groups.map((g) => ({ value: g.key, label: g.name })), state.groups, t("notify.recipientsHint"), t("notify.noGroups")),
+    ];
+  };
   // Values belong to one field: picking another field (or type) starts with none, so nothing hidden is saved.
   const setField = (/** @type {string} */ key) => {
     if (key !== state.field) state.values.clear();
@@ -164,22 +314,27 @@ function ruleEditor(schema, rule) {
   const draw = () => {
     const type = entityType(schema, state.entityType);
     const fields = type ? fieldsForKind(type, state.kind) : [];
-    if (!fields.some((f) => f.key === state.field)) setField(fields[0]?.key ?? "");
+    if (state.kind !== "created" && !fields.some((f) => f.key === state.field)) setField(fields[0]?.key ?? "");
     const field = fields.find((f) => f.key === state.field);
     render(
       box,
       select(t("notify.kind"), state.kind, RULE_KINDS.map((k) => ({ value: k, label: t(KIND_LABELS[k]) })), (v) => (state.kind = /** @type {RuleKind} */ (v))),
       h("p", { class: "ct-form__hint ct-muted" }, t(KIND_HINTS[state.kind])),
       select(t("admin.entityType"), state.entityType, schema.entityTypes.map((x) => ({ value: x.key, label: x.labelPlural })), (v) => {
-        if (v !== state.entityType) state.values.clear();
+        if (v !== state.entityType) {
+          state.values.clear();
+          // Paths are read from the type: another type starts with none.
+          state.notify = [];
+          state.building = [];
+        }
         state.entityType = v;
       }),
-      fields.length
-        ? select(state.kind === "watch_field" ? t("notify.watchedField") : state.kind === "mention" ? t("notify.textField") : t("notify.linkField"), state.field, fields.map((f) => ({ value: f.key, label: f.label })), setField)
-        : h("p", { class: "ct-form__error" }, t("notify.noFieldsForKind")),
-      state.kind === "watch_field" && type
-        ? checks(t("notify.notify"), notifyFields(type).map((f) => ({ value: f.key, label: f.label })), state.notify, t("notify.notifyHint"))
-        : null,
+      state.kind === "created"
+        ? null
+        : fields.length
+          ? select(state.kind === "watch_field" ? t("notify.watchedField") : state.kind === "mention" ? t("notify.textField") : t("notify.linkField"), state.field, fields.map((f) => ({ value: f.key, label: f.label })), setField)
+          : h("p", { class: "ct-form__error" }, t("notify.noFieldsForKind")),
+      hasRecipients(state.kind) && type ? recipients(type) : null,
       state.kind === "watch_field" && field && hasChoices(field)
         ? checks(t("notify.values"), choicesOf(schema, field).map((c) => ({ value: c.key, label: c.label ?? c.key })), state.values, t("notify.valuesHint"))
         : null,
@@ -194,16 +349,17 @@ function ruleEditor(schema, rule) {
   draw();
   return {
     element: box,
-    read: () => ({ kind: state.kind, entityType: state.entityType, field: state.field, notify: [...state.notify], values: [...state.values], enabled: state.enabled }),
+    read: () => ({ kind: state.kind, entityType: state.entityType, field: state.field, notify: [...state.notify], notifyGroups: [...state.groups], values: [...state.values], enabled: state.enabled }),
   };
 }
 
 /**
  * @param {Schema} schema
+ * @param {Group[]} groups
  * @param {NotificationRule | null} rule null to add one
  */
-function editRule(schema, rule) {
-  const editor = ruleEditor(schema, rule);
+function editRule(schema, groups, rule) {
+  const editor = ruleEditor(schema, groups, rule);
   return openForm({
     title: rule ? t("notify.editTitle", { name: rule.label }) : t("notify.add"),
     fields: [
@@ -218,7 +374,13 @@ function editRule(schema, rule) {
       try {
         const type = entityType(schema, v.rule.entityType);
         const field = type?.fields.find((f) => f.key === v.rule.field);
-        body = ruleBody({ ...v.rule, label: v.label }, type, { choices: field && hasChoices(field) ? choicesOf(schema, field).map((c) => c.key) : [], original: rule });
+        body = ruleBody({ ...v.rule, label: v.label }, type, {
+          choices: field && hasChoices(field) ? choicesOf(schema, field).map((c) => c.key) : [],
+          original: rule,
+          types: schema.entityTypes,
+          // A group deleted since the rule was saved is dropped on save (the server would refuse it).
+          groups: groups.map((g) => g.key),
+        });
       } catch (e) {
         if (e instanceof RuleFormError) throw new FormError(t(e.code));
         throw e;

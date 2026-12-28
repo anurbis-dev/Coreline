@@ -1011,6 +1011,8 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     assert.equal((await ok("ann", ["notifications", "read", "--all"])).unread, 0);
     assert.equal((await ok("ann", ["notifications", "unread"])).unread, 0);
     assert.deepEqual((await ok("ann", ["follow", "task", "1", "--remove"])).unfollowed, { type: "task", id: 1 });
+    assert.ok(Array.isArray((await ok("admin", ["notifications", "rule-recipients", "task_status", "1"])).recipients));
+    assert.equal((await cli("admin", ["notifications", "rule-recipients", "task_status", "999999"])).code, EXIT.notFound);
     assert.equal((await ok("admin", ["notifications", "rule-delete", "task_status"])).deleted, "task_status");
   });
 
