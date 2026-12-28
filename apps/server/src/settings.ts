@@ -236,6 +236,8 @@ export async function updateSettingsIn(c: pg.ClientBase, actorId: number | null,
   }
   const after = await loadSettings(c);
   const diff = Object.fromEntries(keys.filter((k) => canonical(before[k as SettingKey]) !== canonical(after[k as SettingKey])).map((k) => [k, [before[k as SettingKey], after[k as SettingKey]]]));
+  // The mirror's note type decides whose rows follow review permissions (ADR-0110): compiled access is stale.
+  if ("review.noteMirror" in diff) await c.query("UPDATE permissions_version SET version = version + 1");
   if (Object.keys(diff).length) {
     const event: NewEvent = { entityType: "_settings", entityId: 0, op: "update", projectId: null, changes: diff };
     if (journal) journal.push(event);

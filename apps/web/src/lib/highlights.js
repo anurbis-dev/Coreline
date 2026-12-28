@@ -123,7 +123,8 @@ function followsLink(f) {
   if (f.kind === "and" || f.kind === "or") return f.children.some(followsLink);
   if (f.kind === "not") return followsLink(f.child);
   // Related records (ADR-0087) are not held either; the validator only accepts them where a caller allows them.
-  if (f.kind === "related") return true;
+  // A review source node (ADR-0110) is server-made and never reaches a client; counted as not held all the same.
+  if (f.kind === "related" || f.kind === "reviewSource") return true;
   return f.steps.length > 0;
 }
 
