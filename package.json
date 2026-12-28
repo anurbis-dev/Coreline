@@ -7,7 +7,8 @@
   "workspaces": [
     "apps/*",
     "packages/*",
-    "tools/*"
+    "tools/*",
+    "clients/*"
   ],
   "engines": {
     "node": ">=22.18"

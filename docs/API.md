@@ -4,6 +4,8 @@ Every `/api` route except sign-in needs a signed-in user: the `coreline_session`
 
 Every other `GET` path outside `/api` and `/health` serves the web client (ADR-0025): a file from `apps/web/src`, or `index.html` for client pages such as `/login`; pages under `/client` get the client review site's own entry, `client.html` (ADR-0098).
 
+Clients: the `coreline` CLI (`apps/cli`, ADR-0012) and the Python library `coreline_api` (`clients/python`, ADR-0105; Python 3.9+, standard library only) both call these routes with an API key. The Python library targets this document at the same commit and carries the Coreline release as its version; it maps the error codes above to exceptions (`ValidationError` for 400/413/415, `AuthenticationError` 401, `PermissionDeniedError` 403, `NotFoundError` 404, `ConflictError` 409 with `current`, `RateLimitError` 429, `ServerError` 5xx). A route added here is reachable from Python at once through `Coreline.request()`.
+
 `deploy/install.sh` creates the first administrator (`admin`) and prints the generated password once.
 
 ## Accounts
