@@ -13,7 +13,7 @@ import { mediaOptions, type MediaOptions } from "../../server/src/files/media-se
 import { trashLater } from "../../server/src/files/files.ts";
 import { cinespaceLut, describePlan, isProjectColor, resolveColor, type ColorPlan } from "../../server/src/files/color.ts";
 import { projectOfFile } from "../../server/src/files/regenerate.ts";
-import { MetaService } from "../../server/src/meta/meta.ts";
+import { MetaService, type LoadedSchema } from "../../server/src/meta/meta.ts";
 
 export const IMAGE_WEB_MAX = 2048;
 export const IMAGE_THUMB_MAX = 480;
@@ -35,6 +35,8 @@ export interface Probe {
   videoDuration?: number | null;
   /** The video stream's codec as ffprobe names it (`exr`, `h264`, ...). */
   codec?: string | null;
+  /** Whether the pixels carry alpha (`rgba`, `gbrapf32le`, `yuva420p`, ...). */
+  alpha?: boolean;
 }
 
 export interface Rendition {
@@ -105,6 +107,7 @@ export async function probe(path: string): Promise<Probe> {
     colorTransfer: tag(video.color_transfer),
     videoDuration: isImage ? null : videoDuration,
     codec: typeof video.codec_name === "string" ? video.codec_name : null,
+    alpha: /^(yuva|gbrap|ya[0-9]|rgba|bgra|argb|abgr|rgb32|bgr32)/.test(String(video.pix_fmt ?? "")),
   };
 }
 
@@ -120,6 +123,8 @@ export function isSceneLinear(p: Pick<Probe, "codec" | "colorTransfer">): boolea
 export interface ColorStep {
   plan: ColorPlan;
   lut: string;
+  /** Keep the alpha plane through the conversion (still images; video and JPEG renditions have none). */
+  alpha?: boolean;
 }
 
 /**
@@ -131,33 +136,53 @@ export function filterPath(path: string): string {
   return option.replace(/[\\'[\],;]/g, "\\$&");
 }
 
-const lutFilter = (c: ColorStep) => `format=gbrpf32le,lut3d=file=${filterPath(c.lut)}:interp=tetrahedral`;
+export const lutFilter = (c: ColorStep) => `format=${c.alpha ? "gbrapf32le" : "gbrpf32le"},lut3d=file=${filterPath(c.lut)}:interp=tetrahedral`;
 
-let colorSupport: Promise<string | null> | null = null;
+/** A failed support check is asked again after this long: it may have failed for a passing reason (load, disk). */
+const SUPPORT_RECHECK_MS = 10 * 60 * 1000;
+let colorSupport: { result: Promise<string | null>; at: number } | null = null;
 
-/** Replaces the cached support check (tests: a worker whose ffmpeg cannot convert). Null checks again. */
+/** Replaces the cached support check (tests: a worker whose ffmpeg cannot convert). Undefined checks again. */
 export function setColorSupport(result: string | null | undefined): void {
-  colorSupport = result === undefined ? null : Promise.resolve(result);
+  colorSupport = result === undefined ? null : { result: Promise.resolve(result), at: Number.POSITIVE_INFINITY };
 }
 
 /**
  * Whether this ffmpeg converts colours: `lut3d` with a cinespace shaper on float pixels (FFmpeg 4.4 and later).
- * Resolves with null when it does, else the reason. Checked once per worker process.
+ * Resolves with null when it does, else the reason. A success is kept for the process; a failure for ten minutes.
  */
-export function checkColorSupport(dir = tmpdir()): Promise<string | null> {
-  colorSupport ??= (async () => {
-    const lut = join(dir, `coreline-color-check-${process.pid}.csp`);
-    try {
-      await writeFile(lut, cinespaceLut({ space: "lin_rec709", view: "standard", display: "srgb" }, 2));
-      await runTool("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "color=c=gray:s=2x2:d=0.04", "-frames:v", "1", "-vf", lutFilter({ plan: { space: "lin_rec709", view: "standard", display: "srgb" }, lut }), "-f", "null", "-"], 60_000);
-      return null;
-    } catch (e) {
-      return `this ffmpeg cannot apply a colour LUT to float pixels (lut3d, FFmpeg 4.4 or later): ${(e as Error).message}`.slice(0, 500);
-    } finally {
-      await rm(lut, { force: true });
-    }
-  })();
-  return colorSupport;
+export async function checkColorSupport(dir = tmpdir()): Promise<string | null> {
+  if (colorSupport && (await colorSupport.result) !== null && Date.now() - colorSupport.at > SUPPORT_RECHECK_MS) colorSupport = null;
+  colorSupport ??= {
+    at: Date.now(),
+    result: (async () => {
+      const plan: ColorPlan = { space: "lin_rec709", view: "standard", display: "srgb" };
+      const lut = join(dir, `coreline-color-check-${process.pid}.csp`);
+      try {
+        await writeFile(lut, cinespaceLut(plan, 2));
+        await runTool("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "color=c=gray:s=2x2:d=0.04", "-frames:v", "1", "-vf", lutFilter({ plan, lut }), "-f", "null", "-"], 60_000);
+        return null;
+      } catch (e) {
+        return `this ffmpeg cannot apply a colour LUT to float pixels (lut3d, FFmpeg 4.4 or later): ${(e as Error).message}`.slice(0, 500);
+      } finally {
+        await rm(lut, { force: true });
+      }
+    })(),
+  };
+  return colorSupport.result;
+}
+
+/**
+ * Tries a file's conversion on its first frame: null when it works, else the reason. An odd pixel format or a LUT
+ * ffmpeg refuses shows here in a fraction of a second, so a failure of the full encode later is the file's own.
+ */
+export async function tryColorStep(input: string, step: ColorStep): Promise<string | null> {
+  try {
+    await runTool("ffmpeg", ["-v", "error", "-i", input, "-frames:v", "1", "-vf", lutFilter(step), "-f", "null", "-"], 120_000);
+    return null;
+  } catch (e) {
+    return `the colour conversion failed: ${(e as Error).message}`.slice(0, 500);
+  }
 }
 
 
@@ -295,7 +320,7 @@ export async function makeImageRenditions(input: string, dir: string, p: Probe, 
   for (const [kind, max] of [["web", IMAGE_WEB_MAX], ["thumb", IMAGE_THUMB_MAX]] as const) {
     const size = fit(w, h, max, true);
     const file = join(dir, `${kind}.webp`);
-    await runTool("ffmpeg", ["-v", "error", "-y", "-i", input, "-frames:v", "1", "-vf", `scale=${size.width}:${size.height}:flags=lanczos${color ? `,${lutFilter(color)}` : ""}`, "-quality", "85", file]);
+    await runTool("ffmpeg", ["-v", "error", "-y", "-i", input, "-frames:v", "1", "-vf", `scale=${size.width}:${size.height}:flags=lanczos${color ? `,${lutFilter({ ...color, alpha: p.alpha === true })}` : ""}`, "-quality", "85", file]);
     out.push({ kind, file, mime: "image/webp", width: size.width, height: size.height, ...(kind === "thumb" ? await colorExtra(file, dir) : {}) });
   }
   return out;
@@ -357,7 +382,7 @@ async function colorExtra(picture: string, dir: string): Promise<{ extra?: Recor
  * Processes one file: probe, make renditions, store them, record them, mark the file ready.
  * Safe to run again for the same file (a retry replaces earlier renditions).
  */
-export async function processFile(pool: pg.Pool, storages: StorageRegistry, fileId: number): Promise<void> {
+export async function processFile(pool: pg.Pool, storages: StorageRegistry, fileId: number, again = false): Promise<void> {
   const f = (await pool.query("SELECT * FROM files WHERE id = $1", [fileId])).rows[0];
   if (!f) return;
   const storage = storages.get(f.storage);
@@ -390,21 +415,8 @@ export async function processFile(pool: pg.Pool, storages: StorageRegistry, file
       await announce(pool, fileId);
       return;
     }
-    const { step, applied: planned } = await colorStep(pool, f, p, s, dir);
-    let applied = planned;
-    const make = (color: ColorStep | null) =>
-      p.kind === "video" ? makeVideoRenditions(input, dir, p, mediaOptions(s), color) : p.kind === "image" ? makeImageRenditions(input, dir, p, color) : Promise.resolve([]);
-    let renditions: Rendition[];
-    try {
-      renditions = await make(step);
-    } catch (e) {
-      if (!step) throw e;
-      // The conversion itself failed (an odd pixel format, a broken LUT): previews without it beat none, and the file
-      // says so. A failure without the LUT too is the file's own and goes the usual way.
-      console.warn(`file ${fileId}: colour conversion failed, making previews without it: ${(e as Error).message}`);
-      renditions = await make(null);
-      applied = { ...step.plan, warning: `the colour conversion failed: ${(e as Error).message}`.slice(0, 500) };
-    }
+    const { step, applied } = await colorStep(pool, f, p, s, dir, input);
+    const renditions = p.kind === "video" ? await makeVideoRenditions(input, dir, p, mediaOptions(s), step) : p.kind === "image" ? await makeImageRenditions(input, dir, p, step) : [];
     // Renditions made again go under a new key, and the row moves to it once the bytes are there: a poster or a web
     // version being read meanwhile is never overwritten in place (ADR-0072 amendment). The old object goes later.
     const previous = new Map<string, string>((await pool.query("SELECT kind, key FROM renditions WHERE file_id = $1", [fileId])).rows.map((x) => [x.kind, x.key]));
@@ -425,16 +437,31 @@ export async function processFile(pool: pg.Pool, storages: StorageRegistry, file
       if (old && old !== key) await trashLater(pool, storage.name, old);
     }
     await pool.query("UPDATE files SET status = 'ready', skipped = NULL, error = NULL, color = $2, processed_at = now(), updated_at = now() WHERE id = $1", [fileId, applied && JSON.stringify(applied)]);
+    // The file's colour space changed while it was processed (ADR-0106): a regenerate asked meanwhile was skipped as
+    // "processing", so the previews are made once more with the new space before the file is announced.
+    const now = (await pool.query("SELECT color_space FROM files WHERE id = $1", [fileId])).rows[0];
+    if (now && now.color_space !== f.color_space && !again) {
+      await rm(dir, { recursive: true, force: true });
+      return processFile(pool, storages, fileId, true);
+    }
     await announce(pool, fileId);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
 }
 
+/** The schema for finding a file's project, loaded at most once a minute per worker. */
+let schemaCache: { at: number; schema: Promise<LoadedSchema> } | null = null;
+const workerSchema = (pool: pg.Pool) => {
+  if (!schemaCache || Date.now() - schemaCache.at > 60_000) schemaCache = { at: Date.now(), schema: new MetaService(pool).load() };
+  return schemaCache.schema;
+};
+
 /**
- * The colour conversion for a file (ADR-0106) and what to record about it. The project comes from the upload's hint,
- * else from a record holding the file, and is looked up only when some project overrides the studio's settings.
- * When this ffmpeg cannot convert, the renditions are made unconverted and the reason is recorded with the plan.
+ * The colour conversion for a file (ADR-0106) and what to record about it. The project is that of a live record
+ * holding the file, else the upload's hint; it is looked up only when some project overrides the studio's settings.
+ * When this ffmpeg cannot convert, or the conversion fails on the file's first frame, the renditions are made
+ * unconverted and the reason is recorded with the plan.
  */
 async function colorStep(
   pool: pg.Pool,
@@ -442,21 +469,26 @@ async function colorStep(
   p: Probe,
   s: Awaited<ReturnType<typeof loadSettings>>,
   dir: string,
+  input: string,
 ): Promise<{ step: ColorStep | null; applied: Record<string, unknown> | null }> {
   if (p.kind === "other") return { step: null, applied: null };
   const overrides = isProjectColor(s["media.projectColor"]) && Object.keys(s["media.projectColor"]).length > 0;
-  let project = f.project_id === null || f.project_id === undefined ? null : Number(f.project_id);
   const sourceLinear = isSceneLinear(p);
-  if (project === null && overrides && (sourceLinear || f.color_space)) project = await projectOfFile(pool, await new MetaService(pool).load(), Number(f.id));
+  let project: number | null = null;
+  if (overrides && (sourceLinear || f.color_space)) {
+    project = await projectOfFile(pool, await workerSchema(pool), Number(f.id));
+    if (project === null && f.project_id !== null && f.project_id !== undefined) project = Number(f.project_id);
+  }
   const plan = resolveColor({ override: f.color_space, project, sourceLinear, settings: s });
   if (!plan) return { step: null, applied: null };
   const unsupported = await checkColorSupport(dir);
-  if (unsupported) {
-    console.warn(`file ${f.id}: colours not converted (${describePlan(plan)}): ${unsupported}`);
-    return { step: null, applied: { ...plan, warning: unsupported } };
-  }
   const lut = join(dir, "color.csp");
-  await writeFile(lut, cinespaceLut(plan));
+  if (!unsupported) await writeFile(lut, cinespaceLut(plan));
+  const failed = unsupported ?? (await tryColorStep(input, { plan, lut }));
+  if (failed) {
+    console.warn(`file ${f.id}: colours not converted (${describePlan(plan)}): ${failed}`);
+    return { step: null, applied: { ...plan, warning: failed } };
+  }
   return { step: { plan, lut }, applied: { ...plan } };
 }
 

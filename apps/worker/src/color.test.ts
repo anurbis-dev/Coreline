@@ -111,6 +111,19 @@ describe("colour conversion with ffmpeg", { skip: skipFfmpeg }, () => {
     close((await patchColours(raw.find((r) => r.kind === "web")!.file, w, PATCH, PATCHES.length)).slice(1, 2), [[46, 46, 46]], 6, "unconverted");
   });
 
+  test("an RGBA EXR keeps its alpha through the conversion", async () => {
+    const input = join(dir, "rgba.exr");
+    await runTool("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=gray@0.5:s=8x8,format=rgba", "-frames:v", "1", "-pix_fmt", "gbrapf32le", "-c:v", "exr", input]);
+    const p = await probe(input);
+    assert.equal(p.alpha, true);
+    const out = await makeImageRenditions(input, dir, p, await step(dir, { space: "lin_rec709", view: "standard", display: "srgb" }));
+    const raw = join(dir, "rgba.raw");
+    await runTool("ffmpeg", ["-v", "error", "-y", "-i", out.find((r) => r.kind === "web")!.file, "-f", "rawvideo", "-pix_fmt", "rgba", raw]);
+    const px = new Uint8Array(await readFile(raw));
+    // Linear 0.5 grey → 188; alpha 0.5 → about 128.
+    assert.ok(Math.abs(px[0]! - 188) <= 4 && Math.abs(px[3]! - 128) <= 4, `rgba ${[...px.slice(0, 4)]}`);
+  });
+
   test("a log video's web version, poster and scrub sprite are converted; poster stays unchanged without a plan", async () => {
     // ACEScct code value 0.41176 (105/255) is scene-linear 0.1763, sRGB 0.457 (117).
     const clip = join(dir, "acescct.mkv");
@@ -191,6 +204,26 @@ describe("colour settings in processing", { skip: skipWithoutDb || skipFfmpeg },
     } finally {
       setColorSupport(undefined);
     }
+  });
+
+  test("a colour space changed while the file is processed makes its previews again with the new space", async () => {
+    const id = await addFile(join(src, "linear.exr"), "changed.exr");
+    const disk = storages.default as DiskStorage;
+    const localPath = disk.localPath.bind(disk);
+    let hook: (() => void) | null = () => void db.pool.query("UPDATE files SET color_space = 'srgb' WHERE id = $1", [id]);
+    disk.localPath = (key: string) => {
+      const h = hook;
+      hook = null;
+      h?.();
+      return localPath(key);
+    };
+    try {
+      await processFile(db.pool, storages, id);
+    } finally {
+      disk.localPath = localPath;
+    }
+    assert.equal((await db.pool.query("SELECT color FROM files WHERE id = $1", [id])).rows[0].color, null, "made again as sRGB");
+    assert.ok(Math.abs((await webGrey(id)) - 46) <= 6);
   });
 
   test("the project's override and the file's own space win over the studio default; 'srgb' turns conversion off", async () => {

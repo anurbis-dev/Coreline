@@ -80,7 +80,10 @@ ShotGrid and RV solve this with OpenColorIO (OCIO): an input colour space per fi
 2. Otherwise, a **scene-linear source** gets the project's linear space, else the studio's. A scene-linear source is an EXR or a Radiance HDR file, or anything ffprobe tags with a `linear` transfer.
 3. Every other source (JPEG, PNG, H.264, ProRes) is display-referred and **unchanged**. A log video is converted only when its file says so: a container rarely tags log, and guessing would break ordinary footage.
 
-The project is the upload's `project` hint (`files.project_id`), or else a live record that holds the file. It is looked up only when some project has overrides.
+The project is that of a live record holding the file, else the upload's `project` hint (`files.project_id`, unchecked: it only picks colour overrides for the uploader's own file). It is looked up only when some project has overrides.
+
+- **Cost.** Like `heldFiles` (ADR-0072 amendment), the lookup scans each project-scoped table's file fields. There is no index on JSON file references, but next to an ffmpeg encode the scan is small. The worker caches the schema for a minute.
+- **Change while processing.** A file whose space changes while the worker processes it is processed once more at the end: the regenerate asked meanwhile was skipped as "processing".
 
 Why a per-file override and not a version field:
 
@@ -108,12 +111,13 @@ Why a per-file override and not a version field:
 
 ### Worker (`apps/worker/src/media.ts`)
 
-- **Filter chain.** A converted source is scaled first, in linear light. Then it becomes `gbrpf32le`, goes through `lut3d`, and is converted to the output's YUV or RGB. This applies to the image web and thumbnail versions, the video's web version, the poster and the scrub sprite.
+- **Filter chain.** A converted source is scaled first, in linear light. Then it becomes `gbrpf32le`, goes through `lut3d`, and is converted to the output's YUV or RGB. This applies to the image web and thumbnail versions, the video's web version, the poster and the scrub sprite. Still images with alpha (an RGBA render) use `gbrapf32le`, so their WebP versions keep transparency.
 - **Video tags.** A converted video is Rec.709 afterwards, so it is tagged BT.709 even if its source carried wide-gamut tags.
 - **Record.** `files.color` records what was applied (`{ space, view, display }`), or null when nothing was converted.
 - **Graceful fallback.**
-  - Once per process the worker checks that its ffmpeg can apply a cinespace LUT to float pixels.
-  - If it cannot, or the conversion of one file fails, the previews are made unconverted. A failure without the LUT is the file's own and fails as before.
+  - The worker checks that its ffmpeg can apply a cinespace LUT to float pixels. A success is kept for the process. A failure is asked again after ten minutes, since it may have had a passing cause (load, a full disk).
+  - Each file's conversion is tried on its first frame before the encode.
+  - If either fails, the previews are made unconverted. A failure of the full encode later is the file's own and fails as before: it is not run a second time.
   - The reason is stored in `files.color.warning` and logged.
   - The record page shows "Colours not converted" next to the file, with the reason on hover, instead of passing off wrong colours as right.
 
