@@ -1122,7 +1122,7 @@ export class CtReview extends HTMLElement {
    * @param {{ id: string }} asset
    */
   videoHooks(annot, store, asset) {
-    const { vbar, hooks } = sightVideoHooks({ ctl: () => (this.mounted ? this.ctl : null), annot, store, asset, mediaUrl: (id) => store.mediaUrl(id), t: sightT });
+    const { vbar, hooks } = sightVideoHooks({ ctl: () => (this.mounted ? this.ctl : null), annot, store, asset, mediaUrl: (id) => store.mediaUrl(id), scrubUrl: (id) => store.video.scrubUrl(id), t: sightT });
     this.vbar = vbar;
     return hooks;
   }
