@@ -559,3 +559,25 @@ test("a screening item read ahead opens from that copy; fresh reads always go ou
   store.close();
   other.close();
 });
+
+test("peekRows reads another review's rows without making it the open one (ADR-0111)", async () => {
+  const OTHER = "version/8/media";
+  const fetch = fakeFetch({
+    [`GET ${BASE}`]: () => reviewAnswer(),
+    ["GET /api/review/version/8/media"]: () => reviewAnswer({ target: { type: "version", id: 8, field: "media" }, rows: [note("dddddddddddddddd")] }),
+    [`GET ${BASE}/export`]: () => ({ body: { format: "sight-review" } }),
+  });
+  const store = createCorelineStore({ userId: 1, fetch, storage: memoryStorage(), save: () => {} });
+  await store.loadRows("asset", AID);
+  const rows = await store.peekRows("asset", OTHER);
+  assert.deepEqual(rows.map((r) => [r.id, r.target_asset_id]), [["dddddddddddddddd", OTHER]]);
+  assert.deepEqual(await store.peekRows("board", OTHER), []);
+  // The open review is still the first one: shots and exports go there.
+  await store.exportReview("package");
+  assert.equal(fetch.calls.at(-1)?.url, `${BASE}/export`);
+  // Read just now: a second peek asks nothing.
+  const asked = fetch.calls.length;
+  await store.peekRows("asset", OTHER);
+  assert.equal(fetch.calls.length, asked);
+  store.close();
+});
