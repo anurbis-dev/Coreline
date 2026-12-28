@@ -7,8 +7,11 @@ import type { LoadedSchema } from "../meta/meta.ts";
 import { schemaTypeVersions } from "../meta/meta.ts";
 import { MIN_PASSWORD_LENGTH } from "../auth/password.ts";
 import { ROLE_ABILITIES } from "../auth/permissions.ts";
-import { ADMIN_ROLE, AuthError, checkedEmail, checkedLogin, journalUser, passwordState, rowToUser, SESSION_DAYS, TemporaryPasswordExpiredError, USER_COLUMNS } from "../auth/auth.ts";
+import { ADMIN_ROLE, AuthError, checkedEmail, checkedLogin, journalUser, passwordState, rowToUser, SsoRequiredError, TemporaryPasswordExpiredError, USER_COLUMNS } from "../auth/auth.ts";
 import type { ApiDeps } from "./routes.ts";
+import { LoginLimiter } from "../auth/limiter.ts";
+
+export { LoginLimiter };
 
 export const SESSION_COOKIE = "coreline_session";
 /** The cookie's name before the rename (ADR-0035): still accepted, and cleared on the next sign-in or sign-out. */
@@ -64,40 +67,6 @@ export function sessionCookie(header: string | undefined): string | undefined {
   return readCookie(header, SESSION_COOKIE) ?? readCookie(header, LEGACY_SESSION_COOKIE);
 }
 
-/**
- * Failed sign-ins per login and per address; blocks for the rest of the window after too many.
- * The address limit is much higher: a whole studio often shares one public address.
- */
-export class LoginLimiter {
-  private readonly failures = new Map<string, number[]>();
-  private readonly max: number;
-  private readonly maxPerAddress: number;
-  private readonly windowMs: number;
-
-  constructor(max = 10, windowMs = 15 * 60 * 1000, maxPerAddress = 200) {
-    this.max = max;
-    this.windowMs = windowMs;
-    this.maxPerAddress = maxPerAddress;
-  }
-
-  blocked(keys: string[], now = Date.now()): boolean {
-    return keys.some((k) => this.recent(k, now).length >= (k.startsWith("ip:") ? this.maxPerAddress : this.max));
-  }
-
-  fail(keys: string[], now = Date.now()): void {
-    for (const k of keys) this.failures.set(k, [...this.recent(k, now), now]);
-    if (this.failures.size > 100_000) this.failures.clear();
-  }
-
-  clear(key: string): void {
-    this.failures.delete(key);
-  }
-
-  private recent(key: string, now: number): number[] {
-    return (this.failures.get(key) ?? []).filter((t) => now - t < this.windowMs);
-  }
-}
-
 /** The answer to a sign-in; the token only on request (scripts, Decks), browsers rely on the HttpOnly cookie. */
 /** Set-Cookie values for a session; each also expires the cookie of the old name, so a browser keeps one. */
 export function sessionCookieHeaders(value: string, maxAgeSeconds: number, secure: boolean): string[] {
@@ -105,11 +74,18 @@ export function sessionCookieHeaders(value: string, maxAgeSeconds: number, secur
   return [`${SESSION_COOKIE}=${encodeURIComponent(value)}; ${attributes(maxAgeSeconds)}`, `${LEGACY_SESSION_COOKIE}=; ${attributes(0)}`];
 }
 
+/** Error code of a password sign-in refused because the studio signs in through its provider (ADR-0114). */
+export const SSO_REQUIRED = "sso_required";
+
+/** Seconds until a session expires, for the cookie's Max-Age. */
+export const maxAge = (expiresAt: string) => Math.max(0, Math.floor((Date.parse(expiresAt) - Date.now()) / 1000));
+
 export function signedInBody(session: SignedIn, returnToken: boolean | undefined) {
   return {
     user: session.user,
     expiresAt: session.expiresAt,
     passwordChangeRequired: session.passwordChangeRequired,
+    twoFactorSetupRequired: session.twoFactorSetupRequired,
     ...(returnToken ? { token: session.token } : {}),
   };
 }
@@ -128,6 +104,8 @@ function adminUser(u: Record<string, any>) {
     createdAt: new Date(u.created_at).toISOString(),
     lastSignInAt: u.last_sign_in_at ? new Date(u.last_sign_in_at).toISOString() : null,
     password: passwordState(u),
+    twoFactor: u.totp_enabled_at !== null && u.totp_enabled_at !== undefined,
+    identities: Number(u.identity_count ?? 0),
     sessions: Number(u.session_count),
     apiKeys: Number(u.key_count),
   };
@@ -173,20 +151,29 @@ export function registerAuthRoutes(api: FastifyInstance, deps: ApiDeps, guards: 
       const body = req.body as { login: string; password: string; returnToken?: boolean };
       const keys = [`login:${body.login.trim().toLowerCase()}`, `ip:${req.ip}`];
       if (limiter.blocked(keys)) return reply.code(429).send({ error: { code: "too_many_attempts", message: "too many failed sign-ins, try again later" } });
-      let session;
+      let result;
       try {
-        session = await deps.auth.login(body.login, body.password, { userAgent: req.headers["user-agent"] });
+        result = await deps.auth.passwordSignIn(body.login, body.password, { userAgent: req.headers["user-agent"] });
       } catch (e) {
         // The password was right, so this is no failed attempt.
         if (e instanceof TemporaryPasswordExpiredError) return expired(reply, e);
+        // The studio signs in through its provider (ADR-0114). Counted as a failure for every login alike: a break-glass
+        // login with a wrong password gets this same answer, and its password must not be guessable without a limit.
+        if (e instanceof SsoRequiredError) {
+          limiter.fail(keys);
+          return reply.code(403).send({ error: { code: SSO_REQUIRED, message: e.message } });
+        }
         throw e;
       }
-      if (!session) {
+      if (!result) {
         limiter.fail(keys);
         return reply.code(401).send({ error: { code: "unauthorized", message: "wrong login or password" } });
       }
+      // A second factor is asked next (ADR-0114); the password counts as right, but the login's failures stay until it passes.
+      if ("challenge" in result) return { twoFactorRequired: true, challenge: result.challenge.challenge, expiresAt: result.challenge.expiresAt };
+      const session = result.session;
       limiter.clear(keys[0]!);
-      reply.header("set-cookie", cookie(session.token, SESSION_DAYS * 24 * 3600));
+      reply.header("set-cookie", cookie(session.token, maxAge(session.expiresAt)));
       // The token goes into the body only on request (scripts, the desktop agent); browsers rely on the HttpOnly cookie.
       return signedInBody(session, body.returnToken);
     },
@@ -202,7 +189,7 @@ export function registerAuthRoutes(api: FastifyInstance, deps: ApiDeps, guards: 
       const login = localLogin(req);
       const session = login ? await deps.auth.localSession(login, { userAgent: req.headers["user-agent"] }) : null;
       if (!session) return reply.code(404).send({ error: { code: "not_found", message: "local sign-in is not available" } });
-      reply.header("set-cookie", cookie(session.token, SESSION_DAYS * 24 * 3600));
+      reply.header("set-cookie", cookie(session.token, maxAge(session.expiresAt)));
       const returnToken = (req.body as { returnToken?: boolean } | null)?.returnToken;
       return signedInBody(session, returnToken);
     },
@@ -218,7 +205,7 @@ export function registerAuthRoutes(api: FastifyInstance, deps: ApiDeps, guards: 
 
   api.get("/auth/me", async (req) => {
     const a = guards.signedIn(req);
-    return { user: a.user, via: a.via, passwordChangeRequired: a.passwordChangeRequired, ...(await cacheState(deps)) };
+    return { user: a.user, via: a.via, passwordChangeRequired: a.passwordChangeRequired, twoFactorSetupRequired: a.twoFactorSetupRequired, ...(await cacheState(deps)) };
   });
 
   // --- My account (ADR-0054) -------------------------------------------------------------------
@@ -315,7 +302,8 @@ export function registerAuthRoutes(api: FastifyInstance, deps: ApiDeps, guards: 
     const r = await deps.pool.query(
       `SELECT ${USER_COLUMNS}, u.password_hash IS NOT NULL AS has_password,
          (SELECT count(*) FROM sessions s WHERE s.user_id = u.id AND s.expires_at > now()) AS session_count,
-         (SELECT count(*) FROM api_keys k WHERE k.user_id = u.id AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > now())) AS key_count
+         (SELECT count(*) FROM api_keys k WHERE k.user_id = u.id AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > now())) AS key_count,
+         (SELECT count(*) FROM user_identities i WHERE i.user_id = u.id) AS identity_count
        FROM users u ORDER BY u.login`,
     );
     return { users: r.rows.map(adminUser) };

@@ -46,6 +46,7 @@ if [ -n "$DOMAIN" ]; then
   set_env COMPOSE_PROFILES https
   set_env COOKIE_SECURE true
   set_env TRUST_PROXY true
+  set_env PUBLIC_URL "https://$DOMAIN"
   set_env CORELINE_BIND 127.0.0.1
   log "HTTPS on https://$DOMAIN (DNS for $DOMAIN must point at this machine; ports 80 and 443 must be open)"
 fi

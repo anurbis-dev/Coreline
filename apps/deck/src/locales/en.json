@@ -106,5 +106,12 @@
   "plugin.connectedMany": "Connected ×{count}",
   "home.notAllowedAny": "Installed, but not in a version this project allows.",
   "signIn.continueAs": "Continue as {login}",
-  "signIn.orPassword": "This server lets you sign in on its own computer without a password. Or sign in with a login and password below."
+  "signIn.orPassword": "This server lets you sign in on its own computer without a password. Or sign in with a login and password below.",
+  "signIn.code": "Code from your authenticator app, or a recovery code",
+  "signIn.openBrowser": "Open Coreline in the browser",
+  "error.twoFactorRequired": "This account has two-step verification. Enter the code from your authenticator app.",
+  "error.wrongCode": "The code is wrong. Check the time on this computer and try again.",
+  "error.invalidChallenge": "This sign-in expired. Sign in again.",
+  "error.ssoRequired": "This studio signs in through its identity provider. Create an API key in the browser under My account and use it with the coreline CLI; signing in to Deck through the provider is not available yet.",
+  "error.twoFactorSetupRequired": "Your studio requires two-step verification. Turn it on in the browser, then sign in here again."
 }

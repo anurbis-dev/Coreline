@@ -23,7 +23,7 @@ const t = createTranslator(/** @type {Record<string, string>} */ (en));
 /**
  * @typedef {{
  *   state: () => Promise<StateResult>,
- *   signIn: (body: { server: string, login?: string, password?: string, local?: boolean }) => Promise<StateResult>,
+ *   signIn: (body: { server: string, login?: string, password?: string, code?: string, local?: boolean }) => Promise<StateResult>,
  *   localLogin: (server: string) => Promise<string | null>,
  *   signOut: () => Promise<StateResult>,
  *   projects: () => Promise<{ ok: true, projects: Project[], last: number | null } | Failure>,
@@ -73,6 +73,11 @@ function errorText(code, detail) {
   if (code === "unauthorized") return t("error.wrongCredentials");
   if (code === "too_many_attempts") return t("error.tooManyAttempts");
   if (code === "password_change_required") return t("error.passwordChangeRequired");
+  if (code === "two_factor_required") return t("error.twoFactorRequired");
+  if (code === "wrong_code") return t("error.wrongCode");
+  if (code === "invalid_challenge") return t("error.invalidChallenge");
+  if (code === "sso_required") return t("error.ssoRequired");
+  if (code === "two_factor_setup_required") return t("error.twoFactorSetupRequired");
   if (code === "temporary_password_expired") return t("error.temporaryPasswordExpired");
   if (code === "network") return t("error.network");
   if (code === "agent_busy") return t("error.agentBusy");
@@ -192,18 +197,31 @@ function settingsSection() {
 function signInView(server) {
   const alert = h("p", { class: "alert", role: "alert" });
   alert.hidden = true;
-  // The account must set a new password first (ADR-0054): that happens on the server's My account page.
+  // The account must set a new password or turn on two-step verification first (ADR-0054, ADR-0114): that happens on
+  // the server's My account page.
   const changePassword = /** @type {HTMLButtonElement} */ (h("button", { type: "button", onclick: () => void api.openAccount(serverInput.value) }, [t("signIn.changePassword")]));
   changePassword.hidden = true;
   /** @param {StateResult} result */
   const refused = (result) => {
     alert.hidden = false;
     alert.textContent = result.ok ? t("error.generic") : errorText(result.code, result.message);
-    changePassword.hidden = result.ok || result.code !== "password_change_required";
+    const inBrowser = !result.ok && (result.code === "password_change_required" || result.code === "two_factor_setup_required");
+    changePassword.hidden = !inBrowser;
+    if (inBrowser) changePassword.textContent = result.code === "password_change_required" ? t("signIn.changePassword") : t("signIn.openBrowser");
+    // A second factor (ADR-0114): the code field appears and keeps the login and password for the next try.
+    if (!result.ok && (result.code === "two_factor_required" || result.code === "wrong_code" || result.code === "invalid_challenge")) {
+      codeLabel.hidden = false;
+      codeInput.required = true;
+      codeInput.value = "";
+      codeInput.focus();
+    }
   };
   const serverInput = /** @type {HTMLInputElement} */ (h("input", { id: "server", name: "server", type: "url", required: "true", value: server || "http://127.0.0.1:3000", autocomplete: "url" }));
   const loginInput = /** @type {HTMLInputElement} */ (h("input", { id: "login", name: "login", required: "true", autocomplete: "username" }));
   const passwordInput = /** @type {HTMLInputElement} */ (h("input", { id: "password", name: "password", type: "password", required: "true", autocomplete: "current-password" }));
+  const codeInput = /** @type {HTMLInputElement} */ (h("input", { id: "code", name: "code", autocomplete: "one-time-code", inputmode: "text", maxlength: "64", spellcheck: "false" }));
+  const codeLabel = h("label", undefined, [t("signIn.code"), codeInput]);
+  codeLabel.hidden = true;
   const submit = /** @type {HTMLButtonElement} */ (h("button", { class: "primary", type: "submit" }, [t("signIn.submit")]));
   // Local sign-in (ADR-0029): when the server offers it to this machine, one button signs in as that login, no password.
   const localButton = /** @type {HTMLButtonElement} */ (h("button", { class: "primary", type: "button" }));
@@ -246,7 +264,7 @@ function signInView(server) {
       submit.textContent = t("signIn.working");
       alert.hidden = true;
       changePassword.hidden = true;
-      void api.signIn({ server: serverInput.value, login: loginInput.value, password: passwordInput.value }).then((result) => {
+      void api.signIn({ server: serverInput.value, login: loginInput.value, password: passwordInput.value, code: codeLabel.hidden ? "" : codeInput.value }).then((result) => {
         if (result.ok && result.signedIn) {
           show(result);
           return;
@@ -264,6 +282,7 @@ function signInView(server) {
     localBox,
     h("label", undefined, [t("signIn.login"), loginInput]),
     h("label", undefined, [t("signIn.password"), passwordInput]),
+    codeLabel,
     submit,
   ]);
   root.replaceChildren(header(null, alert), h("main", undefined, [notices, h("section", { class: "panel" }, [form]), settingsSection()]));

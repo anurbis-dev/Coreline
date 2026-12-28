@@ -13,6 +13,8 @@ import { setStorageOwner } from "./personal-storage.js";
 let current = null;
 /** This session may only set a new password until it does (ADR-0054). */
 let changeRequired = false;
+/** This session may only enrol a second factor until it does (ADR-0114). */
+let setupRequired = false;
 
 export function currentUser() {
   return current;
@@ -21,6 +23,11 @@ export function currentUser() {
 /** Whether the signed-in session must set a new password before anything else (ADR-0054). */
 export function passwordChangeRequired() {
   return changeRequired;
+}
+
+/** Whether the signed-in session must set up two-factor authentication before anything else (ADR-0114). */
+export function twoFactorSetupRequired() {
+  return setupRequired && !changeRequired;
 }
 
 /** @type {Set<() => void>} */
@@ -39,11 +46,13 @@ export function onSessionChange(fn) {
  * @param {User | null} user
  * @param {boolean} [mustChange] the session must set a new password first
  * @param {string | null} [cacheEpoch] what the browser's stored data must belong to (ADR-0057), when the server said
+ * @param {boolean} [mustEnrol] the session must set up a second factor first (ADR-0114)
  */
-function setUser(user, mustChange = false, cacheEpoch = null) {
+function setUser(user, mustChange = false, cacheEpoch = null, mustEnrol = false) {
   const changed = (current?.id ?? null) !== (user?.id ?? null);
   current = user;
   changeRequired = Boolean(user && mustChange);
+  setupRequired = Boolean(user && mustEnrol);
   // Personal settings follow the user before anything reloads them.
   setStorageOwner(user?.id ?? null);
   // Stored data is someone else's or the session is gone: cleared before anything reads it (rule 3).
@@ -61,12 +70,12 @@ export function forgetSession() {
 export async function loadSession() {
   try {
     const me = await api("GET", "/auth/me");
-    const { user, passwordChangeRequired, cacheEpoch } = me;
+    const { user, passwordChangeRequired, twoFactorSetupRequired, cacheEpoch } = me;
     const epoch = typeof cacheEpoch === "string" && cacheEpoch ? cacheEpoch : null;
     // The first page draws from the store only once it is known to be this person's, at this epoch, without what
     // schema changes since then made old (ADR-0060).
     if (user) await store.adopt(user.id, epoch, versionsOf(me));
-    setUser(user, passwordChangeRequired, epoch);
+    setUser(user, passwordChangeRequired, epoch, twoFactorSetupRequired);
   } catch (e) {
     if (!(e instanceof ApiError && e.status === 401)) throw e;
     setUser(null);
@@ -75,14 +84,39 @@ export async function loadSession() {
 }
 
 /**
+ * A password sign-in: the user, or the challenge of a second factor to answer with `completeSignIn` (ADR-0114).
  * @param {string} login
  * @param {string} password
+ * @returns {Promise<{ user: User } | { challenge: string }>}
  */
 export async function signIn(login, password) {
-  const { user, passwordChangeRequired } = await api("POST", "/auth/login", { login, password });
-  setUser(user, passwordChangeRequired);
+  const body = await api("POST", "/auth/login", { login, password });
+  if (body.twoFactorRequired) return { challenge: String(body.challenge) };
+  setUser(body.user, body.passwordChangeRequired, null, body.twoFactorSetupRequired);
   remember(SIGNED_OUT, null);
-  return /** @type {User} */ (user);
+  return { user: /** @type {User} */ (body.user) };
+}
+
+/**
+ * The second step of a password sign-in: an authenticator code or a recovery code (ADR-0114).
+ * @param {string} challenge
+ * @param {{ code?: string, recoveryCode?: string }} factor
+ */
+export async function completeSignIn(challenge, factor) {
+  const body = await api("POST", "/auth/login/2fa", { challenge, ...factor });
+  setUser(body.user, body.passwordChangeRequired, null, body.twoFactorSetupRequired);
+  remember(SIGNED_OUT, null);
+  return /** @type {User} */ (body.user);
+}
+
+/** Sign-in providers for the sign-in page (ADR-0114); an older server or a failure gives none. */
+export async function signInProviders() {
+  try {
+    const body = await api("GET", "/auth/providers");
+    return { providers: /** @type {{ key: string, name: string }[]} */ (body.providers ?? []), ssoRequired: Boolean(body.ssoRequired) };
+  } catch {
+    return { providers: [], ssoRequired: false };
+  }
 }
 
 export async function signOut() {
@@ -143,8 +177,8 @@ export async function localLogin() {
 
 /** Signs in without a password from this machine (ADR-0029). */
 export async function signInLocally() {
-  const { user, passwordChangeRequired } = await api("POST", "/auth/local", {});
-  setUser(user, passwordChangeRequired);
+  const { user, passwordChangeRequired, twoFactorSetupRequired } = await api("POST", "/auth/local", {});
+  setUser(user, passwordChangeRequired, null, twoFactorSetupRequired);
   remember(SIGNED_OUT, null);
   return /** @type {User} */ (user);
 }

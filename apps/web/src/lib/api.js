@@ -6,6 +6,8 @@ export const UNAUTHORIZED_EVENT = "ct-unauthorized";
 export const PASSWORD_CHANGE_EVENT = "ct-password-change";
 /** The error code of that answer (403). */
 export const PASSWORD_CHANGE_REQUIRED = "password_change_required";
+/** The error code when the session must set up a second factor first (ADR-0114); the same event is fired. */
+export const TWO_FACTOR_SETUP_REQUIRED = "two_factor_setup_required";
 
 /** An error answer from the API (`{ error: { code, message } }`) or a network failure (`code` "network"). */
 export class ApiError extends Error {
@@ -54,7 +56,7 @@ export async function api(method, path, body) {
   if (res.status === 401 && !path.startsWith("/auth/")) window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
   if (!res.ok) {
     const error = data?.error ?? {};
-    if (res.status === 403 && error.code === PASSWORD_CHANGE_REQUIRED) window.dispatchEvent(new Event(PASSWORD_CHANGE_EVENT));
+    if (res.status === 403 && (error.code === PASSWORD_CHANGE_REQUIRED || error.code === TWO_FACTOR_SETUP_REQUIRED)) window.dispatchEvent(new Event(PASSWORD_CHANGE_EVENT));
     throw new ApiError(res.status, String(error.code ?? "internal"), String(error.message ?? res.statusText), error.details);
   }
   return data;

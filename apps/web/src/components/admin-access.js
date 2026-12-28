@@ -4,7 +4,7 @@ import { RELATIVE_DATE_OPS } from "/shared/filter/types.ts";
 import { t } from "../i18n/index.js";
 import { api } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
-import { errorText, FormError, openForm } from "../lib/form.js";
+import { confirmAction, errorText, FormError, openForm } from "../lib/form.js";
 import { formatDateTime } from "../lib/format.js";
 import { realtime, USERS_EVENT } from "../lib/realtime.js";
 import { ALL_TYPES, fromModel, newModel, OPS, parseRules, REVIEW_CAPS, RuleError, setEvery, setFieldFlag, setReviewCap, summarizeRule, toModel, usesOps, validateModels } from "../lib/rules.js";
@@ -13,12 +13,12 @@ import { currentUser } from "../lib/session.js";
 import { button, reload } from "./admin-schema.js";
 import { editFilter } from "./ct-filter-dialog.js";
 import { financeFieldsIn } from "../lib/money.js";
-import { accountFacts, keyList, newPasswordInputs, passwordRule, sessionList, showSecretOnce } from "./account-view.js";
+import { accountFacts, identityList, keyList, newPasswordInputs, passwordRule, sessionList, showSecretOnce } from "./account-view.js";
 
 /**
  * @typedef {{ id: number, login: string, name: string, email: string | null, isAdmin: boolean, active: boolean, kind?: "studio" | "client",
  *   person: { type: string, id: number } | null, createdAt: string, lastSignInAt: string | null,
- *   password: import("../lib/account.js").PasswordState, sessions: number, apiKeys: number }} AdminUser
+ *   password: import("../lib/account.js").PasswordState, sessions: number, apiKeys: number, twoFactor?: boolean, identities?: number }} AdminUser
  * @typedef {{ key: string, name: string, members: number[] }} Group
  * @typedef {{ key: string, name: string, rules: import("../lib/rules.js").Rule[], abilities?: string[], builtin?: boolean }} Role
  * @typedef {{ role: string, userId: number | null, group: string | null, projectId: number | null }} Assignment
@@ -144,6 +144,8 @@ export async function renderUsers(el) {
               u.active ? null : h("span", { class: "ct-badge" }, t("admin.inactive")),
               u.password.set ? null : h("span", { class: "ct-badge" }, t("account.passwordNotSet")),
               u.password.mustChange ? h("span", { class: "ct-badge ct-badge--on" }, t("account.passwordMustChange")) : null,
+              u.twoFactor ? h("span", { class: "ct-badge" }, t("admin.twoFactorBadge")) : null,
+              u.identities ? h("span", { class: "ct-badge" }, t("admin.ssoBadge")) : null,
               u.person ? h("span", { class: "ct-badge" }, personLabel(u.person)) : null,
             ),
             h("span", { class: "ct-muted ct-admin__choices" }, t("account.lastSignInAt", { at: u.lastSignInAt ? formatDateTime(u.lastSignInAt) : t("account.never") })),
@@ -243,8 +245,56 @@ export async function renderUserAccount(el, id) {
     sessionList(account.sessions, (s) => (s.current ? null : () => api("DELETE", `${base}/sessions/${s.id}`).then(redraw))),
     h("h3", { class: "ct-admin__subtitle" }, t("account.apiKeys")),
     keyList(account.apiKeys, (k) => api("DELETE", `${base}/api-keys/${k.id}`).then(redraw)),
+    // Second factor and provider identities (ADR-0114).
+    h("h3", { class: "ct-admin__subtitle" }, t("twoFactor.title")),
+    h(
+      "p",
+      { class: "ct-muted" },
+      account.twoFactor?.enabled ? t("admin.twoFactorOn", { count: account.twoFactor.recoveryCodesLeft }) : t(account.twoFactor?.required ? "admin.twoFactorMissing" : "admin.twoFactorOff"),
+    ),
+    account.twoFactor?.enabled
+      ? h(
+          "div",
+          { class: "ct-admin__actions ct-account__actions" },
+          button(t("admin.twoFactorReset"), () =>
+            void confirmAction(t("admin.twoFactorReset"), t("admin.twoFactorResetText", { name: user.name }), t("admin.twoFactorReset"), () => api("DELETE", `${base}/2fa`)).then((ok) => ok && redraw()),
+          ),
+        )
+      : null,
+    user.kind !== "client"
+      ? h(
+          "div",
+          { class: "ct-admin__bar" },
+          h("h3", { class: "ct-admin__subtitle" }, t("account.identities")),
+          button(t("admin.linkIdentity"), () => void linkIdentity(id).then((ok) => ok && redraw())),
+        )
+      : null,
+    user.kind !== "client" ? identityList(account.identities ?? [], (i) => api("DELETE", `${base}/identities/${i.id}`).then(redraw)) : null,
   );
   watchUsers(el, redraw, id);
+}
+
+/**
+ * Links the account to a provider's subject (ADR-0114): for people whose email the provider does not verify, or to
+ * prepare an account before its first sign-in.
+ * @param {number} userId
+ */
+async function linkIdentity(userId) {
+  /** @type {{ providers: { key: string, name: string }[] }} */
+  const { providers } = await api("GET", "/admin/auth/providers");
+  if (!providers.length) {
+    await openForm({ title: t("admin.linkIdentity"), fields: [{ key: "note", label: t("admin.noProviders"), type: "note" }], submitLabel: t("account.done"), submit: async () => {} });
+    return false;
+  }
+  return openForm({
+    title: t("admin.linkIdentity"),
+    fields: [
+      { key: "provider", label: t("admin.provider"), type: "select", value: providers[0]?.key ?? "", options: providers.map((p) => ({ value: p.key, label: p.name })) },
+      { key: "subject", label: t("admin.subject"), type: "text", required: true, hint: t("admin.subjectHint"), code: true },
+    ],
+    submitLabel: t("admin.link"),
+    submit: (v) => api("POST", `/admin/users/${userId}/identities`, { provider: v.provider, subject: String(v.subject).trim() }),
+  });
 }
 
 /**
