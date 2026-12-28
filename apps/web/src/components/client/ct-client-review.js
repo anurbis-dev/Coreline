@@ -437,7 +437,7 @@ export class CtClientReview extends HTMLElement {
       ctl: () => (this.mounted ? ctl : null),
       annot,
       theme: () => ({}),
-      thumbSrc: () => String(file.urls?.thumb ?? file.urls?.poster ?? ""),
+      thumbSrc: () => String(file.urls?.poster ?? file.urls?.thumb ?? ""),
       loadTurn: () => ({ rot: 0, mir: false, mirV: false }),
       saveTurn: () => {},
       rotHeld: () => false,

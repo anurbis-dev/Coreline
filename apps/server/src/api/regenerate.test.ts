@@ -348,4 +348,15 @@ describe("regenerating renditions", { skip: skipWithoutDb }, () => {
     assert.notEqual(res.statusCode, 403);
     assert.equal(renditionVersion(null), "");
   });
+
+  test("3D files and model archives are regenerated too: their poster comes from the 3D renderer (ADR-0112)", async () => {
+    const ids: number[] = [];
+    for (const [name, mime] of [["chair.glb", "model/gltf-binary"], ["set.ZIP", "application/zip"], ["notes.txt", "text/plain"]] as const) {
+      const r = await db.pool.query(`INSERT INTO files (storage, key, name, size, mime, sha256, status, kind, processed_at) VALUES ('disk', $1, $1, 10, $2, 'x', 'ready', 'other', now()) RETURNING id`, [name, mime]);
+      ids.push(Number(r.rows[0].id));
+    }
+    const r = await call("admin", "POST", "/api/files/regenerate", { files: ids, dryRun: true });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.deepEqual(r.body, { job: null, queued: 2, skipped: { processing: 0, noOriginal: 0, notMedia: 1, notAllowed: 0 }, dryRun: true });
+  });
 });

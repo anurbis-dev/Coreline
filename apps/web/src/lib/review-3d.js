@@ -366,7 +366,8 @@ export function createReview3d(deps) {
     // The model cache's key: the file, so a new file in the field is loaded again.
     assetById: (/** @type {string} */ aid) => ({ mtime: String(deps.store.file(aid)?.id ?? "") }),
     cacheLimitBytes,
-    thumbSrc: (/** @type {{ id: string }} */ a) => String(deps.store.file(a.id)?.urls?.thumb ?? ""),
+    // The loading backdrop: the worker's 3D poster (ADR-0112), else the thumbnail.
+    thumbSrc: (/** @type {{ id: string }} */ a) => String(deps.store.file(a.id)?.urls?.poster ?? deps.store.file(a.id)?.urls?.thumb ?? ""),
     toast: (/** @type {string} */ text) => bar?.toast(text),
     showShade: (/** @type {boolean} */ splat) => bar?.show(splat),
     showExplode: (/** @type {boolean} */ has) => bar?.showExplode(has),

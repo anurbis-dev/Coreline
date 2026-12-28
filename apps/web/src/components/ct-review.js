@@ -21,6 +21,7 @@ import { saveField } from "../lib/save.js";
 import { fieldView } from "../ui/fields.js";
 import { compareAnnotatorHooks, compareAnnotating, compareAsset, nearby, noteCompare, olderQuery, partnerCandidates, sessionOf, siblingsQuery } from "../lib/review-compare.js";
 import { itemsOf, mediaFieldOf, parseRef, sameRef, screenHref, stepFrom } from "../lib/playlists.js";
+import { frameAt, parentsOf, takeCountQuery } from "../lib/screen-context.js";
 import { recordHref } from "../lib/record-paths.js";
 import { createReview3d, pickMainModel } from "../lib/review-3d.js";
 import { createCorelineStore, extOf, isReviewFile, mediaKind, parseAssetId, reviewAssetId } from "../lib/review-store.js";
@@ -62,7 +63,10 @@ const DAILIES_KEY = "coreline-screen-dailies";
  *   at: { type: string, id: number } | null, lastIndex: number, backHref: string, targetType: string, nav: HTMLElement, strip: HTMLElement,
  *   prev: HTMLButtonElement, next: HTMLButtonElement, position: HTMLElement, stripBtn: HTMLButtonElement, thru: HTMLButtonElement,
  *   playThrough: boolean, autoplay: boolean, thumbs: Map<number, { url: string, scrub?: unknown, at: number }>, projectId: number | null, session: string,
- *   dailiesBtn: HTMLButtonElement, dailies: DailiesNote | null }} Screen
+ *   dailiesBtn: HTMLButtonElement, dailies: DailiesNote | null, info: ItemInfo | null, frame: { tag: string } | null }} Screen
+ * @typedef {{ ref: { type: string, id: number }, typeLabel: string, name: string, href: string,
+ *   parents: { field: string, ref: { type: string, id: number }, href: string }[], take: number | null }} ItemInfo
+ *   what the dailies box says about the item on screen, read with its record (ADR-0113)
  */
 
 /** Personal settings of the annotator are stored under this prefix (ADR-0034). */
@@ -231,6 +235,7 @@ export class CtReview extends HTMLElement {
     const title = [recordName || `${entity?.label ?? type} ${id}`, fieldDef?.label ?? field].join(" · ");
     // The dailies box names the item once its record is read (its name may not be among the loaded links yet).
     if (sc && recordName) sc.dailies?.rename({ type, id }, recordName);
+    if (sc && record && schema && entity && sameRef(sc.at, { type, id })) this.readItemInfo(sc, schema, entity, record, backHref, token);
 
     const back = h("button", { type: "button", class: "ct-review__tool", title: t("review.back"), "aria-label": t("review.back"), onclick: () => goBack(sc?.backHref ?? backHref) }, "←");
     const badge = () => h("span", { class: "an-badge", hidden: true });
@@ -398,6 +403,14 @@ export class CtReview extends HTMLElement {
         media.addEventListener("ended", () => {
           if (token === this.token && sc.playThrough && !media.loop) this.step(1, true);
         });
+        // The frame on screen, for the dailies box's head and "Insert frame" (ADR-0113).
+        const fps = Number(file.fps) || 0;
+        const onTime = () => {
+          if (token !== this.token || !sameRef(sc.at, { type, id }) || media.readyState < 1) return;
+          sc.frame = frameAt(media.currentTime, fps);
+          sc.dailies?.setFrame({ type, id }, sc.frame);
+        };
+        for (const ev of ["loadeddata", "timeupdate", "seeked", "pause"]) media.addEventListener(ev, onTime);
       }
     }
     // Read the next item ahead, so stepping on does not wait for its review and links.
@@ -956,6 +969,8 @@ export class CtReview extends HTMLElement {
       session: sessionDate(),
       dailiesBtn,
       dailies: null,
+      info: null,
+      frame: null,
     };
     this.screen = sc;
     this.setPlayThrough(sc.playThrough);
@@ -980,6 +995,7 @@ export class CtReview extends HTMLElement {
       this.drawStrip();
       // The item's name in the dailies box, once it is known.
       if (sc.at) sc.dailies?.rename(sc.at, links.name(sc.at));
+      this.pushContext();
     };
     links.addEventListener(NAMES_EVENT, onNames);
     // Previous / next: PageUp / PageDown and Alt+← / Alt+→, outside text fields. Registered before the item's own keys.
@@ -1014,8 +1030,11 @@ export class CtReview extends HTMLElement {
     if (!sc) return;
     sc.at = { type: ref.type, id: ref.id };
     sc.autoplay = autoplay;
+    sc.info = null;
+    sc.frame = null;
     // The note typed for the leaving item is saved before the box shows the next one's.
     void sc.dailies?.show(sc.at, links.name(sc.at) ?? `#${sc.at.id}`);
+    sc.dailies?.setFrame(sc.at, null);
     const i = sc.items.findIndex((x) => sameRef(x, ref));
     if (i >= 0) sc.lastIndex = i;
     replaceAddress(screenHref(sc.list, sc.field, sc.at) + (new URLSearchParams(location.search).get("media") ? `&media=${encodeURIComponent(sc.media)}` : ""));
@@ -1091,6 +1110,59 @@ export class CtReview extends HTMLElement {
     sc.prev.disabled = !stepFrom(sc.items, sc.at, -1, sc.lastIndex);
     sc.next.disabled = !stepFrom(sc.items, sc.at, 1, sc.lastIndex);
     this.drawStrip();
+    this.pushContext();
+  }
+
+  /**
+   * Reads what the dailies box says about the item on screen (ADR-0113): its type, name, the records it belongs to,
+   * and its take (one count over the records of its kind under the same parent, made before it).
+   * @param {Screen} sc
+   * @param {any} schema
+   * @param {any} entity
+   * @param {any} record
+   * @param {string} href
+   * @param {number} token
+   */
+  readItemInfo(sc, schema, entity, record, href, token) {
+    const ref = { type: String(entity.key), id: Number(record.id) };
+    const fields = record.fields ?? {};
+    const name = String((entity.displayField ? fields[entity.displayField] : "") || `${entity.label} ${ref.id}`);
+    const parents = parentsOf(schema, ref.type, fields).map((p) => ({ ...p, href: recordHref(schema, p.ref, record.projectId ?? null) }));
+    /** @type {ItemInfo} */
+    const info = { ref, typeLabel: String(entity.label ?? ref.type), name, href, parents, take: null };
+    sc.info = info;
+    this.pushContext();
+    const q = takeCountQuery(schema, { type: ref.type, id: ref.id, fields });
+    if (!q) return;
+    void api("POST", "/count", q).then(
+      (res) => {
+        // Another item, or another load of this one, since: its own read says its take.
+        if (token !== this.token || this.screen !== sc || sc.info !== info || !Number.isInteger(res?.count)) return;
+        info.take = res.count + 1;
+        this.pushContext();
+      },
+      // No take: the head names the item without it.
+      () => {},
+    );
+  }
+
+  /** Tells the dailies box what is on screen: the item's picture, name, parents, take and place in the list. */
+  pushContext() {
+    const sc = this.screen;
+    if (!sc?.dailies || !sc.at) return;
+    const at = sc.at;
+    const info = sc.info && sameRef(sc.info.ref, at) ? sc.info : null;
+    const i = sc.items.findIndex((x) => sameRef(x, at));
+    sc.dailies.setContext(at, {
+      name: info?.name ?? links.name(at) ?? `#${at.id}`,
+      href: info?.href ?? null,
+      typeLabel: info?.typeLabel ?? "",
+      thumb: sc.thumbs.get(at.id)?.url ?? "",
+      // A parent the reader may not see is not named.
+      parents: (info?.parents ?? []).map((p) => ({ field: p.field, name: links.name(p.ref) ?? "…", href: p.href, ref: p.ref })).filter((p) => !links.isHidden(p.ref)).map(({ ref: _, ...p }) => p),
+      take: info?.take ?? null,
+      position: i >= 0 ? t("screen.position", { n: i + 1, count: sc.items.length }) : "",
+    });
   }
 
   drawStrip() {
@@ -1160,7 +1232,11 @@ export class CtReview extends HTMLElement {
     if (on) {
       sc.dailies = new DailiesNote({ list: sc.list, listName: sc.name, projectId: sc.projectId, session: sc.session });
       this.append(sc.dailies.element);
-      if (sc.at) void sc.dailies.show(sc.at, links.name(sc.at) ?? `#${sc.at.id}`);
+      if (sc.at) {
+        void sc.dailies.show(sc.at, links.name(sc.at) ?? `#${sc.at.id}`);
+        this.pushContext();
+        sc.dailies.setFrame(sc.at, sc.frame);
+      }
     } else if (!on && sc.dailies) {
       const box = sc.dailies;
       const closing = Boolean(o.keep);
@@ -1204,7 +1280,10 @@ export class CtReview extends HTMLElement {
         const pic = values?.[id]?.[THUMBNAIL_KEY];
         sc.thumbs.set(id, { url: String(pic?.url ?? ""), scrub: pic?.scrub, at: Date.now() });
       }
-      if (this.screen === sc) this.drawStrip();
+      if (this.screen === sc) {
+        this.drawStrip();
+        this.pushContext();
+      }
     } catch {
       // No pictures: the strip shows names.
     }

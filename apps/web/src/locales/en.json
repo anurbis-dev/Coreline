@@ -1483,6 +1483,16 @@
   "addToList.nameRequired": "Give the new one a name.",
   "addToList.tooMany": "A list holds at most {max} records. Narrow the filter or the selection.",
   "addToList.nothing": "There are no records to add.",
+  "addToList.search": "Find a list",
+  "addToList.searchPlaceholder": "Search by name",
+  "addToList.searching": "Searching…",
+  "addToList.found": {
+    "one": "{count} match",
+    "other": "{count} matches, newest first"
+  },
+  "addToList.noMatch": "No {type} match. Change the search, or make a new one.",
+  "addToList.searchFailed": "The lists could not be read. You can still make a new one, or search again.",
+  "addToList.wait": "The search is still running. Check the list picked once it ends.",
   "addToList.already": "They are already in the list.",
   "addToList.added": {
     "one": "Added {count} record to {list}",
@@ -1502,6 +1512,8 @@
   "listOrder.up": "Move up",
   "listOrder.down": "Move down",
   "listOrder.remove": "Remove from the list",
+  "listCell.more": "+{count} more",
+  "listCell.moreCounting": "More…",
   "screen.play": "Play",
   "screen.playTitle": "Play {field} one after another, with their reviews",
   "screen.prev": "Previous",
@@ -2435,6 +2447,10 @@
   "dailies.keepMine": "Keep mine",
   "dailies.keptOpen": "Some dailies notes are not saved yet. The box stays open: go back to an item marked “Not saved” and try again.",
   "dailies.lostOnLeave": "A dailies note could not be saved before the screening closed.",
+  "dailies.on": "Note on",
+  "dailies.take": "take {n}",
+  "dailies.insertFrame": "Insert frame",
+  "dailies.insertFrameTitle": "Quote the frame on screen in the note",
   "notes.fileUnavailable": "The file cannot be shown.",
   "notes.fieldLabel": "{label}:",
   "notes.aboutRecord": "About: {name}",
@@ -2625,8 +2641,8 @@
     "other": "{count} files have no original any more (deleted after processing), so their previews cannot be made again."
   },
   "regenerate.skippedNotMedia": {
-    "one": "{count} file is neither a video nor an image and has no previews.",
-    "other": "{count} files are neither videos nor images and have no previews."
+    "one": "{count} file is not a video, an image or a 3D model and has no previews.",
+    "other": "{count} files are not videos, images or 3D models and have no previews."
   },
   "regenerate.skippedNotAllowed": {
     "one": "{count} record is left out: you may not change its files.",

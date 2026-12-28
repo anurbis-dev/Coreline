@@ -5223,5 +5223,23 @@
   "sight.compare.help.notes": "Заметки выбранного слоя",
   "sight.compare.help.eye": "Скрыть / показать рисунки и направляющие — кнопка с глазом",
   "sight.compare.help.close": "Закрыть сравнение",
-  "sight.compare.help.palette": "Палитра команд"
+  "sight.compare.help.palette": "Палитра команд",
+  "addToList.search": "Найти список",
+  "addToList.searchPlaceholder": "Поиск по названию",
+  "addToList.searching": "Поиск…",
+  "addToList.found": {
+    "one": "{count} совпадение, сначала новые",
+    "few": "{count} совпадения, сначала новые",
+    "many": "{count} совпадений, сначала новые",
+    "other": "{count} совпадения, сначала новые"
+  },
+  "addToList.noMatch": "{type}: совпадений нет. Измените запрос или создайте новый.",
+  "addToList.searchFailed": "Не удалось прочитать списки. Можно всё равно создать новый или повторить поиск.",
+  "addToList.wait": "Поиск ещё идёт. Когда он закончится, проверьте выбранный список.",
+  "listCell.more": "ещё +{count}",
+  "listCell.moreCounting": "Ещё…",
+  "dailies.on": "Заметка к",
+  "dailies.take": "дубль {n}",
+  "dailies.insertFrame": "Вставить кадр",
+  "dailies.insertFrameTitle": "Процитировать в заметке кадр на экране"
 }

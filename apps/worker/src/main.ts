@@ -29,7 +29,7 @@ import { MetaService } from "../../server/src/meta/meta.ts";
 import { loadSettings } from "../../server/src/settings.ts";
 import { finishJobItem, itemCancelled, jobCancelled, sweepDroppedItems } from "../../server/src/files/regenerate.ts";
 import { deleteDueOriginals, emptyTrash, moveFile } from "../../server/src/files/files.ts";
-import { markFailed, processFile, runTool } from "./media.ts";
+import { FinalError, markFailed, processFile, runTool } from "./media.ts";
 
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) throw new Error("DATABASE_URL is not set");
@@ -63,22 +63,19 @@ for (let i = 0; i < concurrency; i++) {
       await processFile(pool, storages, job.data.fileId);
       console.log(`file ${job.data.fileId}: done in ${((Date.now() - started) / 1000).toFixed(1)} s`);
       if (job.data.jobId) await finishJobItem(pool, job.data.jobId, job.data.fileId, null);
-      // Processed on the staging disk (fast, no download); now off to the default storage. A failed move is
-      // retried by its own job: the file stays readable where it is meanwhile.
-      // Only a file still on the staging disk moves: one an administrator placed elsewhere stays there when it is
-      // regenerated (ADR-0072 amendment).
-      const on = (await pool.query("SELECT storage FROM files WHERE id = $1", [job.data.fileId])).rows[0]?.storage;
-      if (storages.defaultName !== storages.staging.name && on === storages.staging.name) {
-        await moveFile(pool, storages, job.data.fileId, storages.defaultName).catch(async (e: unknown) => {
-          console.error(`file ${job.data.fileId}: move to ${storages.defaultName} failed: ${(e as Error).message}`);
-          await queue.enqueueMove(job.data.fileId, storages.defaultName);
-        });
-      }
+      await leaveStaging(job.data.fileId);
     } catch (e) {
       const message = (e as Error).message;
       console.error(`file ${job.data.fileId}: ${message}`);
       // pg-boss retries; the file shows "failed" now and turns "ready" if a retry succeeds.
       await markFailed(pool, job.data.fileId, message);
+      // A failure trying again cannot fix (a 3D file the renderer cannot draw, ADR-0112): no retry. The file itself
+      // is fine, so it moves off the staging disk as a processed one does.
+      if (e instanceof FinalError) {
+        if (job.data.jobId) await finishJobItem(pool, job.data.jobId, job.data.fileId, message);
+        await leaveStaging(job.data.fileId);
+        return;
+      }
       // A regenerate job counts the file as failed only after its last try, or at once when the job was cancelled
       // meanwhile: a cancelled job tries nothing again (ADR-0072 amendment "cancel").
       const cancelled = Boolean(job.data.jobId) && (await jobCancelled(pool, job.data.jobId!));
@@ -87,6 +84,21 @@ for (let i = 0; i < concurrency; i++) {
       throw e;
     }
   });
+}
+
+/**
+ * Processed on the staging disk (fast, no download); now off to the default storage. A failed move is retried by its
+ * own job: the file stays readable where it is meanwhile. Only a file still on the staging disk moves: one an
+ * administrator placed elsewhere stays there when it is regenerated (ADR-0072 amendment).
+ */
+async function leaveStaging(fileId: number): Promise<void> {
+  const on = (await pool.query("SELECT storage FROM files WHERE id = $1", [fileId])).rows[0]?.storage;
+  if (storages.defaultName !== storages.staging.name && on === storages.staging.name) {
+    await moveFile(pool, storages, fileId, storages.defaultName).catch(async (e: unknown) => {
+      console.error(`file ${fileId}: move to ${storages.defaultName} failed: ${(e as Error).message}`);
+      await queue.enqueueMove(fileId, storages.defaultName);
+    });
+  }
 }
 await queue.boss.work<{ fileId: number; to: string }>(MOVE_QUEUE, { batchSize: 1, pollingIntervalSeconds: 2 }, async ([job]) => {
   if (!job) return;
