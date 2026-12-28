@@ -5,6 +5,7 @@
     "version_status": { "label": "Status of my version changed", "kind": "watch_field", "entityType": "version", "field": "status", "notify": ["artist"] },
     "note_to": { "label": "A note addressed to me", "kind": "link_added", "entityType": "note", "field": "to" },
     "note_cc": { "label": "A note copied to me", "kind": "link_added", "entityType": "note", "field": "cc" },
-    "note_mention": { "label": "Mentioned in a note", "kind": "mention", "entityType": "note", "field": "body" }
+    "note_mention": { "label": "Mentioned in a note", "kind": "mention", "entityType": "note", "field": "body" },
+    "note_on_my_task": { "label": "A note on my task", "kind": "created", "entityType": "note", "notify": ["about:task.assignees"] }
   }
 }

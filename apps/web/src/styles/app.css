@@ -4901,6 +4901,55 @@ ct-theme-studio {
   }
 }
 
+/* Notification rule editor: paths through links (ADR-0109). Wraps to one column on a phone. */
+.ct-notify-path,
+.ct-notify-path__list {
+  width: 100%;
+  min-width: 0;
+}
+
+.ct-notify-path {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--ct-space-2);
+}
+
+.ct-notify-path > .ct-form__field {
+  display: flex;
+  flex: 1 1 14rem;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.ct-notify-path__so-far {
+  width: 100%;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.ct-notify-path__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ct-space-2);
+}
+
+.ct-notify-path__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ct-notify-path__item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ct-space-2);
+  min-height: var(--ct-touch);
+  overflow-wrap: anywhere;
+}
+
 .ct-input--color {
   width: 3rem;
   padding: var(--ct-space-1);
