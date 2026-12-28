@@ -33,19 +33,21 @@ export function fmtTime(s) {
 }
 
 /**
- * The video module's frame hooks (viewers/video.js, video-bar.js). Coreline has no server-side RAM window, scrub
- * copy or scrub sound yet: the player streams the signed `web` rendition, and those hooks do nothing.
+ * The video module's frame hooks (viewers/video.js, video-bar.js). The player streams the signed `web` rendition and,
+ * while a timeline or the picture is dragged, seeks the file's scrub copy when it has one (ADR-0107). Coreline has no
+ * server-side RAM window and no scrub sound: the browser's own media cache holds the bytes, and those hooks do nothing.
  * @param {{
  *   ctl: () => Record<string, any> | null,
  *   annot: any,
  *   store: { fps: (asset: any) => Promise<number> } & Record<string, any>,
  *   asset: { id: string },
  *   mediaUrl: (id: string) => string,
+ *   scrubUrl?: (id: string) => string,
  *   t: (key: string, vars?: Record<string, unknown>) => string | undefined,
- * }} frame
+ * }} frame scrubUrl: the file's scrub copy, "" when it has none
  * @returns {{ vbar: ReturnType<typeof createVideoBar>, hooks: Record<string, any> }}
  */
-export function sightVideoHooks({ ctl, annot, store, asset, mediaUrl, t: sightT }) {
+export function sightVideoHooks({ ctl, annot, store, asset, mediaUrl, scrubUrl, t: sightT }) {
   const snap = {
     scrubSnapped: (/** @type {PointerEvent} */ e) => e.ctrlKey || e.metaKey,
     scrubSnap: (/** @type {number} */ time, /** @type {number} */ tol) => annot.snapTime?.(time, tol) ?? time,
@@ -90,11 +92,25 @@ export function sightVideoHooks({ ctl, annot, store, asset, mediaUrl, t: sightT 
     seqKeepStill: none,
     seqAdvance: none,
     seqScrubBegin: none,
-    convertForPlayback: async () => ({ ok: false }),
-    scrubUrl: () => "",
+    ...scrubCopyHooks(scrubUrl),
     ...snap,
   };
   return { vbar, hooks };
+}
+
+/**
+ * The scrub copy hooks of the video module (viewers/video.js): `convertForPlayback(id, onProgress, alive, "scrub")`
+ * answers at once, as the media worker made the copy with the upload (ADR-0107), and `scrubUrl(id)` gives its URL.
+ * No other copy is offered: the web version is the playback copy.
+ * @param {((id: string) => string) | undefined} scrubUrl
+ */
+export function scrubCopyHooks(scrubUrl) {
+  const url = (/** @type {string} */ id) => (scrubUrl ? scrubUrl(id) : "");
+  return {
+    convertForPlayback: async (/** @type {string} */ id, /** @type {unknown} */ _onProgress, /** @type {unknown} */ _alive, /** @type {string} */ kind) =>
+      kind === "scrub" && url(id) ? { ok: true } : { ok: false, error: "" },
+    scrubUrl: url,
+  };
 }
 
 /**
