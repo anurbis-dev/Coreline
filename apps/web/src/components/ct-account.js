@@ -36,7 +36,7 @@ export class CtAccount extends HTMLElement {
    * @param {Account} account
    */
   languageField(account) {
-    const chosen = /** @type {{ language?: string | null }} */ (account.user).language ?? null;
+    let chosen = /** @type {{ language?: string | null }} */ (account.user).language ?? null;
     const select = /** @type {HTMLSelectElement} */ (
       h(
         "select",
@@ -46,7 +46,8 @@ export class CtAccount extends HTMLElement {
     );
     select.addEventListener("change", async () => {
       select.disabled = true;
-      if (!(await chooseLanguage(select.value || null, changeLanguage))) select.value = chosen ?? "";
+      if (await chooseLanguage(select.value || null, changeLanguage)) chosen = select.value || null;
+      else select.value = chosen ?? "";
       select.disabled = false;
     });
     return h(
