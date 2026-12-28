@@ -2,7 +2,7 @@
 
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type pg from "pg";
-import type { Access } from "../auth/permissions.ts";
+import type { Access, PermissionService } from "../auth/permissions.ts";
 import type { LoadedSchema } from "../meta/meta.ts";
 import {
   deleteRule,
@@ -17,14 +17,17 @@ import {
   saveRule,
   setMutedRules,
   unfollow,
+  NotificationError,
   unreadCount,
 } from "../notifications/notifications.ts";
+import { previewRule } from "../notifications/notifier.ts";
 
 interface Context {
   pool: pg.Pool;
   accessOf(req: FastifyRequest): Promise<Access>;
   requireAdmin(req: FastifyRequest): number;
   schema(): Promise<LoadedSchema>;
+  perms: PermissionService;
 }
 
 const KEY = { type: "string", pattern: "^[a-z][a-z0-9_]{0,39}$" } as const;
@@ -73,14 +76,16 @@ export function registerNotificationRoutes(api: FastifyInstance, ctx: Context): 
         params: { type: "object", properties: { key: KEY } },
         body: {
           type: "object",
-          required: ["label", "kind", "entityType", "field"],
+          required: ["label", "kind", "entityType"],
           additionalProperties: false,
           properties: {
             label: { type: "string", minLength: 1, maxLength: 200 },
             kind: { type: "string", enum: [...RULE_KINDS] },
             entityType: KEY,
-            field: KEY,
-            notify: { type: "array", maxItems: 20, items: KEY },
+            field: { anyOf: [KEY, { type: "null" }] },
+            // Recipient paths (ADR-0109): "assignees", "about:task.assignees", "entity:shot.^entity:task.assignees".
+            notify: { type: "array", maxItems: 20, items: { type: "string", minLength: 1, maxLength: 200, pattern: "^\\^?[a-z][a-z0-9_]*(:[a-z][a-z0-9_]*)?(\\.\\^?[a-z][a-z0-9_]*(:[a-z][a-z0-9_]*)?)*$" } },
+            notifyGroups: { type: "array", maxItems: 20, items: KEY },
             values: { type: ["array", "null"], maxItems: 100 },
             enabled: { type: "boolean" },
           },
@@ -90,6 +95,21 @@ export function registerNotificationRoutes(api: FastifyInstance, ctx: Context): 
     async (req) => {
       const actor = ctx.requireAdmin(req);
       return saveRule(ctx.pool, await ctx.schema(), actor, (req.params as { key: string }).key, req.body as Parameters<typeof saveRule>[4]);
+    },
+  );
+
+  // Who a rule would tell about a record now (ADR-0109), for checking paths and groups.
+  api.get(
+    "/notification-rules/:key/recipients",
+    { schema: { params: { type: "object", properties: { key: KEY } }, querystring: { type: "object", required: ["id"], properties: { id: { type: "integer", minimum: 1 } } } } },
+    async (req) => {
+      ctx.requireAdmin(req);
+      const { key } = req.params as { key: string };
+      const rule = (await listRules(ctx.pool)).find((r) => r.key === key);
+      if (!rule) throw new NotificationError(404, `notification rule "${key}" does not exist`);
+      const result = await previewRule(ctx.pool, await ctx.schema(), ctx.perms, rule, (req.query as { id: number }).id);
+      if (!result) throw new NotificationError(404, `${rule.entityType} ${(req.query as { id: number }).id} does not exist`);
+      return result;
     },
   );
 

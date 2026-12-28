@@ -7,6 +7,7 @@ import type { Access } from "../auth/permissions.ts";
 import { queryRecords } from "../data/query.ts";
 import { appendEvents, inTransaction, notifyEvents } from "../journal.ts";
 import type { LoadedSchema } from "../meta/meta.ts";
+import { parseRecipientPath } from "@coreline/shared";
 
 export class NotificationError extends Error {
   readonly status: number;
@@ -16,7 +17,7 @@ export class NotificationError extends Error {
   }
 }
 
-export const RULE_KINDS = ["link_added", "mention", "watch_field"] as const;
+export const RULE_KINDS = ["link_added", "mention", "watch_field", "created"] as const;
 export type RuleKind = (typeof RULE_KINDS)[number];
 /** The reason stored for notifications that come from following a record. */
 export const FOLLOW_REASON = "follow";
@@ -27,12 +28,17 @@ export interface NotificationRule {
   /**
    * link_added: people added to a link field are told (assignees, note recipients).
    * mention: users named as @login in a text field are told.
-   * watch_field: when the field changes, the people in the record's `notify` link fields are told.
+   * watch_field: when the field changes, the people at the record's `notify` paths and in `notifyGroups` are told.
+   * created: when a record is created, the people at its `notify` paths and in `notifyGroups` are told (ADR-0109).
    */
   kind: RuleKind;
   entityType: string;
-  field: string;
+  /** The watched, linked or text field; null for created rules. */
+  field: string | null;
+  /** Recipient paths (ADR-0109): a link field of the record, or a path through links ending in one. */
   notify: string[];
+  /** Group keys whose current members are told (ADR-0109). */
+  notifyGroups: string[];
   /** watch_field only: tell only when the new value is one of these. */
   values: unknown[] | null;
   enabled: boolean;
@@ -47,8 +53,9 @@ function rowToRule(r: Record<string, unknown>): NotificationRule {
     label: r.label as string,
     kind: r.kind as RuleKind,
     entityType: r.entity_type as string,
-    field: r.field as string,
+    field: (r.field as string | null) ?? null,
     notify: r.notify as string[],
+    notifyGroups: (r.notify_groups as string[] | undefined) ?? [],
     values: (r.values as unknown[] | null) ?? null,
     enabled: r.enabled as boolean,
   };
@@ -59,23 +66,45 @@ export async function listRules(db: pg.Pool | pg.ClientBase, onlyEnabled = false
   return r.rows.map(rowToRule);
 }
 
-/** Checks a rule against the schema: the type and fields exist and have kinds the rule can use. */
-export function checkRule(schema: LoadedSchema, rule: Omit<NotificationRule, "key">): void {
+/** Rule kinds that tell people at paths and in groups (ADR-0109). */
+const RECIPIENT_KINDS: ReadonlySet<RuleKind> = new Set(["watch_field", "created"]);
+
+/**
+ * Checks a rule against the schema: the type and fields exist and have kinds the rule can use, recipient paths parse
+ * (ADR-0109), and its groups exist (`groups`: the studio's group keys). `kept`: the paths and groups the rule already
+ * had, accepted as they are, so a rule whose group was deleted or whose path a schema change broke can still be
+ * switched off or edited (the notifier skips them).
+ */
+export function checkRule(
+  schema: LoadedSchema,
+  rule: Omit<NotificationRule, "key">,
+  groups: ReadonlySet<string> = new Set(),
+  kept: { notify: ReadonlySet<string>; groups: ReadonlySet<string> } = { notify: new Set(), groups: new Set() },
+): void {
   if (!(RULE_KINDS as readonly string[]).includes(rule.kind)) throw new NotificationError(400, `kind must be one of ${RULE_KINDS.join(", ")}`);
   const type = schema.types.get(rule.entityType);
   if (!type) throw new NotificationError(400, `unknown entity type "${rule.entityType}"`);
-  const field = type.fields.get(rule.field);
-  if (!field) throw new NotificationError(400, `unknown field "${rule.entityType}.${rule.field}"`);
-  if (rule.kind === "link_added" && !LINK_TYPES.has(field.def.type)) throw new NotificationError(400, "link_added needs an entity or multi_entity field");
-  if (rule.kind === "mention" && !TEXT_TYPES.has(field.def.type)) throw new NotificationError(400, "mention needs a text or longtext field");
-  if (rule.kind === "watch_field") {
-    if (!rule.notify.length) throw new NotificationError(400, "watch_field needs notify: the link fields whose people are told");
-    for (const k of rule.notify) {
-      const f = type.fields.get(k);
-      if (!f || !LINK_TYPES.has(f.def.type)) throw new NotificationError(400, `notify field "${k}" must be an entity or multi_entity field of ${rule.entityType}`);
+  if (rule.kind === "created") {
+    if (rule.field !== null) throw new NotificationError(400, "created rules watch no field");
+    if (rule.values) throw new NotificationError(400, "values are for watch_field rules");
+  } else {
+    if (rule.field === null) throw new NotificationError(400, `${rule.kind} needs a field`);
+    const field = type.fields.get(rule.field);
+    if (!field) throw new NotificationError(400, `unknown field "${rule.entityType}.${rule.field}"`);
+    if (rule.kind === "link_added" && !LINK_TYPES.has(field.def.type)) throw new NotificationError(400, "link_added needs an entity or multi_entity field");
+    if (rule.kind === "mention" && !TEXT_TYPES.has(field.def.type)) throw new NotificationError(400, "mention needs a text or longtext field");
+  }
+  if (RECIPIENT_KINDS.has(rule.kind)) {
+    if (!rule.notify.length && !rule.notifyGroups.length) throw new NotificationError(400, `${rule.kind} needs notify (paths to the people told) or notifyGroups`);
+    for (const p of rule.notify) {
+      if (kept.notify.has(p)) continue;
+      const r = parseRecipientPath(schema.schema, rule.entityType, p);
+      if (!r.ok) throw new NotificationError(400, `notify path "${p}": ${r.error}`);
     }
-  } else if (rule.notify.length || rule.values) {
-    throw new NotificationError(400, "notify and values are for watch_field rules");
+    const unknown = rule.notifyGroups.filter((g) => !groups.has(g) && !kept.groups.has(g));
+    if (unknown.length) throw new NotificationError(400, `unknown groups: ${unknown.join(", ")}`);
+  } else if (rule.notify.length || rule.notifyGroups.length || rule.values) {
+    throw new NotificationError(400, "notify, notifyGroups and values are for watch_field and created rules");
   }
 }
 
@@ -89,23 +118,35 @@ export async function saveRule(
   schema: LoadedSchema,
   actorId: number | null,
   key: string,
-  input: { label: string; kind: RuleKind; entityType: string; field: string; notify?: string[]; values?: unknown[] | null; enabled?: boolean },
+  input: { label: string; kind: RuleKind; entityType: string; field?: string | null; notify?: string[]; notifyGroups?: string[]; values?: unknown[] | null; enabled?: boolean },
 ): Promise<NotificationRule> {
-  const rule = { label: input.label, kind: input.kind, entityType: input.entityType, field: input.field, notify: input.notify ?? [], values: input.values ?? null, enabled: input.enabled ?? true };
+  const rule = {
+    label: input.label,
+    kind: input.kind,
+    entityType: input.entityType,
+    field: input.field ?? null,
+    notify: [...new Set(input.notify ?? [])],
+    notifyGroups: [...new Set(input.notifyGroups ?? [])],
+    values: input.values ?? null,
+    enabled: input.enabled ?? true,
+  };
   // "follow" is the reason of followed records; a rule of that name would be taken for them.
   if (key === FOLLOW_REASON) throw new NotificationError(400, `"${FOLLOW_REASON}" is reserved for followed records`);
-  checkRule(schema, rule);
+  const groups = new Set<string>(rule.notifyGroups.length ? (await pool.query("SELECT key FROM groups WHERE key = ANY($1::text[])", [rule.notifyGroups])).rows.map((g) => g.key) : []);
   return inTransaction(pool, async (c) => {
     const before = await c.query("SELECT * FROM notification_rules WHERE key = $1 FOR UPDATE", [key]);
+    const old = before.rowCount ? rowToRule(before.rows[0]) : null;
+    const same = old && old.entityType === rule.entityType;
+    checkRule(schema, rule, groups, { notify: new Set(same ? old.notify : []), groups: new Set(old?.notifyGroups ?? []) });
     const r = await c.query(
-      `INSERT INTO notification_rules (key, label, kind, entity_type, field, notify, "values", enabled) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+      `INSERT INTO notification_rules (key, label, kind, entity_type, field, notify, notify_groups, "values", enabled) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
        ON CONFLICT (key) DO UPDATE SET label = EXCLUDED.label, kind = EXCLUDED.kind, entity_type = EXCLUDED.entity_type, field = EXCLUDED.field,
-         notify = EXCLUDED.notify, "values" = EXCLUDED."values", enabled = EXCLUDED.enabled, updated_at = now()
+         notify = EXCLUDED.notify, notify_groups = EXCLUDED.notify_groups, "values" = EXCLUDED."values", enabled = EXCLUDED.enabled, updated_at = now()
        RETURNING *`,
-      [key, rule.label, rule.kind, rule.entityType, rule.field, rule.notify, rule.values === null ? null : JSON.stringify(rule.values), rule.enabled],
+      [key, rule.label, rule.kind, rule.entityType, rule.field, rule.notify, rule.notifyGroups, rule.values === null ? null : JSON.stringify(rule.values), rule.enabled],
     );
     const saved = rowToRule(r.rows[0]);
-    await journal(c, actorId, "_notification_rule", 0, { [key]: [before.rowCount ? rowToRule(before.rows[0]) : null, saved] });
+    await journal(c, actorId, "_notification_rule", 0, { [key]: [old, saved] });
     return saved;
   });
 }
@@ -194,7 +235,7 @@ export interface Notification {
 /** Inbox filters (ADR-0062): mentions; links added to me (assigned, addressed, copied); records I follow or watch. */
 export const INBOX_REASONS = ["mention", "direct", "following"] as const;
 export type InboxReason = (typeof INBOX_REASONS)[number];
-const CATEGORY_OF: Record<RuleKind, InboxReason> = { mention: "mention", link_added: "direct", watch_field: "following" };
+const CATEGORY_OF: Record<RuleKind, InboxReason> = { mention: "mention", link_added: "direct", watch_field: "following", created: "following" };
 
 /** The Inbox filter a rule kind's notifications go under; null for an unknown kind. */
 export function inboxCategory(kind: RuleKind | undefined): InboxReason | null {

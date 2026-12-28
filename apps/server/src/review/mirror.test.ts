@@ -280,6 +280,32 @@ describe("review notes mirrored into note records (ADR-0042)", { skip: skipWitho
     assert.equal((await call("ann", "GET", `/api/review-notes/note/${ok.body.records[0].id + 1000}`)).status, 404);
   });
 
+  test("a note written in compare mirrors like any note; its source names the takes the reader can see (ADR-0111)", async () => {
+    const v1 = `version/${ids.v1}/media`;
+    const v2 = `version/${ids.v2}/media`;
+    const hidden = "version/999999/media";
+    const compare = { ids: [v2, v1, hidden, v1, "not an id", "version/1/no_such_field"], sel: v2, layout: "swipe", blend: "over", dir: "x", starts: {} };
+    await putRow("ann", note(hex(40), { text: "Wipe: the new grade is warmer", ctx: { t: 1.5, hold: 0 }, compare }), ids.v2);
+    const [link] = await linked(hex(40));
+    assert.ok(link, "mirrored into a note record");
+    const n = (await getNote("ann", link!.id))!;
+    assert.deepEqual(n.fields.about, { type: "version", id: ids.v2 }, "on the selected layer's take");
+    assert.equal(n.fields.body, "Wipe: the new grade is warmer");
+    assert.deepEqual((await storedRow(hex(40), ids.v2)).data.compare, compare, "the row keeps FORMAT.md `compare` as written");
+    const src = await call("ann", "GET", `/api/review-notes/note/${link!.id}`);
+    assert.equal(src.status, 200, JSON.stringify(src.body));
+    assert.deepEqual(src.body, {
+      type: "version", id: ids.v2, field: "media", row: hex(40), reply: null,
+      compare: { takes: [{ type: "version", id: ids.v2, field: "media" }, { type: "version", id: ids.v1, field: "media" }], at: 1.5 },
+    });
+    // One take left that the reader can see: no comparison to open.
+    await putRow("ann", note(hex(41), { text: "Alone", compare: { ids: [v2, hidden], sel: v2 } }), ids.v2);
+    const [alone] = await linked(hex(41));
+    const src2 = await call("ann", "GET", `/api/review-notes/note/${alone!.id}`);
+    assert.equal(src2.status, 200);
+    assert.equal(src2.body.compare, undefined);
+  });
+
   test("a deleted review note deletes its records, a revived one restores them", async () => {
     await putRow("ann", note(hex(2), { text: "Remove the wire" }));
     const row = await storedRow(hex(2));

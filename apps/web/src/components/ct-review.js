@@ -16,10 +16,10 @@ import { realtime, SCHEMA_EVENT } from "../lib/realtime.js";
 import { newerRecord, statusFieldOf } from "../lib/review-status.js";
 import { sessionDate } from "../lib/dailies.js";
 import { DailiesNote } from "./dailies-note.js";
-import { showError } from "../ui/toast.js";
+import { showError, showMessage } from "../ui/toast.js";
 import { saveField } from "../lib/save.js";
 import { fieldView } from "../ui/fields.js";
-import { compareAsset, nearby, olderQuery, partnerCandidates, siblingsQuery } from "../lib/review-compare.js";
+import { compareAnnotatorHooks, compareAnnotating, compareAsset, nearby, noteCompare, olderQuery, partnerCandidates, sessionOf, siblingsQuery } from "../lib/review-compare.js";
 import { itemsOf, mediaFieldOf, parseRef, sameRef, screenHref, stepFrom } from "../lib/playlists.js";
 import { frameAt, isHiddenName, parentsOf, takeCountQuery } from "../lib/screen-context.js";
 import { recordHref } from "../lib/record-paths.js";
@@ -36,6 +36,7 @@ import { scrubAttrs } from "../ui/scrub.js";
 import { sightVideoHooks, videoBarElement, wireVideoBar } from "../ui/sight-player.js";
 import { createAnnotator } from "../vendor/sight/annotate.js";
 import { createCompare } from "../vendor/sight/compare.js";
+import { hotkey } from "../vendor/sight/keys.js";
 import { mountImage } from "../vendor/sight/viewers/image.js";
 import { mountVideo } from "../vendor/sight/viewers/video.js";
 import { viewerFor } from "../vendor/sight/viewers/viewer.js";
@@ -82,9 +83,15 @@ const TURNS_KEY = "coreline-review-turns";
  * `aid` is the review open on screen (for `host.can`).
  * `r3d` is the 3D frame (lib/review-3d.js), made the first time a model opens: Sight's 3D viewer keeps its model
  * cache in it, and three.js loads only then.
- * @type {{ userId: number, store: ReturnType<typeof createCorelineStore>, annot: any, light: HTMLElement, aid: string | null, r3d?: ReturnType<typeof createReview3d> } | null}
+ * `cmpAnnot` is Sight's second annotator, for the version compare (ADR-0111): mounted on the compare's overlay while
+ * one is open, on its selected layer. `cmp` is that compare (its overlay, the layer's viewer and file), null when none
+ * is open. `openSession` opens a comparison stored with a note (the notes panel's "Compare" button), set per screen.
+ * @type {{ userId: number, store: ReturnType<typeof createCorelineStore>, annot: any, cmpAnnot: any, light: HTMLElement, aid: string | null,
+ *   cmp: CompareContext | null, openSession: ((session: unknown, note: any) => void) | null, r3d?: ReturnType<typeof createReview3d> } | null}
  */
 let shared = null;
+
+/** @typedef {import("../lib/review-compare.js").CompareContext} CompareContext */
 
 /** @param {{ id: number, name: string, login: string }} user */
 function sharedFor(user) {
@@ -100,9 +107,32 @@ function sharedFor(user) {
     can: (/** @type {string} */ cap) => (shared?.aid ? store.can(shared.aid, cap) : true),
     narrowAt: NARROW_AT,
     t: sightT,
+    // A note written in compare stores the comparison (FORMAT.md `compare`): its "Compare" button opens it again.
+    openCompareSession: (/** @type {unknown} */ session, /** @type {any} */ note) => shared?.openSession?.(session, note),
   });
-  shared = { userId: user.id, store, annot, light: h("div", { class: "light ct-review__light" }), aid: null };
+  shared = { userId: user.id, store, annot, cmpAnnot: createCompareAnnotator(store), light: h("div", { class: "light ct-review__light" }), aid: null, cmp: null, openSession: null };
   return shared;
+}
+
+/**
+ * Sight's second annotator, for the version compare (ADR-0111; Sight's index.html `cmpAnnot`): one per page like the
+ * first (it adds page listeners of its own), mounted on each compare's overlay. It draws on the compare's selected layer
+ * and writes that file's notes; a note stores the comparison on screen. The compare runs every clip on one clock, so
+ * the annotator stops and moves that clock, not a video element.
+ * @param {ReturnType<typeof createCorelineStore>} store
+ */
+function createCompareAnnotator(store) {
+  /** @type {any} */
+  const cmpAnnot = createAnnotator({
+    store,
+    getSetting: (/** @type {string} */ key) => readPersonal(SETTING_PREFIX + key),
+    putSetting: (/** @type {string} */ key, /** @type {string} */ value) => writePersonal(SETTING_PREFIX + key, value),
+    author: () => currentUser()?.name || currentUser()?.login || "",
+    narrowAt: NARROW_AT,
+    t: sightT,
+    ...compareAnnotatorHooks(() => shared?.cmp ?? null, store, () => cmpAnnot),
+  });
+  return cmpAnnot;
 }
 
 /** @returns {Record<string, any>} */
@@ -387,7 +417,26 @@ export class CtReview extends HTMLElement {
     if (sc) this.readAhead();
     if (asset.kind === "image" || asset.kind === "video") {
       compareBtn.hidden = false;
-      compareBtn.onclick = () => void this.openCompare({ type, id, field }, record, light, token);
+      compareBtn.onclick = () => void this.openCompare(target, record, light, token);
+      // A note written in compare (ADR-0111): the notes panel's "Compare" button opens that comparison again.
+      const openSession = (/** @type {unknown} */ session, /** @type {any} */ note) => {
+        if (token !== this.token) return;
+        const id = String(note?.id ?? "");
+        const found = id ? noteCompare([note], id) : null;
+        const s = found?.session ?? sessionOf(session);
+        if (s) void this.openCompare(target, record, light, token, { session: s, note: id || null, at: found?.at ?? null });
+      };
+      sh.openSession = openSession;
+      this.cleanups.push(() => {
+        if (sh.openSession === openSession) sh.openSession = null;
+      });
+      // "Open in review" on a note written in compare opens that comparison on the note's frame, the notes panel on it.
+      if (focus) {
+        void store.peekRows("asset", aid).then((rows) => {
+          const found = token === this.token ? noteCompare(rows, focus) : null;
+          if (found) void this.openCompare(target, record, light, token, { session: found.session, note: focus, at: found.at });
+        }, () => {});
+      }
     }
 
     // Live: rows changed elsewhere go to the annotator by id (rule 5).
@@ -602,20 +651,22 @@ export class CtReview extends HTMLElement {
   /**
    * Sight's version compare over the review frame (ADR-0043): this file beside another take of the same thing (the
    * newest take made before it that has a picture or a video, else the newest other take, else a neighbour in the
-   * screening), with up to 12 other takes and 12 screening items around it in "+ Add". View and synced playback only:
-   * notes are written per version on the review screen.
+   * screening), with up to 12 other takes and 12 screening items around it in "+ Add". Notes and drawings are made on
+   * the selected layer with Sight's second annotator and store the comparison (ADR-0111). With `stored`, the comparison
+   * a note was written in opens instead, on the note's frame, with the notes panel on that note.
    * @param {{ type: string, id: number, field: string }} target
    * @param {any} record the reviewed record (null when it could not be read)
    * @param {HTMLElement} frame the review frame the compare covers
    * @param {number} token
+   * @param {{ session: NonNullable<ReturnType<typeof sessionOf>>, note: string | null, at: number | null }} [stored]
    */
-  async openCompare(target, record, frame, token) {
+  async openCompare(target, record, frame, token, stored) {
     const user = currentUser();
     // One compare at a time: a second click while the first is being read does nothing.
     if (!user || this.compare || this.compareOpening) return;
     this.compareOpening = true;
     try {
-      await this.openCompareNow(user, target, record, frame, token);
+      await this.openCompareNow(user, target, record, frame, token, stored);
     } finally {
       this.compareOpening = false;
     }
@@ -627,9 +678,11 @@ export class CtReview extends HTMLElement {
    * @param {any} record
    * @param {HTMLElement} frame
    * @param {number} token
+   * @param {{ session: NonNullable<ReturnType<typeof sessionOf>>, note: string | null, at: number | null }} [stored]
    */
-  async openCompareNow(user, target, record, frame, token) {
-    const { store } = sharedFor(/** @type {any} */ (user));
+  async openCompareNow(user, target, record, frame, token, stored) {
+    const sh = sharedFor(/** @type {any} */ (user));
+    const { store, annot, cmpAnnot } = sh;
     const sc = this.screen;
     const media = this.viewer?.media;
     if (media instanceof HTMLMediaElement) media.pause();
@@ -643,11 +696,12 @@ export class CtReview extends HTMLElement {
     /** @type {Map<string, ReturnType<typeof compareAsset>>} */
     const assets = new Map([[aid, compareAsset(aid, store.file(aid), nameOf(target))]]);
     const extra = new Set();
-    /** Reads the reviews of these records and keeps the ones compare can show. @param {{ type: string, id: number }[]} refs */
-    const read = async (refs) => {
-      const ids = refs.map((r) => reviewAssetId({ type: r.type, id: r.id, field: target.field })).filter((x) => !assets.has(x));
+    /** Reads these reviews and keeps the ones compare can show. @param {string[]} aids */
+    const readAids = async (aids) => {
+      const ids = aids.filter((x) => !assets.has(x));
+      const refs = ids.map(parseAssetId).filter((r) => r !== null);
       // Names first (one query), so the layers and "+ Add" show records, not file names.
-      const unnamed = refs.filter((r) => r.type === target.type && !nameOf(r)).map((r) => r.id);
+      const unnamed = [...new Set(refs.filter((r) => r.type === target.type && !nameOf(r)).map((r) => r.id))];
       if (display && unnamed.length) {
         const res = await api("POST", "/query", { type: target.type, filter: { field: "id", op: "in", value: unnamed }, limit: unnamed.length }).catch(() => ({ records: [] }));
         for (const r of res.records ?? []) if (r.fields?.[display]) links.remember(target.type, r.id, String(r.fields[display]));
@@ -665,36 +719,65 @@ export class CtReview extends HTMLElement {
         }),
       );
     };
+    /** The reviews of these records' file field under review. @param {{ type: string, id: number }[]} refs */
+    const read = (refs) => readAids(refs.map((r) => reviewAssetId({ type: r.type, id: r.id, field: target.field })));
     const remember = (/** @type {any[]} */ rows) => {
       if (display) for (const r of rows) if (r.fields?.[display]) links.remember(target.type, r.id, String(r.fields[display]));
       return rows;
     };
     const subject = { type: target.type, id: target.id, fields: record?.fields ?? {}, createdAt: record?.createdAt };
     const sq = schema && record ? siblingsQuery(schema, subject) : null;
-    const oq = schema && record ? olderQuery(schema, subject, target.field) : null;
+    const oq = !stored && schema && record ? olderQuery(schema, subject, target.field) : null;
     const [siblings = [], older = []] = await Promise.all(
       [sq, oq].map(async (q) => (q ? remember((await api("POST", "/query", q).catch(() => ({ records: [] }))).records ?? []) : [])),
     );
     const list = sc ? nearby(target, sc.items.filter((x) => x.type === target.type)) : [];
-    // The first candidate with a picture or a video, read one by one (most often the first one is).
-    let partnerAid = null;
-    for (const ref of partnerCandidates(target, older, siblings, list)) {
-      await read([ref]);
-      const x = reviewAssetId({ ...ref, field: target.field });
-      if (assets.get(x)) {
-        partnerAid = x;
-        break;
+    /** @type {string[]} */
+    let ids = [aid];
+    let focusAid = aid;
+    if (stored) {
+      // A stored comparison: its files as they were, the ones this reader can no longer see left out (compare skips
+      // an asset it is not given). Opened on its selected layer, the note's file.
+      await readAids(stored.session.ids);
+      ids = stored.session.ids.filter((x) => assets.get(x));
+      focusAid = ids.includes(stored.session.sel) ? stored.session.sel : aid;
+    } else {
+      // The first candidate with a picture or a video, read one by one (most often the first one is).
+      for (const ref of partnerCandidates(target, older, siblings, list)) {
+        await read([ref]);
+        const x = reviewAssetId({ ...ref, field: target.field });
+        if (assets.get(x)) {
+          ids.push(x);
+          break;
+        }
+        if (token !== this.token) break;
       }
-      if (token !== this.token) break;
     }
     if (token !== this.token) return;
+    if (stored && ids.length < 2) {
+      showMessage(t("compare.sessionGone"));
+      return;
+    }
 
     const container = h("div", { class: "ct-compare" });
     frame.append(container);
     /** @type {() => void} */
     let stop = () => {};
+    // compare.js reads every layer's rows for its timeline marks; through peekRows that read does not move the review
+    // shots are stored with (the annotator's own file sets it).
+    const cmpStore = { ...store, loadRows: store.peekRows };
+    const an = compareAnnotating({
+      annot: cmpAnnot,
+      watch: (x, apply) => store.watch(x, apply),
+      onShared: (c) => {
+        if (c) sh.cmp = c;
+        else if (sh.cmp === an.ctx) sh.cmp = null;
+      },
+      onNoLayer: () => showMessage(t("compare.showLayer")),
+      hotkey,
+    });
     const cmp = createCompare({
-      store,
+      store: cmpStore,
       t: sightT,
       container,
       guides: false,
@@ -721,26 +804,41 @@ export class CtReview extends HTMLElement {
         else all[key] = turn;
         writePersonal(TURNS_KEY, JSON.stringify(all));
       },
+      // Annotating (ADR-0111), as Sight's own page wires it. No `showHelp`: Coreline has no "?" sheet for the
+      // compare, so compare.js shows neither the "?" button nor its "Hit ? for detailed controls" hint (Sight 0.160.1).
+      ...an.hooks,
       onClose: () => {
+        an.close();
         container.remove();
-        // compare.js reads each layer's rows through loadRows, which moves the store's open review: back to this one,
-        // so shots and imports go to the file on screen. The other takes' signed URLs are no longer re-read.
+        // compare.js and its annotator read other reviews, which moves the store's open review: back to this one, so
+        // shots and imports go to the file on screen. The other takes' signed URLs are no longer re-read.
         store.setCurrent(aid);
         for (const x of extra) if (x !== aid) store.release(x);
+        // Notes written here on the file on screen: its annotator reads them again.
+        if (an.ctx.used.has(aid) && this.mounted && sh.aid === aid) annot.reload?.();
         if (this.compare === cmp) this.compare = null;
         stop();
       },
     });
+    an.ctx.cmp = cmp;
     this.compare = cmp;
-    const ok = await cmp.open(partnerAid ? [aid, partnerAid] : [aid], aid);
+    const ok = await cmp.open(ids, focusAid, stored?.session);
     if (!ok) {
+      if (cmp.isOpen()) cmp.close();
+      an.close();
       container.remove();
       this.compare = null;
+      if (stored) showMessage(t("compare.sessionGone"));
       return;
     }
-    // Keys go to the compare while it is open, ahead of the review's own (Esc or K closes it).
+    // Keys go to the compare while it is open, ahead of the review's own (Esc or K closes it). Annotating, the
+    // annotator's keys come first (its help owns the keyboard); A draws, C opens the notes, Shift+H hides drawings.
     const onKey = (/** @type {KeyboardEvent} */ e) => {
-      if (!cmp.isOpen() || isTextEntry(e.target)) return;
+      if (!cmp.isOpen()) return;
+      const typing = isTextEntry(e.target);
+      if (an.onKey(e, typing)) return e.stopImmediatePropagation();
+      // The notes' text boxes and the screening's own boxes keep their keys.
+      if (typing) return;
       if (cmp.onKey(e)) e.preventDefault();
       e.stopImmediatePropagation();
     };
@@ -755,6 +853,17 @@ export class CtReview extends HTMLElement {
       if (i >= 0) this.cleanups.splice(i, 1);
     };
     this.cleanups.push(cleanup);
+    if (stored) {
+      // Clip offsets are in frames: the frame rate is read before landing on the note's frame.
+      await cmp.ready();
+      if (!cmp.isOpen() || this.compare !== cmp) return;
+      // The note's frame and the note belong to its file, the stored selected layer: not to another layer the compare
+      // fell back to when that file can no longer be read.
+      const sel = cmp.selectedId();
+      if (!sel || sel !== stored.session.sel) return;
+      if (stored.at !== null) cmp.seekLayer(sel, stored.at);
+      if (stored.note) void cmpAnnot.focusNote?.(stored.note, sel);
+    }
   }
 
   /**

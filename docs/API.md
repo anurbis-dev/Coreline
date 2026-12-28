@@ -325,7 +325,7 @@ Each review note is mirrored into a note record (the setting `review.noteMirror`
 |---|---|---|
 | `GET /api/review/note-mirror` | | `{ active, problem, config }`: whether the mirror runs, and why not |
 | `POST /api/review/:type/:id/:field/mirror` | | `{ seq, notes }`: every note of the review mirrored again (missing records made, owned fields rewritten); needs `write`; 409 when the mirror is off |
-| `GET /api/review-notes/:type/:id` | | `{ type, id, field, row, reply }`: the review a mirrored note comes from; 404 unless you see the note and the review |
+| `GET /api/review-notes/:type/:id` | | `{ type, id, field, row, reply, compare? }`: the review a mirrored note comes from; 404 unless you see the note and the review. A note written in the version compare (FORMAT.md `compare`, ADR-0111) adds `compare: { takes: [{ type, id, field }], at }`: the compared takes in layer order that you may see (two or more, else no `compare`) and the note's frame in seconds (null for a picture). CLI: `coreline review note TYPE ID` |
 
 ## Pipeline configuration and paths (ADR-0016)
 
@@ -439,8 +439,9 @@ Filters and role rules accept `{ "myProjects": true }` as the value of `in` / `n
 | `GET /api/notifications?unread=&reason=&before=&limit=` | | `{ notifications: [{ id, seq, at, read, reasons, op, type, recordId, display, project, actor, changes }], unread, nextBefore }`, newest first, as the reader may see them; `reason` (ADR-0062, the Inbox filters): `mention` (from `mention` rules), `direct` (from `link_added` rules: assigned, addressed, copied) or `following` (`follow` and `watch_field` rules), empty for all. Each notification keeps the categories of its reasons as they were when it was written, so changing or deleting a rule does not move old notifications; one with several reasons matches each. The rule key `follow` is reserved |
 | `GET /api/notifications/unread` | | `{ unread }` |
 | `POST /api/notifications/read` | `{ ids? , all? }` | `{ unread }` |
-| `GET /api/notification-rules` | | `{ rules: [{ key, label, kind, entityType, field, notify, values, enabled }], muted }` |
-| `PUT /api/notification-rules/:key` | `{ label, kind: link_added\|mention\|watch_field, entityType, field, notify?, values?, enabled? }` | rule; admin; checked against the schema |
+| `GET /api/notification-rules` | | `{ rules: [{ key, label, kind, entityType, field, notify, notifyGroups, values, enabled }], muted }` |
+| `PUT /api/notification-rules/:key` | `{ label, kind: link_added\|mention\|watch_field\|created, entityType, field?, notify?, notifyGroups?, values?, enabled? }` | rule; admin; checked against the schema. `created` has no field; `notify` holds recipient paths (`assignees`, `about:task.assignees`, `entity:shot.^entity:task.assignees`) and `notifyGroups` group keys, for watch_field and created (ADR-0109) |
+| `GET /api/notification-rules/:key/recipients?id=` | | `{ recipients: [{ id, login, name, reasons }], cut }`: who the rule would tell about that record now, after permissions and mutes; admin (ADR-0109) |
 | `DELETE /api/notification-rules/:key` | | 204; admin |
 | `PUT /api/me/notification-mutes` | `{ muted: [ruleKey or "follow"] }` | `{ muted }` |
 | `GET /api/follows` | | `{ follows: [{ type, id, display }] }` |
