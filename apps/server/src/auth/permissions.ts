@@ -517,6 +517,17 @@ export class PermissionService {
       const result = await fn(c);
       const left = await c.query("SELECT 1 FROM users u WHERE u.active AND user_is_admin(u.id) LIMIT 1");
       if (!left.rowCount) throw new PermissionError("at least one active administrator must remain");
+      // While single sign-on is required, a break-glass login must stay an active administrator with a password, or a
+      // provider outage would lock the studio out (ADR-0114).
+      const glass = await c.query(
+        `SELECT (SELECT value FROM settings WHERE key = 'auth.ssoRequired') = 'true'::jsonb AS required,
+                EXISTS (SELECT 1 FROM users u
+                         WHERE u.login IN (SELECT jsonb_array_elements_text(coalesce((SELECT value FROM settings WHERE key = 'auth.breakGlass'), '[]'::jsonb)))
+                           AND u.active AND u.kind = 'studio' AND u.password_hash IS NOT NULL AND user_is_admin(u.id)) AS kept`,
+      );
+      if (glass.rows[0]?.required === true && glass.rows[0]?.kept !== true) {
+        throw new PermissionError("single sign-on is required: at least one break-glass login must remain an active administrator with a password");
+      }
       await c.query("UPDATE permissions_version SET version = version + 1");
       return result;
     });

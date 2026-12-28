@@ -462,5 +462,15 @@ describe("Deck with the agent as its child", { skip: skipWithoutDb, concurrency:
     assert.equal(session.user.login, "cat");
     assert.equal((await whoami(server, session.apiKey)).user.login, "cat", "the stored key works without a second factor");
     await assert.rejects(() => openSession(server, "cat", "cat-password-1", null, String(enabled.recoveryCodes[0])), (error) => error instanceof ApiError && error.code === "wrong_code", "a recovery code works once");
+
+    // A studio that requires a second factor: an account without one sets it up in the browser first, and no key is made.
+    const admin = /** @type {{ token: string }} */ (await authService.login("admin", "admin-password"));
+    await authService.createUser({ login: "dan", name: "Dan", password: "dan-password-1" });
+    await api(server, admin.token, "PUT", "/api/admin/auth/policy", { twoFactor: "everyone" });
+    try {
+      await assert.rejects(() => openSession(server, "dan", "dan-password-1"), (error) => error instanceof ApiError && error.code === "two_factor_setup_required");
+    } finally {
+      await api(server, admin.token, "PUT", "/api/admin/auth/policy", { twoFactor: "optional" });
+    }
   });
 });

@@ -157,8 +157,12 @@ export function registerAuthRoutes(api: FastifyInstance, deps: ApiDeps, guards: 
       } catch (e) {
         // The password was right, so this is no failed attempt.
         if (e instanceof TemporaryPasswordExpiredError) return expired(reply, e);
-        // The studio signs in through its provider (ADR-0114); the password was not even looked at.
-        if (e instanceof SsoRequiredError) return reply.code(403).send({ error: { code: SSO_REQUIRED, message: e.message } });
+        // The studio signs in through its provider (ADR-0114). Counted as a failure for every login alike: a break-glass
+        // login with a wrong password gets this same answer, and its password must not be guessable without a limit.
+        if (e instanceof SsoRequiredError) {
+          limiter.fail(keys);
+          return reply.code(403).send({ error: { code: SSO_REQUIRED, message: e.message } });
+        }
         throw e;
       }
       if (!result) {

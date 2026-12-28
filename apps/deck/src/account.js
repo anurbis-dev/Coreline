@@ -122,7 +122,7 @@ export async function myProjects(server, apiKey) {
  */
 export async function openSession(serverInput, login, password, previous = null, code = "") {
   const server = normalizeServer(serverInput);
-  /** @typedef {{ token: string, user: { id: number, login: string, name: string }, passwordChangeRequired?: boolean }} Session */
+  /** @typedef {{ token: string, user: { id: number, login: string, name: string }, passwordChangeRequired?: boolean, twoFactorSetupRequired?: boolean }} Session */
   const answer = /** @type {Session | { twoFactorRequired: true, challenge: string }} */ (
     await api(server, null, "POST", "/api/auth/login", { login, password, returnToken: true })
   );
@@ -148,8 +148,17 @@ export async function openSession(serverInput, login, password, previous = null,
     await closeSession(server, session.token);
     throw new ApiError(403, PASSWORD_CHANGE_REQUIRED, "set a new password in the browser, then sign in again");
   }
+  if (session.twoFactorSetupRequired === true) {
+    // The studio requires a second factor the account has not set up (ADR-0114): like a forced password change, that
+    // happens in the browser, and the restricted session can create no key. A stored key is not reused either.
+    await closeSession(server, session.token);
+    throw new ApiError(403, TWO_FACTOR_SETUP_REQUIRED, "turn on two-step verification in the browser, then sign in again");
+  }
   return keyForSession(server, session, previous);
 }
+
+/** The server's answer when the studio requires a second factor the account has not set up (ADR-0114). */
+export const TWO_FACTOR_SETUP_REQUIRED = "two_factor_setup_required";
 
 /** Deck's own answer when the account has a second factor and the form must ask for a code (ADR-0114). */
 export const TWO_FACTOR_REQUIRED = "two_factor_required";

@@ -126,6 +126,8 @@ export const SESSION_DAYS = 30;
 /** How long a second-factor challenge waits for its code, and how many wrong codes it takes (ADR-0114). */
 export const CHALLENGE_MINUTES = 5;
 export const CHALLENGE_ATTEMPTS = 5;
+/** Minutes a session restricted to enrolling a second factor works before the person must sign in again. */
+export const SETUP_SESSION_MINUTES = 30;
 const LAST_SEEN_EVERY_MS = 5 * 60 * 1000;
 const USER_AGENT_MAX = 200;
 /** Temporary passwords: 16 characters from 31 that are hard to confuse (no 0/o, 1/l/i), in groups of four: ~79 bits. */
@@ -379,7 +381,12 @@ export class AuthService {
     const stored: string | null = row?.password_hash ?? null;
     // Always run one hash so an unknown login takes as long as a wrong password.
     const ok = await verifyPassword(password, stored ?? (await DUMMY_HASH_PROMISE));
-    if (!row || !stored || !ok || !row.active) return null;
+    if (!row || !stored || !ok || !row.active) {
+      // A break-glass login with a wrong password answers like every other login while SSO is required, so the answer
+      // never tells which logins are break-glass accounts.
+      if (settings["auth.ssoRequired"] && (!row || row.kind === "studio")) throw new SsoRequiredError();
+      return null;
+    }
     if (isExpired(row.password_expires_at)) throw new TemporaryPasswordExpiredError();
     if (row.totp_enabled_at) return { challenge: await this.createChallenge(Number(row.id), meta) };
     const user = rowToUser(row);
@@ -447,8 +454,11 @@ export class AuthService {
     if (token.startsWith("cts_")) {
       const r = await this.pool.query(
         `SELECT ${USER_COLUMNS}, s.id AS session_id, s.local AS session_local, s.method AS session_method, s.two_factor_setup, s.last_seen_at
-         FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = $1 AND s.expires_at > now() AND u.active`,
-        [hash],
+         FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = $1 AND s.expires_at > now() AND u.active
+           AND NOT (s.two_factor_setup AND u.totp_enabled_at IS NULL AND s.created_at < now() - make_interval(mins => $2))`,
+        // A session that may only enrol a second factor (ADR-0114) skips the password at enrolment, so it lasts minutes,
+        // not days; once the second factor is on it is an ordinary session with its full lifetime.
+        [hash, SETUP_SESSION_MINUTES],
       );
       const row = r.rows[0];
       if (!row) return null;

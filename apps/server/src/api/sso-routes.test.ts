@@ -243,7 +243,12 @@ describe("SSO and two-factor authentication", { skip: skipWithoutDb }, () => {
       assert.equal(reset.status, 200);
       assert.ok(reset.body.sessionsRevoked >= 1);
       assert.equal((await call(s.body.token, "GET", "/api/auth/me")).status, 401);
-      assert.equal((await signIn("eve", "eve-password-1")).body.twoFactorSetupRequired, true);
+      const again = await signIn("eve", "eve-password-1");
+      assert.equal(again.body.twoFactorSetupRequired, true);
+      // A session restricted to enrolment skips the password at enrolment, so it works for minutes only.
+      assert.equal((await call(again.body.token, "GET", "/api/auth/me")).status, 200);
+      await db.pool.query("UPDATE sessions SET created_at = now() - interval '31 minutes' WHERE user_id = $1 AND two_factor_setup", [ids.eve]);
+      assert.equal((await call(again.body.token, "GET", "/api/auth/me")).status, 401);
       assert.equal((await setPolicy({ twoFactor: "optional" })).status, 200);
     });
 
@@ -386,6 +391,11 @@ describe("SSO and two-factor authentication", { skip: skipWithoutDb }, () => {
       assert.equal((await call(sessionFrom(again)!, "GET", "/api/auth/me")).body.user.id, me.id);
       fake.person = { sub: "sub-out", email: "someone@gmail.test", email_verified: true };
       assert.equal(ssoError(await finish((await startSso("studio")).callback)), "domain_not_allowed");
+      // Nor is an existing account linked by an email outside the allowed domains.
+      await auth.createUser({ login: "hal", name: "Hal", email: "hal@gmail.test" });
+      fake.person = { sub: "sub-hal", email: "hal@gmail.test", email_verified: true };
+      assert.equal(ssoError(await finish((await startSso("studio")).callback)), "domain_not_allowed");
+      assert.equal((await db.pool.query("SELECT count(*)::int AS n FROM user_identities WHERE subject = 'sub-hal'")).rows[0].n, 0);
     });
 
     test("administrators link and unlink identities by subject; a deactivated account cannot sign in", async () => {
@@ -409,13 +419,23 @@ describe("SSO and two-factor authentication", { skip: skipWithoutDb }, () => {
       const ok = await setPolicy({ ssoRequired: true, breakGlass: ["root"] });
       assert.equal(ok.status, 200, JSON.stringify(ok.body));
       assert.deepEqual(ok.body.policy, { ssoRequired: true, breakGlass: ["root"], twoFactor: "optional", sessionDays: 30 });
-      for (const [login, pw] of [["bob", "bob-password-1"], ["bob", "wrong-password"], ["nobody", "whatever-pw"]]) {
+      // A break-glass login with a wrong password answers the same, so the answers do not tell break-glass logins apart.
+      for (const [login, pw] of [["bob", "bob-password-1"], ["bob", "wrong-password"], ["nobody", "whatever-pw"], ["root", "wrong-password"]]) {
         const r = await signIn(login!, pw!);
         assert.equal(r.status, 403, login);
         assert.equal(r.body.error.code, "sso_required");
       }
       assert.match((await signIn("root", "root-password-1")).body.token, /^cts_/);
       assert.equal((await call(null, "GET", "/api/auth/providers")).body.ssoRequired, true);
+      // The break-glass account cannot be deactivated, demoted or renamed away while SSO is required.
+      // Another administrator exists, so only the break-glass rule refuses these.
+      const ops = await auth.createUser({ login: "ops", name: "Ops", isAdmin: true });
+      const opsKey = (await auth.createApiKey(ops.id, "test")).token;
+      for (const change of [{ active: false }, { isAdmin: false }, { login: "root2" }]) {
+        const r = await call(opsKey, "PATCH", `/api/admin/users/${ids.root}`, change);
+        assert.equal(r.status, 403, `${JSON.stringify(change)} ${JSON.stringify(r.body)}`);
+        assert.match(r.body.error.message, /break-glass/);
+      }
       // The last enabled provider cannot be switched off or removed while SSO is required.
       assert.equal((await call(tokens.root!, "PATCH", "/api/admin/auth/providers/studio", { enabled: false })).body.error.code, "sso_required");
       assert.equal((await call(tokens.root!, "DELETE", "/api/admin/auth/providers/studio")).body.error.code, "sso_required");

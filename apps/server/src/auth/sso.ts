@@ -392,6 +392,9 @@ export class SsoService {
       return { userId: Number(linked.id), via: "identity" };
     }
     const domainOk = (email: string) => !p.domains.length || p.domains.includes(email.split("@").pop()!.toLowerCase());
+    // Allowed domains limit who is linked by email or created; a link that exists (made after this check, or by an
+    // administrator for a subject) keeps signing in.
+    if (p.email && p.emailVerified && !domainOk(p.email)) throw new SsoError(403, "domain_not_allowed", "this email domain may not sign in here");
     if (p.email && p.emailVerified) {
       const found = await inTransaction(this.pool, async (c) => {
         const r = await c.query(`SELECT u.id FROM users u WHERE lower(u.email) = lower($1) AND u.active AND u.kind = 'studio' FOR UPDATE`, [p.email]);

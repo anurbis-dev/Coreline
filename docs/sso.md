@@ -38,7 +38,7 @@ coreline auth providers check google     # fetches the discovery document and th
 | Client ID, client secret | From the app registration. The secret is write-only: it is never shown again, logged or journaled. Leave it empty for a public client (PKCE only). |
 | Scopes | Default `openid email profile`. |
 | Claim mapping | Which ID token claims carry the email, the display name and the preferred login (defaults `email`, `name`, `preferred_username`). |
-| Allowed email domains | Only these domains may sign in or be created (empty: any). |
+| Allowed email domains | Only these domains are linked by email or created (empty: any). An identity that is already linked keeps signing in; unlink it to stop that. |
 | Create accounts on first sign-in (JIT) | Off by default. When on, an unknown person with a verified email in an allowed domain gets an account with the groups below and no password. |
 | New users' groups, make new users administrators | Groups for JIT accounts. Roles are given through groups as usual. "Administrators" exists for a first setup; leave it off afterwards. |
 | Trust email without `email_verified` | For providers that never send `email_verified` (Entra ID). Only turn on for a provider whose emails you control. |

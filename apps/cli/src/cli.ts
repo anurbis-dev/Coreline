@@ -728,7 +728,7 @@ async function login(rest: string[], io: Io): Promise<unknown> {
   type SignedIn = { token: string; user: unknown; expiresAt: string; passwordChangeRequired?: boolean; twoFactorSetupRequired?: boolean };
   let res = (await api.call("POST", "/api/auth/login", { login: values.login, password, returnToken: true })) as SignedIn & { twoFactorRequired?: boolean; challenge?: string };
   if (res.twoFactorRequired) {
-    const code = values.code ?? lines[1]?.trim() ?? envVar(io.env, "TOTP");
+    const code = values.code || lines[1]?.trim() || envVar(io.env, "TOTP");
     const recoveryCode = values["recovery-code"];
     if (!code && !recoveryCode) throw new CliError(EXIT.auth, "this account has two-factor authentication: give --code CODE (or a second stdin line), or --recovery-code CODE");
     res = (await api.call("POST", "/api/auth/login/2fa", { challenge: res.challenge, ...(recoveryCode ? { recoveryCode } : { code }), returnToken: true })) as SignedIn;

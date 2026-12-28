@@ -108,7 +108,8 @@ export function registerSsoRoutes(api: FastifyInstance, deps: SsoDeps): void {
       const a = deps.signedIn(req);
       if (a.via !== "session") return sendErr(reply, 403, "forbidden", "enrol a second factor from a signed-in browser or the CLI, not with an API key");
       try {
-        // A session restricted to enrolment was started with the password minutes ago: it is not asked again.
+        // A session restricted to enrolment was started with the password at most SETUP_SESSION_MINUTES ago (it stops
+        // working after that): it is not asked again.
         const password = (req.body as { password?: string } | null)?.password ?? null;
         reply.header("cache-control", "no-store");
         return await deps.twoFactor.setup(a.user.id, password, { skipPassword: a.twoFactorSetupRequired });

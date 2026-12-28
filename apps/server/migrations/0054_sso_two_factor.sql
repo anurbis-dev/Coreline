@@ -36,6 +36,8 @@ CREATE INDEX auth_challenges_expiry ON auth_challenges (expires_at);
 
 -- How each session started: password, password_totp, password_recovery, sso, local.
 ALTER TABLE sessions ADD COLUMN method text NOT NULL DEFAULT 'password';
+-- Sessions from local sign-in (ADR-0029) keep their exemption from a forced password change.
+UPDATE sessions SET method = 'local' WHERE local;
 
 -- OpenID Connect providers. The client secret is sealed and never returned.
 CREATE TABLE identity_providers (
