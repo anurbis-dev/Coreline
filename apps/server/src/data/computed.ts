@@ -166,6 +166,7 @@ function conditions(f: ResolvedFilter): ResolvedCondition[] {
   if (f.kind === "condition") return [f];
   if (f.kind === "not") return conditions(f.child);
   if (f.kind === "related") return conditions(f.where);
+  if (f.kind === "reviewSource") return f.visible.flatMap((e) => (e.where ? conditions(e.where) : []));
   return f.children.flatMap(conditions);
 }
 
@@ -173,5 +174,6 @@ function conditionTypes(f: ResolvedFilter): string[] {
   if (f.kind === "condition") return f.steps.map((s) => s.to);
   if (f.kind === "not") return conditionTypes(f.child);
   if (f.kind === "related") return [f.type, ...conditionTypes(f.where)];
+  if (f.kind === "reviewSource") return f.visible.flatMap((e) => [e.type, ...(e.where ? conditionTypes(e.where) : [])]);
   return f.children.flatMap(conditionTypes);
 }

@@ -330,6 +330,7 @@ function conditions(f: ResolvedFilter): ResolvedCondition[] {
   if (f.kind === "condition") return [f];
   if (f.kind === "not") return conditions(f.child);
   if (f.kind === "related") return conditions(f.where);
+  if (f.kind === "reviewSource") return f.visible.flatMap((e) => (e.where ? conditions(e.where) : []));
   return f.children.flatMap(conditions);
 }
 

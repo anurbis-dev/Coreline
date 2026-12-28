@@ -42,11 +42,21 @@ export interface ResolvedRelated {
   count?: { op: CountOp; value: number };
   where: ResolvedFilter;
 }
+/**
+ * Server-made, never parsed from input (ADR-0110): the record mirrors no review note (ADR-0042), or mirrors one from a
+ * review the reader may see: on `field` of a record of `type` matching `where` (null: every record). Compiled to SQL
+ * through `review_note_links`; it cannot be evaluated in JavaScript.
+ */
+export interface ResolvedReviewSource {
+  kind: "reviewSource";
+  visible: ReadonlyArray<{ type: string; field: string; where: ResolvedFilter | null }>;
+}
 export type ResolvedFilter =
   | { kind: "and"; children: readonly ResolvedFilter[] }
   | { kind: "or"; children: readonly ResolvedFilter[] }
   | { kind: "not"; child: ResolvedFilter }
   | ResolvedRelated
+  | ResolvedReviewSource
   | ResolvedCondition;
 
 export interface FilterError {

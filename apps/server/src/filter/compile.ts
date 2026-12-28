@@ -6,7 +6,7 @@
 // A negated leaf is written `(leaf) IS NOT TRUE`, which is never NULL.
 
 import type { QuerySpec } from "../data/query-fields.ts";
-import { LIST_TYPES, NEGATIVE_OF, NUMBER_TYPES, isEntityRef, type CheckedFormula, type EntityRef, type FieldDef, type Operator, type ResolvedCondition, type ResolvedFilter, type ResolvedRelated } from "@coreline/shared";
+import { LIST_TYPES, NEGATIVE_OF, NUMBER_TYPES, isEntityRef, type CheckedFormula, type EntityRef, type FieldDef, type Operator, type ResolvedCondition, type ResolvedFilter, type ResolvedRelated, type ResolvedReviewSource } from "@coreline/shared";
 
 export type FieldStorage =
   | { kind: "json"; key: string }
@@ -103,6 +103,11 @@ export function compileFilter(filter: ResolvedFilter, storage: StorageResolver, 
         const sql = relatedSql(f, alias, guarded);
         return negate ? `(NOT ${sql})` : sql;
       }
+      case "reviewSource": {
+        // NOT EXISTS is never NULL, so a plain NOT is the exact complement.
+        const sql = reviewSourceSql(f, alias, type);
+        return negate ? `(NOT ${sql})` : sql;
+      }
       case "condition": {
         const positiveOp = NEGATIVE_OF[f.op];
         const op = positiveOp ?? f.op;
@@ -137,6 +142,24 @@ export function compileFilter(filter: ResolvedFilter, storage: StorageResolver, 
 
   function linkExprs(alias: string, owner: string, def: FieldDef): { id: string; type?: string } {
     return linkExpressions(storage, alias, owner, def);
+  }
+
+  /**
+   * The row at `alias` mirrors no review note, or one from a review the reader may see (ADR-0110). One probe of the
+   * link table's unique (note_type, note_id) index per row; only mirrored rows read further. A NULL from a condition
+   * on the reviewed record counts as not visible.
+   */
+  function reviewSourceSql(f: ResolvedReviewSource, alias: string, type: string): string {
+    const l = `l${++aliasCounter}`;
+    const v = `v${++aliasCounter}`;
+    const visible = f.visible.map((e) => {
+      const target = `${v}.record_type = ${param(e.type, "text")} AND ${v}.field = ${param(e.field, "text")}`;
+      if (!e.where) return `(${target})`;
+      const x = `x${++aliasCounter}`;
+      return `(${target} AND EXISTS (SELECT 1 FROM ${storage.table(e.type)} ${x} WHERE ${x}.id = ${v}.record_id AND ${node(e.where, false, x, e.type, false)}))`;
+    });
+    const hidden = visible.length ? ` AND (${visible.join(" OR ")}) IS NOT TRUE` : "";
+    return `(NOT EXISTS (SELECT 1 FROM review_note_links ${l} JOIN reviews ${v} ON ${v}.id = ${l}.review_id WHERE ${l}.note_type = ${param(type, "text")} AND ${l}.note_id = ${alias}.id${hidden}))`;
   }
 
   /**

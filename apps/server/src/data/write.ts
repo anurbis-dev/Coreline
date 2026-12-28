@@ -564,7 +564,8 @@ function updateRun(schema: LoadedSchema, ops: readonly WriteOp[], start: number,
 function readsOnlyItself(schema: LoadedSchema, typeKey: string, f: ResolvedFilter): boolean {
   if (f.kind === "and" || f.kind === "or") return f.children.every((c) => readsOnlyItself(schema, typeKey, c));
   if (f.kind === "not") return readsOnlyItself(schema, typeKey, f.child);
-  if (f.kind === "related") return false;
+  // Through other records, or through review_note_links (ADR-0110): checked in SQL.
+  if (f.kind === "related" || f.kind === "reviewSource") return false;
   return f.steps.length === 0 && schema.types.get(typeKey)?.fields.get(f.field.key)?.def.computed !== true;
 }
 
