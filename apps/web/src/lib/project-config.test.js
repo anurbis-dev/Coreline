@@ -2,6 +2,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   changedFields,
+  changesPaths,
+  dependentTemplates,
+  insertToken,
+  pathSchema,
+  publishUse,
+  templateTokens,
+  touchedTemplates,
   configDiff,
   entryOf,
   formOf,
@@ -195,4 +202,81 @@ test("a template preview on a record: its values over the samples, and the types
     { key: "project", label: "Project" },
     { key: "shot", label: "Shot" },
   ]);
+});
+
+test("editor help: tokens come from the configuration and the schema (ADR-0108)", () => {
+  const config = {
+    keys: { version: { type: "int", pad: 3 }, ext: { type: "str" }, gone: null },
+    templates: {
+      shot_root: { path: "{sequence.code}/{shot.code}", root: "projects", kind: "folder" },
+      comp: { path: "@shot_root/comp/{shot.code}_v{version}.{ext}", root: "projects" },
+      comp_render: { path: "@comp/render", root: "projects" },
+      other_root: { path: "x", root: "renders" },
+    },
+  };
+  const schema = {
+    entityTypes: [
+      {
+        key: "shot",
+        label: "Shot",
+        fields: [
+          { key: "code", label: "Code", type: "text" },
+          { key: "sequence", label: "Sequence", type: "entity" },
+          { key: "cut_in", label: "Cut in", type: "number" },
+          { key: "open_notes", label: "Open notes", type: "number", computed: true },
+          { key: "off_here", label: "Off", type: "text", enabled: false },
+        ],
+      },
+      { key: "level", label: "Level", fields: [{ key: "code", label: "Code", type: "text" }] },
+      { key: "hidden", label: "Hidden", enabled: false, fields: [] },
+    ],
+  };
+  const tokens = templateTokens(config, schema, { editing: "shot_root", root: "projects" });
+  assert.deepEqual(tokens.keys, [
+    { token: "{ext}", name: "ext", type: "str" },
+    { token: "{version}", name: "version", type: "int" },
+  ]);
+  assert.deepEqual(
+    tokens.types.map((t) => [t.key, t.fields.map((f) => f.token)]),
+    [
+      ["level", ["{level.id}", "{level.code}"]],
+      ["shot", ["{shot.id}", "{shot.code}", "{shot.cut_in}"]],
+    ],
+  );
+  // The edited template and those built on it would loop; another root's templates cannot be referenced.
+  assert.deepEqual(tokens.templates, []);
+  assert.deepEqual(
+    templateTokens(config, schema, { editing: null, root: "projects" }).templates.map((t) => t.token),
+    ["@comp/", "@comp_render/", "@shot_root/"],
+  );
+  assert.deepEqual(pathSchema(schema).shot.fields[1], { key: "sequence", type: "entity" });
+});
+
+test("editor help: a token goes in at the cursor, a reference at the start", () => {
+  assert.deepEqual(insertToken("comp/_v.exr", 5, 5, "{shot.code}"), { value: "comp/{shot.code}_v.exr", caret: 16 });
+  assert.deepEqual(insertToken("a/OLD/b", 2, 5, "{x}"), { value: "a/{x}/b", caret: 5 });
+  assert.deepEqual(insertToken("comp/{name}", 0, 0, "@shot_root/"), { value: "@shot_root/comp/{name}", caret: 11 });
+  assert.deepEqual(insertToken("@old/comp", 9, 9, "@shot_root/"), { value: "@shot_root/comp", caret: 11 });
+  assert.deepEqual(insertToken("", 4, 9, "{v}"), { value: "{v}", caret: 3 });
+});
+
+test("editor help: the templates a change touches and the publishes made with them", () => {
+  const config = {
+    templates: {
+      shot_root: { path: "{shot.code}", root: "projects" },
+      comp: { path: "@shot_root/comp/v{version}", root: "projects" },
+      comp_render: { path: "@comp/render", root: "projects" },
+      plate: { path: "plates/{shot.code}", root: "renders" },
+    },
+  };
+  assert.deepEqual(dependentTemplates(config.templates, "shot_root"), ["comp", "comp_render"]);
+  assert.deepEqual(touchedTemplates(config, { template: "comp" }), ["comp", "comp_render"]);
+  assert.deepEqual(touchedTemplates(config, { root: "renders" }), ["plate"]);
+  assert.deepEqual(touchedTemplates(config, { key: "version" }), ["comp", "comp_render"]);
+  assert.deepEqual(publishUse({ comp: 4, comp_render: 0, plate: 2 }, ["comp", "comp_render"]), { count: 4, templates: ["comp"] });
+  assert.deepEqual(publishUse(null, ["comp"]), { count: 0, templates: [] });
+  assert.equal(changesPaths({ path: "a", root: "r" }, { path: "a", root: "r" }), false);
+  assert.equal(changesPaths({ path: "a", root: "r" }, { path: "b", root: "r" }), true);
+  assert.equal(changesPaths({ path: "a", root: "r" }, undefined), true);
+  assert.equal(changesPaths(null, { path: "a", root: "r" }), false);
 });

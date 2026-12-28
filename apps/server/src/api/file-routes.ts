@@ -6,7 +6,8 @@ import type { Authenticated } from "../auth/auth.ts";
 import type { Access } from "../auth/permissions.ts";
 import { FileError, MAX_CHUNK, type FileService } from "../files/files.ts";
 import { ZipError } from "../files/zip.ts";
-import { cancelJob, listJobs, MAX_REGENERATE, MAX_REGENERATE_RECORDS, regenerate, type RegenerateInput } from "../files/regenerate.ts";
+import { cancelJob, listJobs, MAX_REGENERATE, MAX_REGENERATE_RECORDS, regenerate, setFileColorSpace, type RegenerateInput } from "../files/regenerate.ts";
+import { COLOR_SPACES } from "../files/color.ts";
 import { queryRecords } from "../data/query.ts";
 import type { LoadedSchema } from "../meta/meta.ts";
 
@@ -73,11 +74,21 @@ export function registerFileRoutes(api: FastifyInstance, ctx: Context): void {
     {
       schema: {
         params: { type: "object", properties: { id: UUID } },
-        body: { type: ["object", "null"], additionalProperties: false, properties: { sha256: { type: "string", pattern: "^[0-9a-fA-F]{64}$" } } },
+        body: {
+          type: ["object", "null"],
+          additionalProperties: false,
+          properties: {
+            sha256: { type: "string", pattern: "^[0-9a-fA-F]{64}$" },
+            // The file's input colour space and the project it is for (ADR-0106); both optional.
+            colorSpace: { type: ["string", "null"], enum: [...Object.keys(COLOR_SPACES), null] },
+            project: { type: ["integer", "null"], minimum: 1 },
+          },
+        },
       },
     },
     async (req) => {
-      const f = await files().completeUpload(ctx.signedIn(req).user.id, (req.params as { id: string }).id, (req.body as { sha256?: string } | null)?.sha256);
+      const b = (req.body ?? {}) as { sha256?: string; colorSpace?: string | null; project?: number | null };
+      const f = await files().completeUpload(ctx.signedIn(req).user.id, (req.params as { id: string }).id, b.sha256, { colorSpace: b.colorSpace ?? null, project: b.project ?? null });
       return files().describe(f.id);
     },
   );
@@ -118,6 +129,21 @@ export function registerFileRoutes(api: FastifyInstance, ctx: Context): void {
     async (req, reply) => {
       const result = await regenerate(ctx.pool, await ctx.schema(), await ctx.accessOf(req), files().mediaQueue, req.body as RegenerateInput);
       return reply.code(result.job ? 202 : 200).send(result);
+    },
+  );
+
+  // A file's own input colour space (ADR-0106); null goes back to the settings. Then its renditions are made again.
+  api.put(
+    "/files/:id/color-space",
+    {
+      schema: {
+        params: { type: "object", properties: { id: { type: "integer", minimum: 1 } } },
+        body: { type: "object", required: ["colorSpace"], additionalProperties: false, properties: { colorSpace: { type: ["string", "null"], enum: [...Object.keys(COLOR_SPACES), null] } } },
+      },
+    },
+    async (req) => {
+      const id = (req.params as { id: number }).id;
+      return setFileColorSpace(ctx.pool, await ctx.schema(), await ctx.accessOf(req), files().mediaQueue, id, (req.body as { colorSpace: string | null }).colorSpace);
     },
   );
 

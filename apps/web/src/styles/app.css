@@ -5071,6 +5071,15 @@ a.ct-button {
   min-width: 0;
 }
 
+/* Publishes made with the templates an edit touches (ADR-0108): a warning, not an error; the save is still allowed. */
+.ct-config__warning {
+  margin: 0;
+  padding: var(--ct-space-1) var(--ct-space-2);
+  font-size: var(--ct-text-sm);
+  border-left: 3px solid var(--ct-danger);
+  overflow-wrap: anywhere;
+}
+
 .ct-config__preview {
   display: grid;
   gap: var(--ct-space-1);

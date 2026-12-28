@@ -7,6 +7,7 @@ import type pg from "pg";
 import { findMember, isZip, memberType, openMember, readZipIndex, ZipError, type ZipMember } from "./zip.ts";
 import type { StorageRegistry } from "./storage.ts";
 import { loadSettings } from "../settings.ts";
+import { COLOR_SPACES, isColorSpace } from "./color.ts";
 import type { Picture, ScrubSprite } from "../data/columns.ts";
 
 export const MAX_CHUNK = 64 * 1024 ** 2;
@@ -71,6 +72,11 @@ export interface FileRow {
   processed_at: string | null;
   skipped: string | null;
   original_deleted_at: Date | null;
+  /** The file's own input colour space (ADR-0106), or null for the settings. */
+  color_space: string | null;
+  project_id: number | null;
+  /** What the worker applied: { space, view, display, warning? } (ADR-0106). */
+  color: Record<string, unknown> | null;
 }
 
 export interface RenditionRow {
@@ -194,7 +200,9 @@ export class FileService {
   }
 
   /** Checks size (and SHA-256 when given), creates the file, and queues it for processing. */
-  async completeUpload(userId: number, id: string, expectedSha256?: string): Promise<FileRow> {
+  async completeUpload(userId: number, id: string, expectedSha256?: string, options: { colorSpace?: string | null; project?: number | null } = {}): Promise<FileRow> {
+    if (options.colorSpace != null && !isColorSpace(options.colorSpace)) throw new FileError(400, `colorSpace must be one of ${Object.keys(COLOR_SPACES).join(", ")}`);
+    if (options.project != null && !Number.isSafeInteger(options.project)) throw new FileError(400, "project must be a project id");
     const u = await this.ownUpload(this.pool, userId, id);
     if (Number(u.received) !== Number(u.size)) throw new FileError(409, `upload has ${u.received} of ${u.size} bytes`, { received: Number(u.received) });
     const storage = this.staging(u.storage);
@@ -207,8 +215,8 @@ export class FileService {
     try {
       await client.query("BEGIN");
       const r = await client.query(
-        `INSERT INTO files (storage, key, name, size, mime, sha256, uploaded_by) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
-        [u.storage, u.key, u.name, u.size, u.mime, sha256, userId],
+        `INSERT INTO files (storage, key, name, size, mime, sha256, uploaded_by, color_space, project_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
+        [u.storage, u.key, u.name, u.size, u.mime, sha256, userId, options.colorSpace ?? null, options.project ?? null],
       );
       await client.query("DELETE FROM uploads WHERE id = $1", [id]);
       await client.query("COMMIT");
@@ -295,6 +303,9 @@ export class FileService {
       skipped: f.skipped,
       processedAt: f.processed_at ? new Date(f.processed_at).toISOString() : null,
       originalDeleted: f.original_deleted_at !== null,
+      // Colour management (ADR-0106): the file's own input space, and what its renditions were made with.
+      colorSpace: f.color_space,
+      color: f.color,
       urls: {
         ...(f.original_deleted_at ? {} : { original: url("original") }),
         ...Object.fromEntries(renditions.map((r) => [r.kind, url(r.kind)])),
