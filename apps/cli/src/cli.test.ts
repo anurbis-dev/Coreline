@@ -354,6 +354,20 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     // Cancelling (ADR-0072 amendment "cancel"; the flow itself is tested on the server with the real queue).
     assert.equal((await cli("admin", ["files", "jobs", "cancel", "5"])).code, EXIT.notFound);
     assert.equal((await cli("admin", ["files", "jobs", "cancel"])).code, EXIT.usage);
+    // Colour management (ADR-0106): the file's own colour space at upload and later.
+    const exrPath = join(dir, "plate.exr");
+    await writeFile(exrPath, randomBytes(100));
+    const exr = await ok("admin", ["upload", exrPath, "--color-space", "acescg", "--project", "1"]);
+    assert.equal(exr.colorSpace, "acescg");
+    assert.equal((await cli("admin", ["upload", exrPath, "--color-space", "p3"])).code, EXIT.invalid);
+    assert.equal((await ok("admin", ["files", "color-space", String(file.id), "logc3"])).changed, true);
+    assert.equal((await ok("admin", ["files", "show", String(file.id)])).colorSpace, "logc3");
+    assert.equal((await ok("admin", ["files", "color-space", String(file.id), "logc3"])).changed, false, "no change, no event");
+    assert.deepEqual(await ok("admin", ["files", "color-space", String(file.id), "--clear"]), { id: file.id, colorSpace: null, changed: true, regenerate: null });
+    assert.equal((await cli("admin", ["files", "color-space", String(file.id), "nope"])).code, EXIT.invalid);
+    assert.equal((await cli("admin", ["files", "color-space", String(file.id)])).code, EXIT.usage);
+    const events = (await ok("admin", ["journal", "--type", "_file", "--id", String(file.id)])).events;
+    assert.deepEqual(events.map((e: { changes: unknown }) => e.changes), [{ colorSpace: ["logc3", null] }, { colorSpace: [null, "logc3"] }]);
   });
 
   test("review get, export and import (ADR-0037)", async () => {

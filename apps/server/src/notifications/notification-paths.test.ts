@@ -228,11 +228,11 @@ describe("notification paths and groups (ADR-0109)", { skip: skipWithoutDb }, ()
     assert.equal((await call("admin", "GET", `/api/notification-rules/nope/recipients?id=${n!.id}`)).status, 404);
   });
 
-  test("migration 0048 keeps existing rules as they were", async () => {
+  test("migration 0049 keeps existing rules as they were", async () => {
     const dir = await mkdtemp(join(tmpdir(), "mig-"));
     const old = await createTestDb({ migrate: false });
     try {
-      for (const f of await readdir(MIGRATIONS_DIR)) if (f < "0048") await cp(join(MIGRATIONS_DIR, f), join(dir, f));
+      for (const f of await readdir(MIGRATIONS_DIR)) if (f < "0049") await cp(join(MIGRATIONS_DIR, f), join(dir, f));
       const c = await old.pool.connect();
       try {
         await migrate(c, dir);

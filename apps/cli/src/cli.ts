@@ -187,11 +187,14 @@ Review       review get TYPE ID FIELD | review export TYPE ID FIELD [--out FILE]
                                                        (a file field's review, ADR-0037; FILE is a Sight .srev package)
              review mirror TYPE ID FIELD | review note TYPE ID | review mirror-config
                                                        (review notes mirrored into note records, ADR-0042)
-Files        upload FILE [--attach TYPE:ID:FIELD --version N] [--wait]   (resumable, 8 MB chunks)
+Files        upload FILE [--attach TYPE:ID:FIELD --version N] [--wait] [--color-space S] [--project ID]
+                  (resumable, 8 MB chunks; the file's colour space and project for its previews, ADR-0106)
              files show ID | files limits | files members ID   (a .zip's members; ADR-0040)
              files regenerate ID... | --project P | --before DATE [--dry-run]   (previews again with the current media settings;
                   a project or a date: administrators; ADR-0072)   files jobs [ID]   (regenerate progress)
              files jobs cancel ID   (waiting files go back to their previous state; files being processed finish)
+             files color-space ID SPACE|--clear   (the file's own input colour space, then its previews again; ADR-0106;
+                  SPACE: lin_rec709, acescg, aces2065, lin_rec2020, acescct, logc3, srgb, rec709)
 Live         watch TYPE [--filter JSON] [--sort f,-g] [--aggregates JSON]   (JSON lines until Ctrl+C; --aggregates '{"paths":[...],"project":ID}' adds aggregates_stale, "project" for one project's)
 Admin        users list | users add LOGIN --name N [--email E] [--password-stdin] [--must-change] [--admin] [--person type:id]
              users update ID [--login L] [--name N] [--email E|none] [--active true|false] [--admin true|false] [--password-stdin] [--person type:id|none]
@@ -335,13 +338,20 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
     case "files": {
       const [sub, id] = rest;
       if (sub === "regenerate") return regenerateFiles(rest.slice(1), io);
+      if (sub === "color-space") {
+        const { values, positionals } = parse(rest.slice(1), { clear: { type: "boolean" } });
+        const usage = "files color-space ID SPACE|--clear";
+        const [fileId, space] = positionals;
+        if (!fileId || (values.clear ? space !== undefined : space === undefined)) throw new CliError(EXIT.usage, usage);
+        return (await client(io)).call("PUT", `/api/files/${int(fileId, "ID")}/color-space`, { colorSpace: values.clear ? null : space });
+      }
       if (sub === "jobs" && id === "cancel") {
         const [job] = need(rest.slice(2), 1, "files jobs cancel ID");
         return (await client(io)).call("POST", `/api/files/jobs/${int(job, "ID")}/cancel`);
       }
       if (sub === "jobs") return (await client(io)).call("GET", id ? `/api/files/jobs/${int(id, "ID")}` : "/api/files/jobs");
       if (sub === "limits") return (await client(io)).call("GET", "/api/uploads/limits");
-      if ((sub !== "show" && sub !== "members") || !id) throw new CliError(EXIT.usage, "files show ID | files limits | files members ID | files regenerate | files jobs [ID] | files jobs cancel ID");
+      if ((sub !== "show" && sub !== "members") || !id) throw new CliError(EXIT.usage, "files show ID | files limits | files members ID | files regenerate | files jobs [ID] | files jobs cancel ID | files color-space ID SPACE|--clear");
       const api = await client(io);
       const file = (await api.call("GET", `/api/files/${int(id, "ID")}`)) as { urls?: { zip?: string } };
       if (sub === "show") return file;
@@ -3180,10 +3190,21 @@ async function review(rest: string[], io: Io): Promise<unknown> {
 
 /** Chunked upload (ADR-0013): asks the server where to resume, so a rerun after a failure continues. */
 async function upload(rest: string[], io: Io): Promise<unknown> {
-  const { values, positionals } = parse(rest, { attach: { type: "string" }, version: { type: "string" }, wait: { type: "boolean" }, mime: { type: "string" } });
+  const { values, positionals } = parse(rest, {
+    attach: { type: "string" },
+    version: { type: "string" },
+    wait: { type: "boolean" },
+    mime: { type: "string" },
+    "color-space": { type: "string" },
+    project: { type: "string" },
+  });
   const [path] = need(positionals, 1, "upload FILE");
   const api = await client(io);
-  let file = await uploadPath(api, path, values.mime ?? guessMime(path));
+  const color = {
+    ...(values["color-space"] ? { colorSpace: values["color-space"] } : {}),
+    ...(values.project ? { project: int(values.project, "--project") } : {}),
+  };
+  let file = await uploadPath(api, path, values.mime ?? guessMime(path), color);
   while (values.wait && file.status === "processing") {
     await new Promise((r) => setTimeout(r, 1000));
     file = (await api.call("GET", `/api/files/${file.id}`)) as typeof file;
@@ -3197,7 +3218,7 @@ async function upload(rest: string[], io: Io): Promise<unknown> {
 }
 
 /** Uploads one file in resumable chunks and checks its SHA-256; returns the file. */
-async function uploadPath(api: Api, path: string, mime: string): Promise<{ id: number; status: string }> {
+async function uploadPath(api: Api, path: string, mime: string, color: { colorSpace?: string; project?: number } = {}): Promise<{ id: number; status: string }> {
   const { open, stat } = await import("node:fs/promises");
   const { basename } = await import("node:path");
   const { createHash } = await import("node:crypto");
@@ -3227,7 +3248,7 @@ async function uploadPath(api: Api, path: string, mime: string): Promise<{ id: n
   } finally {
     await handle.close();
   }
-  return (await api.call("POST", `/api/uploads/${created.id}/complete`, { sha256: hash.digest("hex") })) as { id: number; status: string };
+  return (await api.call("POST", `/api/uploads/${created.id}/complete`, { sha256: hash.digest("hex"), ...color })) as { id: number; status: string };
 }
 
 function guessMime(path: string): string {

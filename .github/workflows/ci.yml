@@ -97,5 +97,7 @@ jobs:
           S3_TEST_SECRET_ACCESS_KEY: coreline-ci-secret
       - run: python3 -m unittest discover -s integrations/blender/tests
       - run: python3 -m unittest discover -s integrations/common/tests
+      # The Python client library (ADR-0105) with the runner's own Python; `npm test` above also ran it against a live server.
+      - run: python3 -m unittest discover -s clients/python/tests
       - run: node --test integrations/common/client.test.js
       - run: npm run sync:integrations -- --check

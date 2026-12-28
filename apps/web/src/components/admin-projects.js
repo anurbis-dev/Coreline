@@ -4,13 +4,14 @@
 import { t } from "../i18n/index.js";
 import { api } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
-import { confirmAction, errorText, openForm } from "../lib/form.js";
+import { confirmAction, errorText, formRow, openForm } from "../lib/form.js";
 import { effectiveEnabled, fieldEffectiveEnabled, fieldSwitchState, fieldsPatch, nonMembers, sameRoles, switchState, switchableFields, typesPatch } from "../lib/project-settings.js";
 import { navigate } from "../lib/router.js";
 import { choicesOf, forgetSchema, loadSchema } from "../lib/schema.js";
 import { showUndo } from "../ui/toast.js";
 import { button, reload } from "./admin-schema.js";
 import { refreshProjects } from "./ct-topbar.js";
+import { PROJECT_COLOR_KEYS, projectColorPatch } from "../lib/color-settings.js";
 
 /**
  * @typedef {{ id: number, name: string }} Project
@@ -151,6 +152,7 @@ export async function renderProjectSettings(el, id) {
   const fields = h("section", { class: "ct-admin__block", "aria-label": t("admin.projectFields") }, loading());
   const members = h("section", { class: "ct-admin__block", "aria-label": t("admin.members") }, loading());
   const copy = h("section", { class: "ct-admin__block", "aria-label": t("admin.copySettings") });
+  const color = h("section", { class: "ct-admin__block", "aria-label": t("color.projectTitle") }, loading());
   const drawFields = () => reload(fields, () => renderFieldSwitches(fields, id));
   // The fields block lists the types the project uses, so it follows the type switches.
   const drawTypes = () => reload(types, () => renderTypeSwitches(types, id, drawFields));
@@ -162,11 +164,13 @@ export async function renderProjectSettings(el, id) {
     types,
     fields,
     members,
+    color,
     copy,
   );
   drawTypes();
   drawFields();
   drawMembers();
+  reload(color, () => renderColor(color, id));
   renderCopy(copy, project, projects, () => {
     drawTypes();
     drawFields();
@@ -485,6 +489,64 @@ function editRoles(id, member, roleOptions) {
 function roleFields(value, roleOptions) {
   if (roleOptions.length === 0) return [{ key: "note", label: t("admin.memberRoles"), type: "custom", element: h("p", { class: "ct-muted" }, t("admin.noRolesYet")), read: () => null }];
   return [{ key: "roles", label: t("admin.memberRoles"), hint: t("admin.memberRolesHint"), type: "checks", value, options: roleOptions }];
+}
+
+// --- Review colour (ADR-0106) ---------------------------------------------------------------------
+
+/**
+ * The project's overrides of the studio's colour settings for previews: each one the studio default or a value.
+ * @param {HTMLElement} el
+ * @param {number} id
+ */
+async function renderColor(el, id) {
+  const { settings } = /** @type {{ settings: Record<string, unknown> }} */ (await api("GET", "/settings"));
+  const stored = /** @type {Record<string, Record<string, string>>} */ (settings['media.projectColor'] ?? {});
+  const own = stored[String(id)] ?? {};
+  const status = h("p", { class: "ct-muted", role: "status" });
+  const error = h("p", { class: "ct-form__error", role: "alert" });
+  /** @type {Record<string, HTMLSelectElement>} */
+  const selects = {};
+  const rows = PROJECT_COLOR_KEYS.map(({ key, studio, label, options }) => {
+    const studioValue = String(settings[studio] ?? "");
+    const studioLabel = options.find((o) => o.value === studioValue)?.label;
+    const select = h(
+      "select",
+      { class: "ct-input", "aria-label": t(label) },
+      h("option", { value: "", selected: !own[key] }, t("color.studioDefault", { value: studioLabel ? t(studioLabel) : studioValue })),
+      ...options.map((o) => h("option", { value: o.value, selected: own[key] === o.value }, t(o.label))),
+    );
+    selects[key] = /** @type {HTMLSelectElement} */ (select);
+    const selectId = `project-color-${key}`;
+    select.id = selectId;
+    return formRow(t(label), select, { id: selectId });
+  });
+  const save = button(t("form.save"), () => void store());
+  const store = async () => {
+    const b = /** @type {HTMLButtonElement} */ (save);
+    b.disabled = true;
+    error.textContent = "";
+    status.textContent = t("color.projectSaving");
+    try {
+      const choice = Object.fromEntries(Object.entries(selects).map(([k, s]) => [k, s.value]));
+      // Read again just before writing: another project's overrides may have changed since the page opened.
+      const fresh = /** @type {{ settings: Record<string, unknown> }} */ (await api("GET", "/settings")).settings['media.projectColor'];
+      await api("PATCH", "/settings", { 'media.projectColor': projectColorPatch(fresh, id, choice) });
+      status.textContent = t("color.projectSaved");
+    } catch (err) {
+      status.textContent = "";
+      error.textContent = errorText(err);
+    } finally {
+      b.disabled = false;
+    }
+  };
+  render(
+    el,
+    h("div", { class: "ct-admin__bar" }, h("h3", { class: "ct-admin__subtitle" }, t("color.projectTitle")), save),
+    h("p", { class: "ct-muted" }, t("color.projectIntro")),
+    h("div", { class: "ct-form" }, ...rows),
+    status,
+    error,
+  );
 }
 
 // --- Copy settings -------------------------------------------------------------------------------

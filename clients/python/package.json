@@ -1,0 +1,14 @@
+{
+  "name": "@coreline/python-client",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Runs the Python client's tests (ADR-0105); the library itself is clients/python/coreline_api",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test --test-timeout=300000 \"*.test.ts\""
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0"
+  }
+}

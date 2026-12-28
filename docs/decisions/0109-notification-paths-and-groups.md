@@ -73,7 +73,7 @@ One notification per person and event (`UNIQUE (user_id, seq)`): a person reache
 
 ### Storage, API, CLI
 
-- Migration 0048: `field` nullable, `kind` accepts `created`, `notify_groups text[] NOT NULL DEFAULT '{}'`, and a check that only `created` has no field. Additive; existing rows are unchanged.
+- Migration 0049: `field` nullable, `kind` accepts `created`, `notify_groups text[] NOT NULL DEFAULT '{}'`, and a check that only `created` has no field. Additive; existing rows are unchanged.
 - `PUT /api/notification-rules/:key` takes `notifyGroups` and path strings in `notify`; `field` is omitted for `created`. Rules are journaled as before (`_notification_rule`).
 - `GET /api/notification-rules/:key/recipients?id=` (admin): who the rule would tell about that record of its type now, as if it had just been created or changed (the actor rule and `values` are not applied), after permissions and mutes, with the reasons and whether a path was cut. CLI: `coreline notifications rule-recipients KEY RECORD_ID`.
 - Starter template: `note_on_my_task` (`created` on `note`, `about:task.assignees`). The template applies only on a new server's first start, so existing servers are unchanged; they can import the rule (`coreline notifications import-rules`).
