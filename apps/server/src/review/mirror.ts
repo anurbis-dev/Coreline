@@ -483,21 +483,60 @@ export async function remirrorReview(pool: pg.Pool, schema: LoadedSchema, access
   }
 }
 
-/** The review a mirrored note comes from, if the user may see both; 404 otherwise. */
+/** The most takes a stored comparison names (ADR-0111): the file, 12 other takes and 12 screening items. */
+const MAX_COMPARE = 25;
+const ASSET_ID = /^([a-z][a-z0-9_]{0,39})\/([1-9][0-9]{0,15})\/([a-z][a-z0-9_]{0,39})$/;
+
+/**
+ * The takes a note written in Sight's version compare names (FORMAT.md `compare.ids`, Coreline asset ids
+ * `type/id/field`), each once, in layer order, without the ones this user cannot see; null when fewer than two remain.
+ */
+async function compareOf(
+  pool: pg.Pool,
+  schema: LoadedSchema,
+  access: Access,
+  data: Record<string, unknown>,
+): Promise<{ takes: Target[]; at: number | null } | null> {
+  const c = data.compare;
+  if (!isObj(c) || !Array.isArray(c.ids)) return null;
+  const refs: Target[] = [];
+  for (const x of c.ids) {
+    const m = typeof x === "string" ? ASSET_ID.exec(x) : null;
+    if (!m || refs.length >= MAX_COMPARE) continue;
+    const t = { type: m[1]!, id: Number(m[2]), field: m[3]! };
+    if (Number.isSafeInteger(t.id) && !refs.some((r) => r.type === t.type && r.id === t.id && r.field === t.field)) refs.push(t);
+  }
+  if (refs.length < 2) return null;
+  const seen = await Promise.all(refs.map((t) => resolveTarget(pool, schema, access, t, "read").then(() => true, (e) => {
+    if (e instanceof ReviewError) return false;
+    throw e;
+  })));
+  const takes = refs.filter((_, i) => seen[i]);
+  if (takes.length < 2) return null;
+  const ctx = isObj(data.ctx) ? data.ctx : null;
+  const at = ctx && typeof ctx.t === "number" && Number.isFinite(ctx.t) && ctx.t >= 0 ? ctx.t : null;
+  return { takes, at };
+}
+
+/**
+ * The review a mirrored note comes from, if the user may see both; 404 otherwise. A note written in the version compare
+ * also gives the comparison's takes the user can see and the note's frame (`compare`, ADR-0111).
+ */
 export async function noteSource(
   pool: pg.Pool,
   schema: LoadedSchema,
   access: Access,
   noteType: string,
   noteId: number,
-): Promise<{ type: string; id: number; field: string; row: string; reply: string | null }> {
+): Promise<{ type: string; id: number; field: string; row: string; reply: string | null; compare?: { takes: Target[]; at: number | null } }> {
   const notFound = () => new ReviewError(404, `${noteType} ${noteId} is not a mirrored review note`);
   if (!access.schema.types.has(noteType) || access.rows(noteType, "view") === "deny") throw notFound();
   const seen = await queryRecords(pool, schema, { type: noteType, filter: { field: "id", op: "is", value: noteId }, limit: 1 }, access);
   if (!seen.records.length) throw notFound();
   const r = (
     await pool.query(
-      `SELECT l.row_id, l.reply_id, v.record_type, v.record_id, v.field FROM review_note_links l JOIN reviews v ON v.id = l.review_id
+      `SELECT l.row_id, l.reply_id, v.record_type, v.record_id, v.field, r.data FROM review_note_links l JOIN reviews v ON v.id = l.review_id
+       LEFT JOIN review_rows r ON r.review_id = l.review_id AND r.id = l.row_id AND r.kind = 'note'
        WHERE l.note_type = $1 AND l.note_id = $2`,
       [noteType, noteId],
     )
@@ -507,5 +546,6 @@ export async function noteSource(
   await resolveTarget(pool, schema, access, target, "read").catch((e) => {
     throw e instanceof ReviewError ? notFound() : e;
   });
-  return { ...target, row: r.row_id, reply: r.reply_id || null };
+  const compare = isObj(r.data) ? await compareOf(pool, schema, access, r.data) : null;
+  return { ...target, row: r.row_id, reply: r.reply_id || null, ...(compare ? { compare } : {}) };
 }

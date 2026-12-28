@@ -455,6 +455,8 @@
   "notes.setStatus": "and set: {status}",
   "notes.send": "Send reply",
   "notes.openReview": "Open in review",
+  "notes.openCompare": "Open in compare",
+  "notes.fromCompare": "Written in compare: {takes}",
   "admin.notifications": "Notifications",
   "admin.feeds": "Activity feeds",
   "admin.typeFeed": "Activity feed of this type →",
@@ -1508,6 +1510,8 @@
   "screen.empty": "The list is empty.",
   "screen.noMedia": "The records of this list have no file field to play.",
   "compare.open": "Compare",
+  "compare.sessionGone": "This comparison cannot be opened: fewer than two of its takes can be shown",
+  "compare.showLayer": "Show the selected layer to draw on it",
   "compare.openTitle": "Compare with another take: side by side, wipe or A / B, in sync",
   "nav.more": "More",
   "nav.switchProject": "Switch project",
@@ -2615,8 +2619,8 @@
     "other": "{count} files have no original any more (deleted after processing), so their previews cannot be made again."
   },
   "regenerate.skippedNotMedia": {
-    "one": "{count} file is neither a video nor an image and has no previews.",
-    "other": "{count} files are neither videos nor images and have no previews."
+    "one": "{count} file is not a video, an image or a 3D model and has no previews.",
+    "other": "{count} files are not videos, images or 3D models and have no previews."
   },
   "regenerate.skippedNotAllowed": {
     "one": "{count} record is left out: you may not change its files.",

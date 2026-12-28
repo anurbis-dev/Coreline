@@ -43,6 +43,11 @@ interface Subscription {
   /** Filter or row condition goes through links: membership is decided in SQL, and linked types are watched. */
   viaSql: boolean;
   dependsOn: Set<string>;
+  /**
+   * Reviewed types whose records decide, by a condition on themselves, whether the reader sees notes mirrored from
+   * their reviews (ADR-0110). A change of such a record re-checks only the notes mirrored from its reviews.
+   */
+  reviewTypes: Set<string>;
   /** Whether the view asked for linked columns: its own records' changes can change them too (a thumbnail field). */
   columns: boolean;
   /** Types whose changes can change the view's linked columns (ADR-0020). */
@@ -430,11 +435,13 @@ export class RealtimeHub {
       if (filter) for (const t of filterComputedTypes(schema, conn.access, filter)) aggregateTypes.add(t);
       for (const f of view.fields.values()) if (f.def.computed) for (const t of computedFieldTypes(schema, conn.access, type, f.def.key)) aggregateTypes.add(t);
     }
-    const types = new Set([type, ...dependsOn, ...columnTypes, ...sortTypes, ...queryTypes, ...queryViewTypes, ...(aggregateTypes ?? [])]);
+    const reviewTypes = rows === "deny" || rows === null ? new Set<string>() : reviewSourceTypes(rows);
+    const types = new Set([type, ...dependsOn, ...reviewTypes, ...columnTypes, ...sortTypes, ...queryTypes, ...queryViewTypes, ...(aggregateTypes ?? [])]);
     // A record's computed field values are not in it, so a filter naming one is judged in SQL, never in memory; the
     // record's own row-local formulas are stamped into it (ADR-0093), so a filter on them is judged in memory.
     const usesQuery = filter !== null && filterComputedTypes(schema, conn.access, filter, { rowLocal: false }).size > 0;
-    const sub: Subscription = { sub: subId, type, filterInput, sort, filter, viaSql: dependsOn.size > 0 || usesQuery, dependsOn, columns: columns !== undefined, columnTypes, types, sortTypes, queryTypes, formulaOwn, queryViewTypes, requery: { last: 0, timer: null }, timeZone, aggregateTypes, aggregateProject, throttle: new Map(), ids: new Set(), fromSeq: 0 };
+    const sql = dependsOn.size > 0 || usesQuery || (rows !== "deny" && rows !== null && hasReviewSource(rows));
+    const sub: Subscription = { sub: subId, type, filterInput, sort, filter, viaSql: sql, dependsOn, reviewTypes, columns: columns !== undefined, columnTypes, types, sortTypes, queryTypes, formulaOwn, queryViewTypes, requery: { last: 0, timer: null }, timeZone, aggregateTypes, aggregateProject, throttle: new Map(), ids: new Set(), fromSeq: 0 };
 
     // The id list and the journal position come from one snapshot, so they agree exactly (ADR-0010).
     const client = await this.deps.pool.connect();
@@ -669,6 +676,14 @@ export class RealtimeHub {
     }
 
     const reviews: ReviewBatchCache = { lastSeq, schema, written: new Set(), ids: new Map(), visible: new Map(), messages: new Map() };
+    // Per note type, the notes mirrored from reviews of the batch's changed records (ADR-0110), read once per batch
+    // and only when a subscription needs them.
+    const mirroredCache = new Map<string, Promise<Array<{ type: string; seq: number; note: number }>>>();
+    const mirroredOf = (noteType: string) => {
+      let p = mirroredCache.get(noteType);
+      if (!p) mirroredCache.set(noteType, (p = this.mirroredNotes(noteType, byType)));
+      return p;
+    };
     for (const e of events) if (e.entity_type === REVIEW_EVENT) reviews.written.add(e.entity_id);
 
     for (const conn of this.conns) {
@@ -693,10 +708,12 @@ export class RealtimeHub {
         const own = (byType.get(sub.type) ?? []).filter((x) => x.seq > sub.fromSeq).map((x) => x.id);
         const wasInView = sub.aggregateTypes ? new Set(own.filter((id) => sub.ids.has(id))) : null;
         const linkedChanged = [...sub.dependsOn].some((t) => (byType.get(t) ?? []).some((x) => x.seq > sub.fromSeq));
+        // Notes mirrored from reviews of reviewed records that changed (ADR-0110): their visibility may have moved.
+        const mirrored = sub.reviewTypes.size && !linkedChanged ? (await mirroredOf(sub.type)).filter((x) => sub.reviewTypes.has(x.type) && x.seq > sub.fromSeq).map((x) => x.note) : [];
         if (linkedChanged) {
           changes.push(...(await this.recomputeView(conn, sub, schema)));
-        } else if (own.length) {
-          const ids = [...new Set(own)];
+        } else if (own.length || mirrored.length) {
+          const ids = [...new Set([...own, ...mirrored])];
           if (sub.viaSql) changes.push(...(await this.refreshMembership(conn, sub, schema, ids)));
           else changes.push(...this.evaluateInMemory(conn, sub, schema, ids, records.get(sub.type) ?? new Map()));
         }
@@ -884,6 +901,30 @@ export class RealtimeHub {
       }
     }
     return changes;
+  }
+
+  /** Notes of a type mirrored from reviews of the given changed records, with the seq of the record's change. */
+  private async mirroredNotes(noteType: string, byType: Map<string, Array<{ seq: number; id: number }>>): Promise<Array<{ type: string; seq: number; note: number }>> {
+    const types: string[] = [];
+    const ids: number[] = [];
+    const seqs: number[] = [];
+    for (const [t, list] of byType) {
+      if (t.startsWith("_")) continue;
+      for (const x of list) {
+        types.push(t);
+        ids.push(x.id);
+        seqs.push(x.seq);
+      }
+    }
+    if (!ids.length) return [];
+    const r = await this.deps.pool.query(
+      `SELECT c.type, max(c.seq) AS seq, l.note_id FROM unnest($2::text[], $3::bigint[], $4::bigint[]) AS c(type, id, seq)
+       JOIN reviews v ON v.record_type = c.type AND v.record_id = c.id
+       JOIN review_note_links l ON l.review_id = v.id AND l.note_type = $1
+       GROUP BY c.type, l.note_id`,
+      [noteType, types, ids, seqs],
+    );
+    return r.rows.map((x) => ({ type: x.type as string, seq: Number(x.seq), note: Number(x.note_id) }));
   }
 
   /** Membership of some records decided in SQL (filters through links). */
@@ -1089,5 +1130,30 @@ function collectPathTypes(f: ResolvedFilter, out: Set<string>): void {
   else if (f.kind === "related") {
     out.add(f.type);
     collectPathTypes(f.where, out);
+  } else if (f.kind === "reviewSource") {
+    // ADR-0110: types the reviewed records' conditions go through. The reviewed types themselves are watched apart
+    // (reviewSourceTypes): a change there re-checks only the notes mirrored from that record's reviews.
+    for (const e of f.visible) if (e.where) collectPathTypes(e.where, out);
   } else for (const c of f.children) collectPathTypes(c, out);
+}
+
+/** Whether a row condition holds a review source node (ADR-0110), which only SQL can evaluate. */
+function hasReviewSource(f: ResolvedFilter): boolean {
+  if (f.kind === "reviewSource") return true;
+  if (f.kind === "and" || f.kind === "or") return f.children.some(hasReviewSource);
+  if (f.kind === "not") return hasReviewSource(f.child);
+  return false;
+}
+
+/** The reviewed types whose own fields a review source node's conditions read (ADR-0110). */
+function reviewSourceTypes(f: ResolvedFilter): Set<string> {
+  const out = new Set<string>();
+  const walk = (x: ResolvedFilter): void => {
+    if (x.kind === "reviewSource") {
+      for (const e of x.visible) if (e.where) out.add(e.type);
+    } else if (x.kind === "and" || x.kind === "or") x.children.forEach(walk);
+    else if (x.kind === "not") walk(x.child);
+  };
+  walk(f);
+  return out;
 }

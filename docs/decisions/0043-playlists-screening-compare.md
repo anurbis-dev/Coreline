@@ -105,3 +105,7 @@ coreline links TYPE ID FIELD --remove REF...
 - A list has no per-item data (an in / out override per version in one playlist). If that is asked for, an item becomes a record of its own (option 1) with an ADR of its own.
 - The screening screen is the review screen: anything added to the review (3D, pictures, notes mirror) works in screening too.
 - Measured against the budgets: a step reads one review (cached when read ahead) and sends no list request; the list is one record read plus its live view.
+
+## Amendment (2026-12-28): notes in the compare
+
+The compare is no longer view-only: notes and drawings are made there with Sight's second annotator and store the comparison (FORMAT.md `compare`). See ADR-0111.

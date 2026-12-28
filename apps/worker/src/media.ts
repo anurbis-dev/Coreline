@@ -3,9 +3,10 @@
 import { spawn } from "node:child_process";
 import { setPriority } from "node:os";
 import { createReadStream } from "node:fs";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, open, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type pg from "pg";
 import type { StorageRegistry } from "../../server/src/files/storage.ts";
 import { loadSettings } from "../../server/src/settings.ts";
@@ -14,6 +15,8 @@ import { trashLater } from "../../server/src/files/files.ts";
 import { cinespaceLut, describePlan, isProjectColor, resolveColor, type ColorPlan } from "../../server/src/files/color.ts";
 import { projectOfFile } from "../../server/src/files/regenerate.ts";
 import { MetaService, type LoadedSchema } from "../../server/src/meta/meta.ts";
+import { extOf, isModelFile, pickMainModel } from "../../server/src/files/model3d.ts";
+import { readZipIndex } from "../../server/src/files/zip.ts";
 
 export const IMAGE_WEB_MAX = 2048;
 export const IMAGE_THUMB_MAX = 480;
@@ -38,6 +41,12 @@ export interface Probe {
   /** Whether the pixels carry alpha (`rgba`, `gbrapf32le`, `yuva420p`, ...). */
   alpha?: boolean;
 }
+
+/**
+ * A failure that trying again will not fix (ADR-0112: a 3D file the renderer cannot draw). The worker marks the file
+ * failed with the reason and does not retry; the file itself stays usable.
+ */
+export class FinalError extends Error {}
 
 export interface Rendition {
   kind: string;
@@ -365,6 +374,107 @@ export async function makeImageRenditions(input: string, dir: string, p: Probe, 
   return out;
 }
 
+/** A 3D file's poster and thumbnail sizes (ADR-0112); the model is drawn at twice the poster's size and scaled down. */
+export const MODEL_POSTER = { width: 1280, height: 720 } as const;
+export const MODEL_THUMB = { width: 480, height: 270 } as const;
+const MODEL_SUPERSAMPLE = 2;
+/** The renderer process's limits: a model it cannot draw in this time or memory gets no poster. */
+export const MODEL_RENDER_TIMEOUT_MS = 180_000;
+const MODEL_RENDER_HEAP_MB = 3072;
+const RENDER_SCRIPT = fileURLToPath(new URL("./render3d.ts", import.meta.url));
+
+/** What the renderer process answered: drawn with its stats, or nothing to draw and why. */
+export type ModelRender = { drawn: true; triangles: number; points: number; coverage: number } | { drawn: false; reason: string };
+
+/**
+ * Runs the renderer process (render3d.ts) on a 3D file: raw RGB at `width` × `height` into `output`. Rejects with a
+ * FinalError carrying the renderer's own message when the file cannot be drawn, in time or at all.
+ */
+export function renderModel(input: string, name: string, output: string, width: number, height: number, timeoutMs = MODEL_RENDER_TIMEOUT_MS): Promise<ModelRender> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [`--max-old-space-size=${MODEL_RENDER_HEAP_MB}`, RENDER_SCRIPT, input, name, output, String(width), String(height)], { stdio: ["ignore", "pipe", "pipe"] });
+    try {
+      if (child.pid) setPriority(child.pid, 10);
+    } catch {
+      // Not permitted on some systems.
+    }
+    let out = "";
+    let err = "";
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGKILL");
+    }, timeoutMs);
+    child.stdout.on("data", (d) => (out = (out + d).slice(-4000)));
+    child.stderr.on("data", (d) => (err = (err + d).slice(-4000)));
+    child.on("error", (e) => {
+      clearTimeout(timer);
+      reject(new Error(`the 3D renderer could not start: ${e.message}`));
+    });
+    child.on("close", (code, signal) => {
+      clearTimeout(timer);
+      // A timeout or a kill (the memory limit, an OOM killer under load) may pass: pg-boss tries again.
+      if (timedOut) return reject(new Error(`3D preview: the model took longer than ${Math.round(timeoutMs / 1000)} s to draw`));
+      if (signal) return reject(new Error(`3D preview: the renderer was stopped (${signal})`));
+      const last = out.trim().split("\n").pop() ?? "";
+      if (code === 0) {
+        try {
+          return resolve(JSON.parse(last) as ModelRender);
+        } catch {
+          return reject(new Error(`the 3D renderer answered nothing readable: ${last.slice(0, 200)}`));
+        }
+      }
+      // The model's own failure (unreadable, too large, nothing to draw) is the last line it wrote: final.
+      const why = (err.trim().split("\n").filter((l) => l && !/^\s*at /.test(l)).pop() ?? `exit ${code}`).replace(/^THREE\.\w+:\s*/, "");
+      reject(new FinalError(`3D preview: ${why}`.slice(0, 500)));
+    });
+  });
+}
+
+/**
+ * Whether a local .zip holds a model, as the review screen would open it (ADR-0040). An archive the reader refuses
+ * (too many entries, broken) is not one: it is kept as a plain file.
+ */
+export async function archiveHasModel(path: string, name: string): Promise<boolean> {
+  const fh = await open(path, "r");
+  try {
+    const size = (await fh.stat()).size;
+    const members = await readZipIndex(async (start, end) => {
+      const b = Buffer.alloc(end - start + 1);
+      const { bytesRead } = await fh.read(b, 0, b.length, start);
+      return b.subarray(0, bytesRead);
+    }, size);
+    return pickMainModel(members, name) !== null;
+  } catch {
+    return false;
+  } finally {
+    await fh.close();
+  }
+}
+
+/**
+ * A 3D file's renditions (ADR-0112): a poster (the large picture) and a thumbnail, both WebP, drawn from the same
+ * still. None for a file the renderer does not draw (Gaussian splats, an archive without a model): it keeps its icon.
+ */
+export async function makeModelRenditions(input: string, dir: string, name: string): Promise<Rendition[]> {
+  const raw = join(dir, "model.rgb");
+  const w = MODEL_POSTER.width * MODEL_SUPERSAMPLE;
+  const h = MODEL_POSTER.height * MODEL_SUPERSAMPLE;
+  const r = await renderModel(input, name, raw, w, h);
+  if (!r.drawn) {
+    console.log(`${name}: no 3D preview (${r.reason})`);
+    return [];
+  }
+  const out: Rendition[] = [];
+  for (const [kind, size] of [["poster", MODEL_POSTER], ["thumb", MODEL_THUMB]] as const) {
+    const file = join(dir, `${kind}.webp`);
+    await runTool("ffmpeg", ["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", `${w}x${h}`, "-i", raw, "-frames:v", "1", "-vf", `scale=${size.width}:${size.height}:flags=area`, "-quality", "85", file]);
+    out.push({ kind, file, mime: "image/webp", width: size.width, height: size.height, ...(kind === "thumb" ? await colorExtra(file, dir) : {}) });
+  }
+  await rm(raw, { force: true });
+  return out;
+}
+
 /** Side of the pixel grid a picture is read back at to find its colour. */
 const COLOR_GRID = 24;
 
@@ -435,7 +545,10 @@ export async function processFile(pool: pg.Pool, storages: StorageRegistry, file
       const { pipeline } = await import("node:stream/promises");
       await pipeline(await storage.read(f.key), createWriteStream(input));
     }
-    const p = await probe(input);
+    // A 3D model is not media ffprobe reads (ADR-0112): drawn by the 3D renderer instead. A .zip is one only when it
+    // holds a model; any other archive stays a plain file (no previews, no size ceiling, no failure state).
+    const model = isModelFile(f) && (extOf(f.name) !== ".zip" || (await archiveHasModel(input, f.name)));
+    const p: Probe = model ? { kind: "other", width: null, height: null, duration: null, fps: null, hasAudio: false } : await probe(input);
     await pool.query("UPDATE files SET kind = $2, width = $3, height = $4, duration = $5, fps = $6, updated_at = now() WHERE id = $1", [
       fileId,
       p.kind,
@@ -449,13 +562,20 @@ export async function processFile(pool: pg.Pool, storages: StorageRegistry, file
     const tooLarge =
       (s["media.maxProcessSize"] > 0 && Number(f.size) > s["media.maxProcessSize"]) ||
       (p.kind === "video" && s["media.maxProcessDuration"] > 0 && (p.duration ?? 0) > s["media.maxProcessDuration"]);
-    if (tooLarge && p.kind !== "other") {
+    if (tooLarge && (p.kind !== "other" || model)) {
       await pool.query("UPDATE files SET status = 'ready', skipped = 'too_large', error = NULL, processed_at = now(), updated_at = now() WHERE id = $1", [fileId]);
       await announce(pool, fileId);
       return;
     }
     const { step, applied } = await colorStep(pool, f, p, s, dir, input);
-    const renditions = p.kind === "video" ? await makeVideoRenditions(input, dir, p, mediaOptions(s), step) : p.kind === "image" ? await makeImageRenditions(input, dir, p, step) : [];
+    const renditions =
+      p.kind === "video"
+        ? await makeVideoRenditions(input, dir, p, mediaOptions(s), step)
+        : p.kind === "image"
+          ? await makeImageRenditions(input, dir, p, step)
+          : model
+            ? await makeModelRenditions(input, dir, f.name)
+            : [];
     // Renditions made again go under a new key, and the row moves to it once the bytes are there: a poster or a web
     // version being read meanwhile is never overwritten in place (ADR-0072 amendment). The old object goes later.
     const previous = new Map<string, string>((await pool.query("SELECT kind, key FROM renditions WHERE file_id = $1", [fileId])).rows.map((x) => [x.kind, x.key]));

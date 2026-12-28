@@ -27,6 +27,8 @@ export function evaluateFilter(filter: ResolvedFilter, record: EntityRecord, loo
       return !evaluateFilter(filter.child, record, lookup, related);
     case "related":
       return evaluateRelated(filter, record, lookup, related);
+    case "reviewSource":
+      throw new Error("a review source condition is evaluated in SQL only");
     case "condition":
       return evaluateCondition(filter, record, lookup);
   }

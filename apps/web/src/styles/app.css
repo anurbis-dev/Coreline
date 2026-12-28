@@ -5972,16 +5972,19 @@ ct-review {
    two drawing toolbars (tools, then the colour and size of the tool) leave the picture. They are docked under the
    frame's bar, each one row that scrolls sideways, every control a finger wide, so the whole picture takes strokes.
    Sight's own floating toolbars stay as they are on wider frames. The selectors carry .an-host to outweigh Sight's
-   narrow rules, which load after this stylesheet. */
+   narrow rules, which load after this stylesheet. The version compare's annotator (ADR-0111) docks them the same way
+   under the compare's bar, so they never cover its controls (✎, the notes, close). */
 .ct-review__light {
   --ct-an-tool: max(2.5rem, var(--ct-touch));
 }
 
-.ct-review__light.an-narrow > .ct-review__bar {
+.ct-review__light.an-narrow > .ct-review__bar,
+.ct-compare > .cmp.an-narrow > .cmp-bar {
   order: -2;
 }
 
-.ct-review__light.an-host.an-narrow > .an-top {
+.ct-review__light.an-host.an-narrow > .an-top,
+.ct-compare > .cmp.an-host.an-narrow > .an-top {
   position: static;
   order: -1;
   flex: none;
@@ -5994,11 +5997,13 @@ ct-review {
   border-bottom: 1px solid var(--ct-border);
 }
 
-.ct-review__light.an-host.an-narrow > .an-top[hidden] {
+.ct-review__light.an-host.an-narrow > .an-top[hidden],
+.ct-compare > .cmp.an-host.an-narrow > .an-top[hidden] {
   display: none;
 }
 
-.ct-review__light.an-host.an-narrow > .an-top > :is(.an-bar, .an-props) {
+.ct-review__light.an-host.an-narrow > .an-top > :is(.an-bar, .an-props),
+.ct-compare > .cmp.an-host.an-narrow > .an-top > :is(.an-bar, .an-props) {
   flex-wrap: nowrap;
   justify-content: flex-start;
   gap: 2px;
@@ -6016,66 +6021,80 @@ ct-review {
   -webkit-backdrop-filter: none;
 }
 
-.ct-review__light.an-host.an-narrow > .an-top > .an-props {
+.ct-review__light.an-host.an-narrow > .an-top > .an-props,
+.ct-compare > .cmp.an-host.an-narrow > .an-top > .an-props {
   border-top: 1px solid var(--ct-border);
 }
 
-.ct-review__light.an-host.an-narrow > .an-top > .an-props[hidden] {
+.ct-review__light.an-host.an-narrow > .an-top > .an-props[hidden],
+.ct-compare > .cmp.an-host.an-narrow > .an-top > .an-props[hidden] {
   display: none;
 }
 
-.ct-review__light.an-host.an-narrow > .an-top > :is(.an-bar, .an-props)::-webkit-scrollbar {
+.ct-review__light.an-host.an-narrow > .an-top > :is(.an-bar, .an-props)::-webkit-scrollbar,
+.ct-compare > .cmp.an-host.an-narrow > .an-top > :is(.an-bar, .an-props)::-webkit-scrollbar {
   display: none;
 }
 
-.ct-review__light.an-host.an-narrow > .an-top :is(.an-bar, .an-props) > * {
+.ct-review__light.an-host.an-narrow > .an-top :is(.an-bar, .an-props) > *,
+.ct-compare > .cmp.an-host.an-narrow > .an-top :is(.an-bar, .an-props) > * {
   flex: none;
 }
 
-.ct-review__light.an-host.an-narrow > .an-top .an-tool {
+.ct-review__light.an-host.an-narrow > .an-top .an-tool,
+.ct-compare > .cmp.an-host.an-narrow > .an-top .an-tool {
   width: var(--ct-an-tool);
   height: var(--ct-an-tool);
 }
 
-.ct-review__light.an-host.an-narrow > .an-top .an-tool.an-chev {
+.ct-review__light.an-host.an-narrow > .an-top .an-tool.an-chev,
+.ct-compare > .cmp.an-host.an-narrow > .an-top .an-tool.an-chev {
   width: calc(var(--ct-an-tool) * 0.75);
 }
 
-.ct-review__light.an-host.an-narrow > .an-top :is(.an-num, .an-tg, .an-psel select, .an-seg button) {
+.ct-review__light.an-host.an-narrow > .an-top :is(.an-num, .an-tg, .an-psel select, .an-seg button),
+.ct-compare > .cmp.an-host.an-narrow > .an-top :is(.an-num, .an-tg, .an-psel select, .an-seg button) {
   min-height: var(--ct-an-tool);
   box-sizing: border-box;
 }
 
-.ct-review__light.an-host.an-narrow > .an-top .an-num {
+.ct-review__light.an-host.an-narrow > .an-top .an-num,
+.ct-compare > .cmp.an-host.an-narrow > .an-top .an-num {
   align-items: center;
 }
 
-.ct-review__light.an-host.an-narrow > .an-top .an-tg {
+.ct-review__light.an-host.an-narrow > .an-top .an-tg,
+.ct-compare > .cmp.an-host.an-narrow > .an-top .an-tg {
   min-width: var(--ct-an-tool);
 }
 
-.ct-review__light.an-host.an-narrow > .an-top .an-seg button {
+.ct-review__light.an-host.an-narrow > .an-top .an-seg button,
+.ct-compare > .cmp.an-host.an-narrow > .an-top .an-seg button {
   min-width: var(--ct-an-tool);
 }
 
-.ct-review__light.an-host.an-narrow > .an-top .an-pc {
+.ct-review__light.an-host.an-narrow > .an-top .an-pc,
+.ct-compare > .cmp.an-host.an-narrow > .an-top .an-pc {
   width: var(--ct-an-tool);
   height: var(--ct-an-tool);
   align-items: center;
   justify-content: center;
 }
 
-.ct-review__light.an-host.an-narrow > .an-top .an-pc input[type="color"] {
+.ct-review__light.an-host.an-narrow > .an-top .an-pc input[type="color"],
+.ct-compare > .cmp.an-host.an-narrow > .an-top .an-pc input[type="color"] {
   width: 1.75rem;
   height: 1.75rem;
 }
 
 /* A swatch is a finger wide too: the dot keeps its size inside (Sight sets its colour inline, hence !important). */
-.ct-review__light.an-host.an-narrow > .an-top .an-sw {
+.ct-review__light.an-host.an-narrow > .an-top .an-sw,
+.ct-compare > .cmp.an-host.an-narrow > .an-top .an-sw {
   gap: 0;
 }
 
-.ct-review__light.an-host.an-narrow > .an-top .an-sw i {
+.ct-review__light.an-host.an-narrow > .an-top .an-sw i,
+.ct-compare > .cmp.an-host.an-narrow > .an-top .an-sw i {
   width: var(--ct-an-tool);
   height: var(--ct-an-tool);
   padding: calc((var(--ct-an-tool) - 1.125rem) / 2);
@@ -6086,7 +6105,8 @@ ct-review {
   outline-offset: calc((var(--ct-an-tool) - 1.125rem) / -2);
 }
 
-.ct-review__light.an-host.an-narrow > .an-top .an-sw i:hover {
+.ct-review__light.an-host.an-narrow > .an-top .an-sw i:hover,
+.ct-compare > .cmp.an-host.an-narrow > .an-top .an-sw i:hover {
   transform: none;
 }
 

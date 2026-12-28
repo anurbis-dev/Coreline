@@ -192,8 +192,8 @@ Review       review get TYPE ID FIELD | review export TYPE ID FIELD [--out FILE]
 Files        upload FILE [--attach TYPE:ID:FIELD --version N] [--wait] [--color-space S] [--project ID]
                   (resumable, 8 MB chunks; the file's colour space and project for its previews, ADR-0106)
              files show ID | files limits | files members ID   (a .zip's members; ADR-0040)
-             files regenerate ID... | --project P | --before DATE [--dry-run]   (previews again with the current media settings;
-                  a project or a date: administrators; ADR-0072)   files jobs [ID]   (regenerate progress)
+             files regenerate ID... | --project P | --before DATE [--dry-run]   (previews again with the current media settings,
+                  3D posters included, ADR-0112; a project or a date: administrators; ADR-0072)   files jobs [ID]   (regenerate progress)
              files jobs cancel ID   (waiting files go back to their previous state; files being processed finish)
              files color-space ID SPACE|--clear   (the file's own input colour space, then its previews again; ADR-0106;
                   SPACE: lin_rec709, acescg, aces2065, lin_rec2020, acescct, logc3, srgb, rec709)

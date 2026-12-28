@@ -18,6 +18,7 @@
     "board": "node src/board.ts",
     "dashboard": "node src/dashboard.ts",
     "activity": "node src/activity.ts",
+    "review-note-gate": "node src/review-note-gate.ts",
     "export": "node --expose-gc src/export.ts",
     "money": "node src/money.ts"
   },
