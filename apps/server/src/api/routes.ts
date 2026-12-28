@@ -37,6 +37,10 @@ import { checkSharingShape, resolveSharing, type ClientSharing } from "../client
 import { AuthError, rowToUser, USER_COLUMNS, type Authenticated, type AuthService } from "../auth/auth.ts";
 import { PermissionError, type Access, type PermissionService } from "../auth/permissions.ts";
 import { registerAuthRoutes, sessionCookie } from "./auth-routes.ts";
+import { registerSsoRoutes } from "./sso-routes.ts";
+import { SsoService } from "../auth/sso.ts";
+import { TwoFactorService } from "../auth/two-factor.ts";
+import type { OidcClient } from "../auth/oidc.ts";
 import { registerFileRoutes } from "./file-routes.ts";
 import { registerClientRoutes } from "./client-routes.ts";
 import { registerBrandingRoutes } from "./branding-routes.ts";
@@ -110,6 +114,10 @@ export interface ApiDeps {
   webhookAllow?: AllowList;
   /** Starts a hook's sender in the worker now (redeliver, ADR-0091); without it the worker's minute sweep finds it. */
   webhookWake?: (hookId: number) => Promise<void>;
+  /** PUBLIC_URL: the origin people reach the server at, for the OIDC redirect URI (ADR-0114). */
+  publicUrl?: string;
+  /** For tests: an OIDC client with a fake clock or fetch (ADR-0114). */
+  oidc?: OidcClient;
   /** For tests: a resolver in place of the system's for webhook test sends. */
   webhookNet?: Omit<SendOptions, "allow">;
 }
@@ -130,8 +138,22 @@ const PASSWORD_CHANGE_ROUTES = new Set([
   "POST /api/auth/password",
   "POST /api/auth/logout",
   "POST /api/auth/login",
+  "POST /api/auth/login/2fa",
   "GET /api/auth/local",
   "POST /api/auth/local",
+]);
+
+/** Error code of every other call from a session that must enrol a second factor first (ADR-0114). */
+export const TWO_FACTOR_SETUP_REQUIRED = "two_factor_setup_required";
+/** What such a session may still call: who am I, enrol, sign out, sign in again. */
+const TWO_FACTOR_SETUP_ROUTES = new Set([
+  "GET /api/auth/me",
+  "POST /api/auth/2fa/setup",
+  "POST /api/auth/2fa/enable",
+  "POST /api/auth/logout",
+  "POST /api/auth/login",
+  "POST /api/auth/login/2fa",
+  "GET /api/auth/providers",
 ]);
 
 /** Error code of a studio route called by a client account (ADR-0098). */
@@ -199,6 +221,11 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
         if (req.authenticated?.passwordChangeRequired && !PASSWORD_CHANGE_ROUTES.has(`${req.method} ${req.url.split("?")[0]}`)) {
           return reply.code(403).send({ error: { code: PASSWORD_CHANGE_REQUIRED, message: "set a new password first (POST /api/auth/password)" } });
         }
+        // A session that must enrol a second factor reaches only these routes until it does (ADR-0114); a forced
+        // password change comes first.
+        if (req.authenticated?.twoFactorSetupRequired && !req.authenticated.passwordChangeRequired && !TWO_FACTOR_SETUP_ROUTES.has(`${req.method} ${req.url.split("?")[0]}`)) {
+          return reply.code(403).send({ error: { code: TWO_FACTOR_SETUP_REQUIRED, message: "set up two-factor authentication first (POST /api/auth/2fa/setup)" } });
+        }
         // A client account reaches only its own short list of routes; every studio route is closed to it (ADR-0098).
         if (req.authenticated?.user.kind === "client" && !clientMayCall(req.method, req.routeOptions.url)) {
           return reply.code(403).send({ error: { code: CLIENT_ACCOUNT, message: "client accounts use the client site" } });
@@ -207,6 +234,15 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
       api.setErrorHandler((err, _req, reply) => sendError(reply, err));
 
       registerAuthRoutes(api, deps, { signedIn, requireAdmin, schema: () => schemas.get() });
+      registerSsoRoutes(api, {
+        pool: deps.pool,
+        sso: new SsoService(deps.pool, deps.auth, deps.sessionSecret, deps.oidc),
+        twoFactor: new TwoFactorService(deps.pool, deps.auth, deps.sessionSecret),
+        secureCookies: deps.secureCookies,
+        publicUrl: deps.publicUrl,
+        signedIn,
+        requireAdmin,
+      });
       registerFileRoutes(api, { files: deps.files, signedIn, accessOf, schema: () => schemas.get(), pool: deps.pool, requireAdmin });
       registerReviewRoutes(api, { pool: deps.pool, files: deps.files, signedIn, accessOf, schema: () => schemas.get(), reloadSchema: () => schemas.reload(), version: deps.version ?? "dev" });
       registerClientRoutes(api, { pool: deps.pool, auth: deps.auth, perms: deps.perms, secureCookies: deps.secureCookies, signedIn, requireAdmin, schema: () => schemas.get(), ...(deps.files ? { files: deps.files } : {}) });
@@ -308,6 +344,8 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
         }
         // A logo reference must come from an upload that passed the logo checks (ADR-0101).
         if (body["client.branding"] !== undefined) throw new SettingsError("client.branding is set through /api/admin/branding (coreline branding)");
+        // The sign-in policy is checked as a whole, against providers and administrators (ADR-0114).
+        if (Object.keys(body).some((k) => k.startsWith("auth."))) throw new SettingsError("auth.* settings are set through /api/admin/auth/policy (coreline auth policy)");
         // The task model names schema keys: checked against the schema it will run on (ADR-0058).
         const model = body["tasks.model"];
         if (model !== undefined && model !== null && isTasksModel(model)) {

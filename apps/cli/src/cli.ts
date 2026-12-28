@@ -40,7 +40,9 @@ class CliError extends Error {
 
 export const USAGE = `coreline <command> [options]   (all output is JSON; add --pretty for indentation)
 
-Session      login --server URL --login NAME [--password-stdin] | login --server URL --local | logout | whoami
+Session      login --server URL --login NAME [--password-stdin] [--code CODE|--recovery-code CODE] | login --server URL --local | logout | whoami
+                  (a second stdin line is the authenticator code; ADR-0114)
+             login --server URL --token-stdin   (stores an API key instead: for accounts that sign in through their provider)
 My account   me [account] | me sessions | me revoke-sessions [--session ID]   (ADR-0054)
              me password [--keep-sessions]   (stdin: the current password, then the new one, one per line; just the new one if there is none)
 API keys     keys list | keys create NAME [--expires ISO] | keys revoke ID
@@ -203,6 +205,17 @@ Admin        users list | users add LOGIN --name N [--email E] [--password-stdin
              users set-password LOGIN|ID [--must-change] [--keep-sessions|--revoke-sessions] < password
              users reset-password LOGIN|ID [--keep-sessions|--revoke-sessions]   (prints a one-time password; changed at next sign-in)
              users require-password-change LOGIN|ID [--off]   (sessions end by default for others, stay for yourself; ADR-0054)
+             users 2fa-reset LOGIN|ID   (removes a lost second factor and ends the user's sessions; ADR-0114)
+             users link LOGIN|ID --provider KEY --subject SUB | users unlink LOGIN|ID IDENTITY_ID   (an SSO identity by subject)
+Sign-in      auth providers list | show KEY | check KEY | remove KEY   (OpenID Connect providers, ADR-0114; list shows the redirect URI)
+             auth providers add KEY --name N --issuer URL --client-id ID [--client-secret-stdin] [--scopes S] [--claim-email C]
+                  [--claim-name C] [--claim-login C] [--jit true|false] [--groups a,b] [--admin-new-users true|false]
+                  [--domains a.com,b.com] [--trust-email true|false] [--enabled true|false]
+             auth providers update KEY [same options] [--no-client-secret]
+             auth policy [show] | auth policy set [--sso-required true|false] [--break-glass LOGIN,...|none]
+                  [--two-factor optional|admins|everyone] [--session-days N]
+             me 2fa [status] | me 2fa setup (stdin: password) | me 2fa enable CODE | me 2fa recovery-codes CODE
+             me 2fa disable --code CODE|--recovery-code CODE (stdin: password)
              groups list | groups add KEY --name N | groups member KEY USER_ID [--remove]
 Clients      clients list | clients create LOGIN --name N [--email E]   (ADR-0098; a client account and its one-time invite link)
              clients invite LOGIN|ID   (a new link; the earlier one stops working) | clients revoke LOGIN|ID   (deactivates, ends sessions)
@@ -531,6 +544,8 @@ async function dispatch(args: string[], io: Io, print: (v: unknown) => void): Pr
       return clientFeedback(rest, io);
     case "roles":
       return roles(rest, io);
+    case "auth":
+      return authAdmin(rest, io);
     default:
       throw new CliError(EXIT.usage, `unknown command "${command}"; run "coreline help"`);
   }
@@ -678,9 +693,26 @@ async function importFile(rest: string[], io: Io): Promise<unknown> {
 }
 
 async function login(rest: string[], io: Io): Promise<unknown> {
-  const { values } = parse(rest, { server: { type: "string" }, login: { type: "string" }, "password-stdin": { type: "boolean" }, local: { type: "boolean" } });
+  const { values } = parse(rest, {
+    server: { type: "string" },
+    login: { type: "string" },
+    "password-stdin": { type: "boolean" },
+    local: { type: "boolean" },
+    code: { type: "string" },
+    "recovery-code": { type: "string" },
+    "token-stdin": { type: "boolean" },
+  });
   const config = await loadConfig(io);
   const server = (values.server ?? envVar(io.env, "SERVER") ?? config.server)?.replace(/\/$/, "");
+  if (values["token-stdin"]) {
+    // An API key instead of a sign-in (ADR-0114): how an account that signs in through its provider uses the CLI.
+    if (!server) throw new CliError(EXIT.usage, "login --token-stdin needs --server URL");
+    const token = (await stdinLine(io)).trim();
+    if (!/^ctk_/.test(token)) throw new CliError(EXIT.usage, "give an API key (ctk_...) on stdin; create one in the web client under My account");
+    const me = (await new Api(server, token).call("GET", "/api/auth/me")) as { user: unknown };
+    await saveConfig(io, { server, token });
+    return { user: me.user, server, via: "api_key" };
+  }
   if (server && values.local) {
     // Without a password, on the server's own machine when it allows it (ADR-0029).
     const res = (await new Api(server, null).call("POST", "/api/auth/local", { returnToken: true })) as { token: string; user: unknown; expiresAt: string };
@@ -688,18 +720,26 @@ async function login(rest: string[], io: Io): Promise<unknown> {
     return { user: res.user, expiresAt: res.expiresAt, server };
   }
   if (!server || !values.login) throw new CliError(EXIT.usage, "login needs --server URL and --login NAME");
-  const password = values["password-stdin"] ? (await io.readStdin()).replace(/\r?\n$/, "") : envVar(io.env, "PASSWORD");
+  // With --password-stdin, a second line is the authenticator code (ADR-0114).
+  const lines = values["password-stdin"] ? (await io.readStdin()).split(/\r?\n/) : [];
+  const password = values["password-stdin"] ? lines[0] : envVar(io.env, "PASSWORD");
   if (!password) throw new CliError(EXIT.usage, "give the password on stdin with --password-stdin (or CORELINE_PASSWORD)");
   const api = new Api(server, null);
-  const res = (await api.call("POST", "/api/auth/login", { login: values.login, password, returnToken: true })) as {
-    token: string;
-    user: unknown;
-    expiresAt: string;
-    passwordChangeRequired?: boolean;
-  };
+  type SignedIn = { token: string; user: unknown; expiresAt: string; passwordChangeRequired?: boolean; twoFactorSetupRequired?: boolean };
+  let res = (await api.call("POST", "/api/auth/login", { login: values.login, password, returnToken: true })) as SignedIn & { twoFactorRequired?: boolean; challenge?: string };
+  if (res.twoFactorRequired) {
+    const code = values.code ?? lines[1]?.trim() ?? envVar(io.env, "TOTP");
+    const recoveryCode = values["recovery-code"];
+    if (!code && !recoveryCode) throw new CliError(EXIT.auth, "this account has two-factor authentication: give --code CODE (or a second stdin line), or --recovery-code CODE");
+    res = (await api.call("POST", "/api/auth/login/2fa", { challenge: res.challenge, ...(recoveryCode ? { recoveryCode } : { code }), returnToken: true })) as SignedIn;
+  }
   await saveConfig(io, { server, token: res.token });
-  // Until a new password is set, this session may do nothing else (ADR-0054).
-  const forced = res.passwordChangeRequired ? { passwordChangeRequired: true, note: 'set a new password with "coreline me password"' } : {};
+  // Until a new password is set, this session may do nothing else (ADR-0054); the same for an enforced second factor (ADR-0114).
+  const forced = res.passwordChangeRequired
+    ? { passwordChangeRequired: true, note: 'set a new password with "coreline me password"' }
+    : res.twoFactorSetupRequired
+      ? { twoFactorSetupRequired: true, note: 'the studio requires two-factor authentication: "coreline me 2fa setup", then "coreline me 2fa enable CODE"' }
+      : {};
   return { user: res.user, expiresAt: res.expiresAt, server, ...forced };
 }
 
@@ -3368,6 +3408,21 @@ async function users(rest: string[], io: Io): Promise<unknown> {
     const [who] = need(positionals, 1, "users reset-password LOGIN|ID");
     return api.call("POST", `/api/admin/users/${await userIdOf(api, who)}/password/reset`, revoke(values));
   }
+  // Second factor and provider identities (ADR-0114).
+  if (sub === "2fa-reset") {
+    const [who] = positional(more, 1, "users 2fa-reset LOGIN|ID");
+    return api.call("DELETE", `/api/admin/users/${await userIdOf(api, who)}/2fa`);
+  }
+  if (sub === "link") {
+    const { values, positionals } = parse(more, { provider: { type: "string" }, subject: { type: "string" } });
+    const [who] = need(positionals, 1, "users link LOGIN|ID --provider KEY --subject SUB");
+    if (!values.provider || !values.subject) throw new CliError(EXIT.usage, "--provider and --subject are required");
+    return api.call("POST", `/api/admin/users/${await userIdOf(api, who)}/identities`, { provider: values.provider, subject: values.subject });
+  }
+  if (sub === "unlink") {
+    const [who, identity] = positional(more, 2, "users unlink LOGIN|ID IDENTITY_ID");
+    return api.call("DELETE", `/api/admin/users/${await userIdOf(api, who)}/identities/${int(identity, "IDENTITY_ID")}`);
+  }
   if (sub === "require-password-change") {
     const { values, positionals } = parse(more, { off: { type: "boolean" } });
     const [who] = need(positionals, 1, "users require-password-change LOGIN|ID [--off]");
@@ -3375,7 +3430,7 @@ async function users(rest: string[], io: Io): Promise<unknown> {
   }
   throw new CliError(
     EXIT.usage,
-    "users list | add LOGIN --name N | update ID | access LOGIN|ID | account LOGIN|ID | sessions LOGIN|ID | revoke-sessions LOGIN|ID | revoke-key LOGIN|ID KEY_ID | set-password LOGIN|ID | reset-password LOGIN|ID | require-password-change LOGIN|ID",
+    "users list | add LOGIN --name N | update ID | access LOGIN|ID | account LOGIN|ID | sessions LOGIN|ID | revoke-sessions LOGIN|ID | revoke-key LOGIN|ID KEY_ID | set-password LOGIN|ID | reset-password LOGIN|ID | require-password-change LOGIN|ID | 2fa-reset LOGIN|ID | link LOGIN|ID --provider KEY --subject SUB | unlink LOGIN|ID IDENTITY_ID",
   );
 }
 
@@ -3417,7 +3472,132 @@ async function me(rest: string[], io: Io): Promise<unknown> {
     if (!newPassword) throw new CliError(EXIT.usage, "the new password is empty");
     return api.call("POST", "/api/auth/password", { ...(currentPassword !== undefined ? { currentPassword } : {}), newPassword, ...(values["keep-sessions"] ? { signOutOthers: false } : {}) });
   }
-  throw new CliError(EXIT.usage, "me [account] | me sessions | me revoke-sessions [--session ID] | me password [--keep-sessions] (stdin: current, then new)");
+  if (sub === "2fa") return myTwoFactor(more, io, api);
+  throw new CliError(EXIT.usage, "me [account] | me sessions | me revoke-sessions [--session ID] | me password [--keep-sessions] (stdin: current, then new) | me 2fa status|setup|enable|disable|recovery-codes");
+}
+
+/** The signed-in user's second factor (ADR-0114). Passwords come on stdin, codes as arguments. */
+async function myTwoFactor(rest: string[], io: Io, api: Api): Promise<unknown> {
+  const [sub, ...more] = rest;
+  if (sub === undefined || sub === "status") {
+    const { account } = (await api.call("GET", "/api/auth/account")) as { account: { twoFactor: unknown } };
+    return { twoFactor: account.twoFactor };
+  }
+  if (sub === "setup") {
+    // A session restricted to enrolment (just signed in with the password) sends none; otherwise the password on stdin.
+    const me = (await api.call("GET", "/api/auth/me")) as { twoFactorSetupRequired?: boolean };
+    const password = me.twoFactorSetupRequired ? null : await stdinLine(io);
+    if (password === "") throw new CliError(EXIT.usage, "give the current password on stdin");
+    const r = (await api.call("POST", "/api/auth/2fa/setup", password === null ? {} : { password })) as { secret: string; uri: string; expiresAt: string };
+    return { ...r, note: 'add the secret (or the otpauth URI) to an authenticator app, then run "coreline me 2fa enable CODE" with the code it shows' };
+  }
+  if (sub === "enable") {
+    const [code] = positional(more, 1, "me 2fa enable CODE");
+    const r = (await api.call("POST", "/api/auth/2fa/enable", { code })) as { recoveryCodes: string[] };
+    return { ...r, note: "store these recovery codes somewhere safe: each works once, and they are not shown again" };
+  }
+  if (sub === "disable") {
+    const { values } = parse(more, { code: { type: "string" }, "recovery-code": { type: "string" } });
+    if (!values.code === !values["recovery-code"]) throw new CliError(EXIT.usage, "me 2fa disable --code CODE | --recovery-code CODE (stdin: the password)");
+    const password = await stdinLine(io);
+    if (!password) throw new CliError(EXIT.usage, "give the current password on stdin");
+    return api.call("POST", "/api/auth/2fa/disable", { password, ...(values.code ? { code: values.code } : { recoveryCode: values["recovery-code"] }) });
+  }
+  if (sub === "recovery-codes") {
+    const [code] = positional(more, 1, "me 2fa recovery-codes CODE");
+    return api.call("POST", "/api/auth/2fa/recovery-codes", { code });
+  }
+  throw new CliError(EXIT.usage, "me 2fa [status] | setup (stdin: password) | enable CODE | disable --code CODE|--recovery-code CODE (stdin: password) | recovery-codes CODE");
+}
+
+/** Identity providers and the sign-in policy (ADR-0114); administrators only. */
+async function authAdmin(rest: string[], io: Io): Promise<unknown> {
+  const [area, sub, ...more] = rest;
+  const api = await client(io);
+  if (area === "providers") {
+    if (sub === undefined || sub === "list") return api.call("GET", "/api/admin/auth/providers");
+    const options = {
+      name: { type: "string" },
+      issuer: { type: "string" },
+      "client-id": { type: "string" },
+      "client-secret-stdin": { type: "boolean" },
+      "no-client-secret": { type: "boolean" },
+      scopes: { type: "string" },
+      "claim-email": { type: "string" },
+      "claim-name": { type: "string" },
+      "claim-login": { type: "string" },
+      enabled: { type: "string" },
+      jit: { type: "string" },
+      groups: { type: "string" },
+      "admin-new-users": { type: "string" },
+      domains: { type: "string" },
+      "trust-email": { type: "string" },
+    } as const;
+    const listOf = (v: string) => (v === "none" || v === "" ? [] : v.split(",").map((x) => x.trim()).filter(Boolean));
+    const body = async (values: Partial<Record<keyof typeof options, string | boolean | undefined>>) => {
+      const claims = Object.fromEntries((["email", "name", "login"] as const).flatMap((k) => (values[`claim-${k}`] ? [[k, values[`claim-${k}`] as string]] : [])));
+      return {
+        ...(values.name ? { name: values.name } : {}),
+        ...(values.issuer ? { issuer: values.issuer } : {}),
+        ...(values["client-id"] ? { clientId: values["client-id"] } : {}),
+        // The secret only from stdin, never as an argument (it would stay in the shell history and process list).
+        ...(values["client-secret-stdin"] ? { clientSecret: await stdinLine(io) } : values["no-client-secret"] ? { clientSecret: null } : {}),
+        ...(values.scopes ? { scopes: values.scopes } : {}),
+        ...(Object.keys(claims).length ? { claims } : {}),
+        ...(values.enabled !== undefined ? { enabled: bool(values.enabled as string, "--enabled") } : {}),
+        ...(values.jit !== undefined ? { jit: bool(values.jit as string, "--jit") } : {}),
+        ...(values.groups !== undefined ? { newUserGroups: listOf(values.groups as string) } : {}),
+        ...(values["admin-new-users"] !== undefined ? { newUserAdmin: bool(values["admin-new-users"] as string, "--admin-new-users") } : {}),
+        ...(values.domains !== undefined ? { allowedDomains: listOf(values.domains as string) } : {}),
+        ...(values["trust-email"] !== undefined ? { trustEmail: bool(values["trust-email"] as string, "--trust-email") } : {}),
+      };
+    };
+    if (sub === "show") {
+      const [key] = positional(more, 1, "auth providers show KEY");
+      const { providers, redirectUri } = (await api.call("GET", "/api/admin/auth/providers")) as { providers: Array<{ key: string }>; redirectUri: string };
+      const p = providers.find((x) => x.key === key);
+      if (!p) throw new CliError(EXIT.notFound, `no provider "${key}"`);
+      return { provider: p, redirectUri };
+    }
+    if (sub === "add") {
+      const { values, positionals } = parse(more, options);
+      const [key] = need(positionals, 1, "auth providers add KEY --name N --issuer URL --client-id ID [--client-secret-stdin]");
+      if (!values.name || !values.issuer || !values["client-id"]) throw new CliError(EXIT.usage, "--name, --issuer and --client-id are required");
+      return api.call("POST", "/api/admin/auth/providers", { key, ...(await body(values)) });
+    }
+    if (sub === "update") {
+      const { values, positionals } = parse(more, options);
+      const [key] = need(positionals, 1, "auth providers update KEY [options]");
+      const b = await body(values);
+      if (!Object.keys(b).length) throw new CliError(EXIT.usage, "nothing to change");
+      return api.call("PATCH", `/api/admin/auth/providers/${enc(key)}`, b);
+    }
+    if (sub === "remove") {
+      const [key] = positional(more, 1, "auth providers remove KEY");
+      return api.call("DELETE", `/api/admin/auth/providers/${enc(key)}`);
+    }
+    if (sub === "check") {
+      const [key] = positional(more, 1, "auth providers check KEY");
+      return api.call("POST", `/api/admin/auth/providers/${enc(key)}/check`);
+    }
+    throw new CliError(EXIT.usage, "auth providers list | show KEY | add KEY ... | update KEY ... | remove KEY | check KEY");
+  }
+  if (area === "policy") {
+    if (sub === undefined || sub === "show") return api.call("GET", "/api/admin/auth/policy");
+    if (sub === "set") {
+      const { values } = parse(more, { "sso-required": { type: "string" }, "break-glass": { type: "string" }, "two-factor": { type: "string" }, "session-days": { type: "string" } });
+      const b = {
+        ...(values["sso-required"] !== undefined ? { ssoRequired: bool(values["sso-required"], "--sso-required") } : {}),
+        ...(values["break-glass"] !== undefined ? { breakGlass: values["break-glass"] === "none" ? [] : values["break-glass"].split(",").map((x) => x.trim()).filter(Boolean) } : {}),
+        ...(values["two-factor"] !== undefined ? { twoFactor: values["two-factor"] } : {}),
+        ...(values["session-days"] !== undefined ? { sessionDays: int(values["session-days"], "--session-days") } : {}),
+      };
+      if (!Object.keys(b).length) throw new CliError(EXIT.usage, "auth policy set [--sso-required true|false] [--break-glass LOGIN,...|none] [--two-factor optional|admins|everyone] [--session-days N]");
+      return api.call("PUT", "/api/admin/auth/policy", b);
+    }
+    throw new CliError(EXIT.usage, "auth policy [show] | auth policy set ...");
+  }
+  throw new CliError(EXIT.usage, "auth providers ... | auth policy ...");
 }
 
 async function groups(rest: string[], io: Io): Promise<unknown> {

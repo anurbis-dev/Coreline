@@ -6,6 +6,7 @@ import type pg from "pg";
 import { LOGIN_PATTERN, normalizeLogin, passwordProblem } from "@coreline/shared";
 import { appendEvents, inTransaction, notifyEvents, type EventOp } from "../journal.ts";
 import { DUMMY_HASH_PROMISE, hashPassword, MIN_PASSWORD_LENGTH, verifyPassword } from "./password.ts";
+import { loadSettings, type Settings } from "../settings.ts";
 
 export interface User {
   id: number;
@@ -35,7 +36,15 @@ export interface Authenticated {
    * session was not started by local sign-in. Never true for API keys.
    */
   passwordChangeRequired: boolean;
+  /**
+   * This session may only enrol a second factor and sign out (ADR-0114): the policy asked for one when it started with
+   * a password and the account still has none. Never true for API keys.
+   */
+  twoFactorSetupRequired: boolean;
 }
+
+/** How a session started (ADR-0114). */
+export type SessionMethod = "password" | "password_totp" | "password_recovery" | "sso" | "local";
 
 export interface SessionInfo {
   id: number;
@@ -43,6 +52,7 @@ export interface SessionInfo {
   lastSeenAt: string;
   expiresAt: string;
   local: boolean;
+  method: SessionMethod;
   userAgent: string | null;
   /** The session making the request. */
   current: boolean;
@@ -62,6 +72,10 @@ export interface Account {
   createdAt: string;
   lastSignInAt: string | null;
   password: PasswordState;
+  /** The second factor (ADR-0114); never the secret. `required`: the policy asks this account for one. */
+  twoFactor: { enabled: boolean; enabledAt: string | null; recoveryCodesLeft: number; required: boolean };
+  /** Provider identities linked to the account (ADR-0114). */
+  identities: Array<{ id: number; provider: string; providerName: string; subject: string; email: string | null; createdAt: string; lastUsedAt: string | null }>;
   sessions: SessionInfo[];
   apiKeys: Awaited<ReturnType<AuthService["listApiKeys"]>>;
 }
@@ -71,6 +85,23 @@ export interface SignedIn {
   user: User;
   expiresAt: string;
   passwordChangeRequired: boolean;
+  twoFactorSetupRequired: boolean;
+}
+
+/** A right password on an account with a second factor (ADR-0114): the code is asked with this challenge. */
+export interface TwoFactorChallenge {
+  challenge: string;
+  expiresAt: string;
+}
+
+/** What a password sign-in gives: a session, a second-factor challenge, or null for a wrong login or password. */
+export type LoginResult = { session: SignedIn } | { challenge: TwoFactorChallenge } | null;
+
+/** The studio signs in through its identity provider (ADR-0114); this login is not a break-glass account. */
+export class SsoRequiredError extends Error {
+  constructor() {
+    super("this studio signs in through its identity provider");
+  }
 }
 
 export class AuthError extends Error {}
@@ -90,7 +121,11 @@ export const ADMIN_ROLE = "admin";
 /** Journal type of account changes (ADR-0054); the entity id is the user. */
 export const USER_EVENT = "_user";
 
+/** The default session lifetime; the setting auth.sessionDays changes it (ADR-0114). */
 export const SESSION_DAYS = 30;
+/** How long a second-factor challenge waits for its code, and how many wrong codes it takes (ADR-0114). */
+export const CHALLENGE_MINUTES = 5;
+export const CHALLENGE_ATTEMPTS = 5;
 const LAST_SEEN_EVERY_MS = 5 * 60 * 1000;
 const USER_AGENT_MAX = 200;
 /** Temporary passwords: 16 characters from 31 that are hard to confuse (no 0/o, 1/l/i), in groups of four: ~79 bits. */
@@ -99,9 +134,9 @@ const TEMP_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789";
 /** User columns plus whether the user is an administrator (the built-in role, ADR-0044); the users table is `u`. */
 export const USER_COLUMNS = "u.*, user_is_admin(u.id) AS is_admin";
 
-const sha256 = (token: string) => createHash("sha256").update(token).digest();
-const newToken = (prefix: string) => `${prefix}_${randomBytes(32).toString("base64url")}`;
-const iso = (v: unknown) => (v === null || v === undefined ? null : new Date(v as string).toISOString());
+export const sha256 = (token: string) => createHash("sha256").update(token).digest();
+export const newToken = (prefix: string) => `${prefix}_${randomBytes(32).toString("base64url")}`;
+export const iso = (v: unknown) => (v === null || v === undefined ? null : new Date(v as string).toISOString());
 
 const isExpired = (v: unknown) => v !== null && v !== undefined && new Date(v as string).getTime() <= Date.now();
 
@@ -129,6 +164,20 @@ export function rowToUser(r: Record<string, unknown>): User {
     mustChangePassword: Boolean(r.must_change_password),
     kind,
   };
+}
+
+/** Whether the sign-in policy asks this account for a second factor: studio accounts with a password only. */
+export function twoFactorRequiredFor(policy: Settings["auth.twoFactor"], user: Pick<User, "isAdmin" | "kind">, hasPassword: boolean): boolean {
+  if (user.kind !== "studio" || !hasPassword) return false;
+  return policy === "everyone" || (policy === "admins" && user.isAdmin);
+}
+
+/** Whether a password sign-in by this login is refused because the studio requires SSO (ADR-0114). */
+export function ssoBlocksPassword(settings: Pick<Settings, "auth.ssoRequired" | "auth.breakGlass">, login: string, kind: UserKind | null): boolean {
+  if (!settings["auth.ssoRequired"]) return false;
+  // Client accounts are outside the studio's directory (ADR-0098); unknown logins answer like studio ones.
+  if (kind === "client") return false;
+  return !settings["auth.breakGlass"].includes(login);
 }
 
 /** A one-time password an administrator hands over: `abcd-efgh-jkmn-pqrs`. */
@@ -307,36 +356,84 @@ export class AuthService {
    * temporary password after it expired throws TemporaryPasswordExpiredError.
    */
   async login(login: string, password: string, meta: SessionMeta = {}): Promise<SignedIn | null> {
-    const r = await this.pool.query(`SELECT ${USER_COLUMNS} FROM users u WHERE u.login = $1`, [normalizeLogin(login)]);
+    const r = await this.passwordSignIn(login, password, meta);
+    if (r && "challenge" in r) throw new AuthError("this account signs in with a second factor; use passwordSignIn");
+    return r ? r.session : null;
+  }
+
+  /**
+   * A password sign-in (ADR-0114): a session, a challenge for the second factor when the account has one, or null for a
+   * wrong login or password. Throws SsoRequiredError and TemporaryPasswordExpiredError.
+   */
+  async passwordSignIn(login: string, password: string, meta: SessionMeta = {}): Promise<LoginResult> {
+    const normalized = normalizeLogin(login);
+    const r = await this.pool.query(`SELECT ${USER_COLUMNS} FROM users u WHERE u.login = $1`, [normalized]);
     const row = r.rows[0];
+    const settings = await loadSettings(this.pool);
+    // SSO required (ADR-0114): refused before the password is looked at, so the answer says nothing about it; one hash
+    // still runs so timing does not tell break-glass logins apart.
+    if (ssoBlocksPassword(settings, normalized, row ? (row.kind as UserKind) : null)) {
+      await verifyPassword(password, await DUMMY_HASH_PROMISE);
+      throw new SsoRequiredError();
+    }
     const stored: string | null = row?.password_hash ?? null;
     // Always run one hash so an unknown login takes as long as a wrong password.
     const ok = await verifyPassword(password, stored ?? (await DUMMY_HASH_PROMISE));
     if (!row || !stored || !ok || !row.active) return null;
     if (isExpired(row.password_expires_at)) throw new TemporaryPasswordExpiredError();
-    return this.startSession(row, false, meta);
+    if (row.totp_enabled_at) return { challenge: await this.createChallenge(Number(row.id), meta) };
+    const user = rowToUser(row);
+    const setup = twoFactorRequiredFor(settings["auth.twoFactor"], user, true);
+    return { session: await this.openSession(row, "password", meta, { twoFactorSetup: setup, sessionDays: settings["auth.sessionDays"] }) };
+  }
+
+  /** A second-factor challenge for a user whose password was right; older challenges of the user are dropped. */
+  private async createChallenge(userId: number, meta: SessionMeta): Promise<TwoFactorChallenge> {
+    const challenge = newToken("ctc");
+    const userAgent = meta.userAgent ? meta.userAgent.slice(0, USER_AGENT_MAX) : null;
+    const r = await this.pool.query(
+      `WITH gone AS (DELETE FROM auth_challenges WHERE user_id = $2 OR expires_at <= now())
+       INSERT INTO auth_challenges (token_hash, user_id, user_agent, expires_at) VALUES ($1, $2, $3, now() + make_interval(mins => $4)) RETURNING expires_at`,
+      [sha256(challenge), userId, userAgent, CHALLENGE_MINUTES],
+    );
+    return { challenge, expiresAt: iso(r.rows[0].expires_at)! };
   }
 
   /** A session for an active user without a password: local sign-in on a developer's machine (ADR-0029). */
   async localSession(login: string, meta: SessionMeta = {}): Promise<SignedIn | null> {
     // Never a client account (ADR-0098): local sign-in is a developer's shortcut into the studio app.
     const r = await this.pool.query(`SELECT ${USER_COLUMNS} FROM users u WHERE u.login = $1 AND u.active AND u.kind = 'studio'`, [normalizeLogin(login)]);
-    return r.rows[0] ? this.startSession(r.rows[0], true, meta) : null;
+    return r.rows[0] ? this.openSession(r.rows[0], "local", meta) : null;
   }
 
-  private async startSession(row: Record<string, any>, local: boolean, meta: SessionMeta): Promise<SignedIn> {
+  /**
+   * Starts a session for a users row (selected with USER_COLUMNS) once the person proved who they are: a password, a
+   * password and a second factor, a provider (ADR-0114), or local sign-in.
+   */
+  async openSession(
+    row: Record<string, any>,
+    method: SessionMethod,
+    meta: SessionMeta,
+    options: { twoFactorSetup?: boolean; sessionDays?: number } = {},
+  ): Promise<SignedIn> {
     const token = newToken("cts");
     const userAgent = meta.userAgent ? meta.userAgent.slice(0, USER_AGENT_MAX) : null;
+    const local = method === "local";
+    const days = options.sessionDays ?? (await loadSettings(this.pool))["auth.sessionDays"];
+    const twoFactorSetup = Boolean(options.twoFactorSetup) && !row.totp_enabled_at;
     const s = await this.pool.query(
       `WITH s AS (
-         INSERT INTO sessions (token_hash, user_id, expires_at, local, user_agent) VALUES ($1, $2, now() + make_interval(days => $3), $4, $5)
+         INSERT INTO sessions (token_hash, user_id, expires_at, local, user_agent, method, two_factor_setup)
+         VALUES ($1, $2, now() + make_interval(days => $3), $4, $5, $6, $7)
          RETURNING expires_at
        ), u AS (UPDATE users SET last_sign_in_at = now() WHERE id = $2)
        SELECT expires_at FROM s`,
-      [sha256(token), row.id, SESSION_DAYS, local, userAgent],
+      [sha256(token), row.id, days, local, userAgent, method, twoFactorSetup],
     );
     const user = rowToUser(row);
-    return { token, user, expiresAt: s.rows[0].expires_at, passwordChangeRequired: user.mustChangePassword && !local };
+    // A provider or this machine proved the person; a password they must change is the password sign-in's business.
+    const passwordChangeRequired = user.mustChangePassword && (method === "password" || method === "password_totp" || method === "password_recovery");
+    return { token, user, expiresAt: iso(s.rows[0].expires_at)!, passwordChangeRequired, twoFactorSetupRequired: twoFactorSetup };
   }
 
   async logout(token: string): Promise<void> {
@@ -349,7 +446,7 @@ export class AuthService {
     const hash = sha256(token);
     if (token.startsWith("cts_")) {
       const r = await this.pool.query(
-        `SELECT ${USER_COLUMNS}, s.id AS session_id, s.local AS session_local, s.last_seen_at
+        `SELECT ${USER_COLUMNS}, s.id AS session_id, s.local AS session_local, s.method AS session_method, s.two_factor_setup, s.last_seen_at
          FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = $1 AND s.expires_at > now() AND u.active`,
         [hash],
       );
@@ -360,7 +457,14 @@ export class AuthService {
       }
       // `id` in the row is the user's; the session's own id comes as session_id.
       const user = rowToUser(row);
-      return { user, via: "session", sessionId: Number(row.session_id), passwordChangeRequired: user.mustChangePassword && !row.session_local };
+      const passwordSession = ["password", "password_totp", "password_recovery"].includes(row.session_method);
+      return {
+        user,
+        via: "session",
+        sessionId: Number(row.session_id),
+        passwordChangeRequired: user.mustChangePassword && passwordSession,
+        twoFactorSetupRequired: Boolean(row.two_factor_setup) && !row.totp_enabled_at,
+      };
     }
     if (token.startsWith("ctk_")) {
       const r = await this.pool.query(
@@ -371,7 +475,7 @@ export class AuthService {
         [hash],
       );
       // API keys belong to scripts and Decks, which cannot answer a password prompt: they keep working (ADR-0054).
-      return r.rows[0] ? { user: rowToUser(r.rows[0]), via: "api_key", sessionId: null, passwordChangeRequired: false } : null;
+      return r.rows[0] ? { user: rowToUser(r.rows[0]), via: "api_key", sessionId: null, passwordChangeRequired: false, twoFactorSetupRequired: false } : null;
     }
     return null;
   }
@@ -422,7 +526,7 @@ export class AuthService {
   /** The user's sessions that have not expired, newest first; `currentId` marks the one asking. */
   async listSessions(userId: number, currentId: number | null = null): Promise<SessionInfo[]> {
     const r = await this.pool.query(
-      `SELECT id, created_at, last_seen_at, expires_at, local, user_agent FROM sessions
+      `SELECT id, created_at, last_seen_at, expires_at, local, method, user_agent FROM sessions
        WHERE user_id = $1 AND expires_at > now() ORDER BY last_seen_at DESC, id DESC`,
       [userId],
     );
@@ -432,6 +536,7 @@ export class AuthService {
       lastSeenAt: iso(s.last_seen_at)!,
       expiresAt: iso(s.expires_at)!,
       local: s.local as boolean,
+      method: s.method as SessionMethod,
       userAgent: (s.user_agent as string | null) ?? null,
       current: Number(s.id) === currentId,
     }));
@@ -464,12 +569,38 @@ export class AuthService {
     );
     const row = r.rows[0];
     if (!row) return null;
-    const [sessions, apiKeys] = await Promise.all([this.listSessions(userId, currentSessionId), this.listApiKeys(userId)]);
+    const [sessions, apiKeys, codes, identities, settings] = await Promise.all([
+      this.listSessions(userId, currentSessionId),
+      this.listApiKeys(userId),
+      this.pool.query("SELECT count(*) AS n FROM recovery_codes WHERE user_id = $1 AND used_at IS NULL", [userId]),
+      this.pool.query(
+        `SELECT i.id, p.key, p.name, i.subject, i.email, i.created_at, i.last_used_at FROM user_identities i
+         JOIN identity_providers p ON p.id = i.provider_id WHERE i.user_id = $1 ORDER BY i.id`,
+        [userId],
+      ),
+      loadSettings(this.pool),
+    ]);
+    const user = rowToUser(row);
     return {
-      user: rowToUser(row),
+      user,
       createdAt: iso(row.created_at)!,
       lastSignInAt: iso(row.last_sign_in_at),
       password: passwordState(row),
+      twoFactor: {
+        enabled: row.totp_enabled_at !== null,
+        enabledAt: iso(row.totp_enabled_at),
+        recoveryCodesLeft: row.totp_enabled_at !== null ? Number(codes.rows[0].n) : 0,
+        required: twoFactorRequiredFor(settings["auth.twoFactor"], user, Boolean(row.has_password)),
+      },
+      identities: identities.rows.map((i) => ({
+        id: Number(i.id),
+        provider: i.key as string,
+        providerName: i.name as string,
+        subject: i.subject as string,
+        email: (i.email as string | null) ?? null,
+        createdAt: iso(i.created_at)!,
+        lastUsedAt: iso(i.last_used_at),
+      })),
       sessions,
       apiKeys,
     };
