@@ -257,9 +257,11 @@ export async function collectCandidates(
   for (const [i, it] of items.entries()) {
     const r = reached[i]!;
     if (r.cut) cut.add(it.rule.key);
-    // The recipient must see the watched field and the path's first field: the link that makes the record theirs.
-    const first = it.path.hops[0]?.field.key ?? it.path.people.key;
-    linkWork.push({ event: it.event, rule: it.rule, refs: r.refs, fields: [...(it.rule.field ? [it.rule.field] : []), first] });
+    // The recipient must see the watched field and the path's first field on the record: the link that makes the
+    // record theirs. A path starting with a reverse hop leaves the record through another type's link, not its own.
+    const hop = it.path.hops[0];
+    const first = hop ? (hop.dir === "out" ? hop.field.key : null) : it.path.people.key;
+    linkWork.push({ event: it.event, rule: it.rule, refs: r.refs, fields: [...(it.rule.field ? [it.rule.field] : []), ...(first ? [first] : [])] });
   }
   const groupKeys = [...new Set(recipientWork.flatMap((w) => w.rule.notifyGroups))];
   const members = await groupMembers(c, groupKeys);

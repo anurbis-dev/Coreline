@@ -197,6 +197,26 @@ describe("notification paths and groups (ADR-0109)", { skip: skipWithoutDb }, ()
     assert.deepEqual(await inbox("dee"), [], "a group member who may not read notes is not told");
   });
 
+  test("a path may start with a reverse hop", async () => {
+    // Shot status: the assignees of the shot's tasks. The record has no field of its own on the path.
+    await inboxes();
+    await rule("shot_status", { label: "Shot status", kind: "watch_field", entityType: "shot", field: "status", notify: ["^entity:task.assignees"] });
+    await write("admin", [{ op: "update", type: "shot", id: ids.s2, version: versions[`shot:${ids.s2}`], fields: { status: "ip" } }]);
+    const got = await inboxes();
+    assert.deepEqual([got.ann, got.cid], [[], ["shot_status:sh020"]]);
+  });
+
+  test("a rule whose group was deleted can still be switched off", async () => {
+    await perms.createGroup("temp", "Temp");
+    const body = { label: "Temp", kind: "created", entityType: "note", notify: ["to"], notifyGroups: ["temp"] };
+    await rule("temp_rule", body);
+    await db.pool.query("DELETE FROM groups WHERE key = 'temp'");
+    await rule("temp_rule", { ...body, enabled: false });
+    await rule("temp_rule", { ...body, notifyGroups: ["temp", "gone"] }, 400);
+    await rule("other_rule", body, 400);
+    assert.equal((await call("admin", "DELETE", "/api/notification-rules/temp_rule")).status, 204);
+  });
+
   test("the preview says who a rule would tell about a record", async () => {
     const [n] = await note("bob", "n8", { type: "task", id: ids.anim! });
     const r = await call("admin", "GET", `/api/notification-rules/note_on_my_task/recipients?id=${n!.id}`);
