@@ -150,3 +150,25 @@ export function refsOf(type, ids) {
   const unique = [...new Set(ids)];
   return unique.length > MAX_LIST_ITEMS ? null : unique.map((id) => ({ type, id }));
 }
+
+/** How many lists "Add to a list" offers: the newest changed, or the newest that match a search. */
+export const LIST_CHOICES = 50;
+
+/**
+ * The query for the lists "Add to a list" offers (ADR-0113): records of the list's type, in the project when the type
+ * is project-scoped, matching the search text when there is one (the filter language's `search`, compiled and
+ * permission-checked on the server like a grid's search box), newest changed first. A project-scoped type is offered
+ * only on a project's grid (`openAddToList` drops it elsewhere), so it always has a project here.
+ * @param {EntityType} type
+ * @param {number | null} projectId
+ * @param {string} [text]
+ */
+export function listChoicesQuery(type, projectId, text = "") {
+  /** @type {unknown[]} */
+  const parts = [];
+  if (type.projectScoped && projectId !== null) parts.push({ field: "project", op: "is", value: { type: "project", id: projectId } });
+  const q = text.trim();
+  if (q) parts.push({ search: q });
+  const filter = parts.length > 1 ? { and: parts } : parts[0];
+  return { type: type.key, ...(filter ? { filter } : {}), sort: [{ field: "updated_at", dir: "desc" }], limit: LIST_CHOICES };
+}
