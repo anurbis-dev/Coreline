@@ -341,5 +341,6 @@ function usesComputed(f: ResolvedFilter): boolean {
   if (f.kind === "condition") return !!f.field.computed;
   if (f.kind === "not") return usesComputed(f.child);
   if (f.kind === "related") return usesComputed(f.where);
+  if (f.kind === "reviewSource") return f.visible.some((e) => !!e.where && usesComputed(e.where));
   return f.children.some(usesComputed);
 }

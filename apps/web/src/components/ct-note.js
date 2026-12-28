@@ -170,7 +170,9 @@ export class CtNote extends HTMLElement {
     const first = l.links[0]?.ref;
     const media = [first ? this.media.thumb(first) : null, ...l.files.map((f) => this.media.fileState(`${NOTE.type}:${note.id}:${f.field.key}:${f.file.id}`))];
     const src = this.source;
-    const key = JSON.stringify([note.version, byline(note), names, media, src]);
+    // A note written in the version compare (ADR-0111) names the takes it was compared with.
+    const takes = compareTakes(src);
+    const key = JSON.stringify([note.version, byline(note), names, media, src, takes]);
     if (this.head.dataset.key !== key) {
       this.head.dataset.key = key;
       render(
@@ -185,8 +187,9 @@ export class CtNote extends HTMLElement {
             notes.statuses.filter((s) => !s.hidden || s.key === note.fields[NOTE.status]).map((s) => h("option", { value: s.key, selected: s.key === note.fields[NOTE.status] }, s.label ?? s.key)),
           ),
           h("span", { class: "ct-muted" }, byline(note)),
-          src ? h("a", { class: "ct-button ct-note__review", href: reviewHref(src) }, t("notes.openReview")) : null,
+          src ? h("a", { class: "ct-button ct-note__review", href: reviewHref(src) }, t(takes ? "notes.openCompare" : "notes.openReview")) : null,
         ),
+        takes ? h("p", { class: "ct-muted ct-note__compare" }, t("notes.fromCompare", { takes })) : null,
         l.links.length || l.people.length ? h("div", { class: "ct-note__links" }, l.links.length ? cardThumb(schema, this.media, l, this.projectId) : null, linkChips(schema, l, this.projectId)) : null,
         h("p", { class: "ct-note__body" }, body ? formatValue(body, note.fields[NOTE.body]) : ""),
         attachments(this.media, { type: NOTE.type, id: note.id }, l, { large: true }),
@@ -255,3 +258,14 @@ export class CtNote extends HTMLElement {
   }
 }
 
+/**
+ * The takes a note written in compare was compared with (`GET /api/review-notes` `compare`, ADR-0111), by name, in
+ * layer order; null for any other note. A name not loaded yet is asked for (NAMES_EVENT redraws).
+ * @param {any} src
+ * @returns {string | null}
+ */
+function compareTakes(src) {
+  const takes = Array.isArray(src?.compare?.takes) ? src.compare.takes : [];
+  if (takes.length < 2) return null;
+  return takes.map((/** @type {{ type: string, id: number }} */ r) => links.name(r) ?? `${r.type} ${r.id}`).join(" · ");
+}

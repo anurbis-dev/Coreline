@@ -4,7 +4,7 @@
 // first filled single link (in the type's field order) to another type that is not a person, such as a version's
 // task, else its shot or asset.
 
-import { extOf, mediaKind } from "./review-store.js";
+import { extOf, mediaKind, parseAssetId } from "./review-store.js";
 
 /**
  * @typedef {import("./schema.js").Schema} Schema
@@ -129,4 +129,235 @@ export function compareAsset(aid, file, name = null) {
     height: Number(file.height) || 0,
     duration: Number(file.duration) || 0,
   };
+}
+
+/** The most files a stored comparison opens (the file, its 12 other takes and the screening's items around it). */
+export const MAX_SESSION = 1 + 2 * SIBLINGS;
+const LAYOUT_NAMES = new Set(["swipe", "stack", "grid", "row", "col"]);
+
+/**
+ * A comparison stored with a note (Sight's FORMAT.md `compare`, ADR-0111), checked before it is opened: ids that name a
+ * Coreline review (`type/id/field`), each once, at most MAX_SESSION; `sel` one of them (else the first); only Sight's
+ * layouts, blends and directions; offsets as whole frames. Null when fewer than two files are left: a comparison of
+ * one file is no comparison.
+ * @param {unknown} raw
+ * @returns {{ ids: string[], sel: string, layout?: string, blend?: string, dir?: string, starts?: Record<string, number> } | null}
+ */
+export function sessionOf(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const s = /** @type {Record<string, any>} */ (raw);
+  if (!Array.isArray(s.ids)) return null;
+  /** @type {string[]} */
+  const ids = [];
+  for (const x of s.ids) if (typeof x === "string" && parseAssetId(x) && !ids.includes(x) && ids.length < MAX_SESSION) ids.push(x);
+  if (ids.length < 2) return null;
+  /** @type {ReturnType<typeof sessionOf> & {}} */
+  const out = { ids, sel: typeof s.sel === "string" && ids.includes(s.sel) ? s.sel : /** @type {string} */ (ids[0]) };
+  if (LAYOUT_NAMES.has(s.layout)) out.layout = s.layout;
+  if (s.blend === "over" || s.blend === "difference") out.blend = s.blend;
+  if (s.dir === "x" || s.dir === "y") out.dir = s.dir;
+  if (s.starts && typeof s.starts === "object" && !Array.isArray(s.starts)) {
+    /** @type {Record<string, number>} */
+    const starts = {};
+    for (const id of ids) {
+      const f = Number(s.starts[id]);
+      if (Number.isFinite(f) && f !== 0) starts[id] = Math.round(f);
+    }
+    if (Object.keys(starts).length) out.starts = starts;
+  }
+  return out;
+}
+
+/**
+ * The comparison a note was written in, for "Open in review" (ADR-0111): the note row with this id, or the note whose
+ * reply has it, when that note stores a comparison of two or more files. `at` is the note's frame (the selected
+ * clip's own time, FORMAT.md `ctx.t`), or null for a picture.
+ * @param {readonly any[]} rows the review's live rows
+ * @param {string} focus a note or reply id
+ * @returns {{ note: string, session: NonNullable<ReturnType<typeof sessionOf>>, at: number | null } | null}
+ */
+export function noteCompare(rows, focus) {
+  const id = String(focus ?? "").toLowerCase();
+  if (!id) return null;
+  for (const r of rows) {
+    if (r?.kind !== "note" || r.deleted_at != null || !r.data) continue;
+    const replies = Array.isArray(r.data.replies) ? r.data.replies : [];
+    if (String(r.id).toLowerCase() !== id && !replies.some((/** @type {any} */ x) => String(x?.id ?? "").toLowerCase() === id)) continue;
+    const session = sessionOf(r.data.compare);
+    if (!session) return null;
+    const t = Number(r.data.ctx?.t);
+    return { note: String(r.id).toLowerCase(), session, at: r.data.ctx && Number.isFinite(t) && t >= 0 ? t : null };
+  }
+  return null;
+}
+
+/**
+ * What a note written in compare stores beside its text (the annotator's `noteExtra`): the comparison on screen, when
+ * it holds two or more files (FORMAT.md `compare`); nothing for a compare of one file.
+ * @param {unknown} session compare.js `session()`
+ * @returns {{ compare: unknown } | null}
+ */
+export function compareExtra(session) {
+  const s = /** @type {any} */ (session);
+  return s && Array.isArray(s.ids) && s.ids.length > 1 ? { compare: s } : null;
+}
+
+/**
+ * The version compare on screen as its annotator sees it (ADR-0111): the compare, its overlay, the selected layer's
+ * viewer (compare.js `onView`) and file, that file's live subscription, and the files annotated while it was open.
+ * @typedef {{ cmp: any, el: HTMLElement | null, view: any, aid: string | null, unwatch: (() => void) | null, used: Set<string> }} CompareContext
+ */
+
+/**
+ * The compare-specific hooks of Sight's second annotator (Sight's index.html `cmpAnnot`): its notes button and eye in
+ * the compare's bar, the compare's one clock instead of a video element, the selected layer's capabilities, and the
+ * comparison stored with a new note. `cx` answers the compare on screen (null when none).
+ * @param {() => CompareContext | null} cx
+ * @param {{ can(aid: string, cap: string): boolean }} store
+ * @param {() => any} annot the annotator these hooks are given to (made after them)
+ */
+export function compareAnnotatorHooks(cx, store, annot) {
+  return {
+    // The selected layer's review capabilities (ADR-0039): another take may allow less than the file on screen.
+    can: (/** @type {string} */ cap) => {
+      const aid = cx()?.aid;
+      return aid ? store.can(aid, cap) : true;
+    },
+    // The compare's own bar has the notes button and the eye (compare.js), so its notes read as the review's do.
+    notesBtn: () => cx()?.el?.querySelector(".cmp-notesb") ?? null,
+    eyeBtn: () => cx()?.el?.querySelector(".cmp-eyeb") ?? null,
+    notesBtnShown: () => !!cx()?.cmp?.isOpen(),
+    pauseVideo: () => cx()?.cmp?.pause(),
+    seekVideo: (/** @type {number} */ time) => {
+      const c = cx()?.cmp;
+      const id = c?.selectedId();
+      if (c && id) c.seekLayer(id, time);
+    },
+    noteExtra: () => compareExtra(cx()?.cmp?.session()),
+    // A press on a swipe split, or Alt+drag, is the compare's.
+    passThrough: (/** @type {PointerEvent} */ e) => !!cx()?.cmp?.wantsPress(e),
+    stackHasDrawings: () => !!cx()?.cmp?.layersHaveDraws(),
+    onHiddenChange: () => cx()?.cmp?.syncDraws(),
+    videoTime: () => cx()?.cmp?.selTime(),
+    // A note's picture is the whole comparison as shown.
+    captureView: (/** @type {number} */ dpr) => cx()?.cmp?.captureView(dpr),
+    onModeChange: (/** @type {boolean} */ on) => {
+      const c = cx();
+      if (!c) return;
+      if (on && c.aid) c.used.add(c.aid);
+      c.el?.querySelector(".cmp-annb")?.classList.toggle("on", !!on);
+      c.cmp?.relayout(); // the notes panel takes the right edge
+    },
+    // The selected layer's timeline marks and drawings, live, for compare's shared timeline and the other layers.
+    marksChanged: () => {
+      const c = cx();
+      const a = annot();
+      if (!c?.aid || !c.cmp || !a || a.loading()) return;
+      c.cmp.setMarks(c.aid, a.marks());
+      const d = a.drawList();
+      c.cmp.setDraws(c.aid, d.items, d.noteIds);
+    },
+  };
+}
+
+/**
+ * Annotating in one version compare (ADR-0111): the hooks compare.js takes for it, A / C / Shift+H and the annotator's
+ * own keys, and the clean-up when the compare closes. The annotator follows the selected layer: that file's notes are
+ * read for the notes button and panel whether drawing or not, and rows written elsewhere reach it live (rule 5).
+ * @param {{
+ *   annot: any,
+ *   watch: (aid: string, apply: (rows: any[]) => void) => () => void,
+ *   onShared: (ctx: CompareContext | null) => void,
+ *   onNoLayer: () => void,
+ *   hotkey: (e: KeyboardEvent, combo: string) => boolean,
+ * }} o `onShared` makes the context the page's current one (null on close); `onNoLayer` says the selected layer is hidden
+ */
+export function compareAnnotating(o) {
+  const { annot } = o;
+  /** @type {CompareContext} */
+  const ctx = { cmp: null, el: null, view: null, aid: null, unwatch: null, used: new Set() };
+  let closed = false;
+  const bind = () => {
+    const view = ctx.view;
+    if (!view || closed) return false;
+    if (ctx.aid !== view.asset.id) {
+      const aid = view.asset.id;
+      ctx.aid = aid;
+      ctx.unwatch?.();
+      ctx.unwatch = o.watch(aid, (rows) => {
+        if (!closed && ctx.aid === aid) annot.applyRows(rows);
+      });
+      annot.setAsset(view.asset);
+      annot.refreshCaps?.();
+    }
+    annot.bind2d(view);
+    annot.repaintEye();
+    if (annot.isOn() && ctx.aid) ctx.used.add(ctx.aid);
+    return true;
+  };
+  /** @param {boolean} [force] */
+  const toggle = (force = undefined) => {
+    const want = force ?? !annot.isOn();
+    if (!want) return annot.toggle(false);
+    if (!bind()) return o.onNoLayer();
+    annot.toggle(true);
+    if (annot.isOn() && ctx.aid) ctx.used.add(ctx.aid);
+  };
+  const hooks = {
+    onOpen: (/** @type {HTMLElement} */ el) => {
+      ctx.el = el;
+      o.onShared(ctx);
+      annot.mount(el);
+    },
+    onView: (/** @type {any} */ view) => {
+      ctx.view = view;
+      // The selected layer hidden: annotating stops (✎ refuses until a layer is shown again).
+      if (!view) return annot.toggle(false);
+      bind();
+    },
+    onPlaced: () => annot.viewChanged(),
+    onTime: () => annot.followPlayhead?.(),
+    drawingsHidden: () => !!annot.hidden(),
+    annotPaintsSel: () => !annot.hidden() && !!ctx.view,
+    drawList: () => annot.drawList(),
+    onDraws: () => annot.repaintEye(),
+    onAnnotButton: () => toggle(),
+    annotating: () => annot.isOn(),
+    abortAnnot: () => annot.abortGesture(),
+    snapTime: (/** @type {number} */ time, /** @type {number} */ tol) => annot.snapTime(time, tol),
+  };
+  /**
+   * A key while the compare is open, ahead of the compare's own: the annotator's help owns the keyboard; drawing, its
+   * keys come first; A draws, C opens the notes, Shift+H hides the drawings. True when the key was used here.
+   * @param {KeyboardEvent} e
+   * @param {boolean} typing the key goes to a text box
+   */
+  const onKey = (e, typing) => {
+    if (annot.helpOpen()) {
+      annot.onKey(e);
+      return true;
+    }
+    if (annot.isOn() && annot.onKey(e)) return true;
+    if (typing) return false;
+    if (!e.repeat && o.hotkey(e, "KeyA")) {
+      e.preventDefault();
+      toggle();
+      return true;
+    }
+    if (!annot.isOn() && (o.hotkey(e, "KeyC") || o.hotkey(e, "Shift+KeyH"))) {
+      e.preventDefault();
+      annot.onKey(e);
+      return true;
+    }
+    return false;
+  };
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    annot.unmount();
+    ctx.unwatch?.();
+    ctx.unwatch = null;
+    o.onShared(null);
+  };
+  return { ctx, hooks, toggle, onKey, close };
 }

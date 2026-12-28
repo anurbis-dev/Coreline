@@ -1,7 +1,7 @@
 // Roles, rules, and compiled per-user access (ADR-0009). Union-only: a user may do what any of their rules allows.
 
 import type pg from "pg";
-import { validateFilter, type EntityTypeDef, type ResolvedFilter } from "@coreline/shared";
+import { validateFilter, type EntityTypeDef, type ResolvedFilter, type ResolvedReviewSource } from "@coreline/shared";
 import { PROJECT_TYPE, type EntityTypeMeta, type FieldMeta, type LoadedSchema } from "../meta/meta.ts";
 import { ADMIN_ROLE, type User } from "./auth.ts";
 import { queryReferences } from "../data/query-fields.ts";
@@ -182,7 +182,7 @@ export function compileAccess(
   schema: LoadedSchema,
   assignments: Array<{ rules: RoleRule[]; projectId: number | null }>,
   myProjects: readonly number[] = [],
-  options: { finance?: boolean } = {},
+  options: { finance?: boolean; mirrorTypes?: readonly string[] } = {},
 ): Access {
   if (user.isAdmin) return adminAccess(user, schema, myProjects);
   const finance = options.finance === true;
@@ -248,11 +248,19 @@ export function compileAccess(
     }
   }
 
-  const rows = (entityType: string, op: Op): ResolvedFilter | null | "deny" => {
+  const ruleRows = (entityType: string, op: Op): ResolvedFilter | null | "deny" => {
     const list = grants.get(entityType)?.rows[op] ?? [];
     if (list.length === 0) return "deny";
     if (list.some((c) => c === null)) return null;
     return { kind: "or", children: list as ResolvedFilter[] };
+  };
+  // Filled in below, once the review capabilities can be asked (ADR-0110).
+  let reviewSource: ResolvedReviewSource | null = null;
+  const mirrorTypes = new Set(options.mirrorTypes ?? []);
+  const rows = (entityType: string, op: Op): ResolvedFilter | null | "deny" => {
+    const base = ruleRows(entityType, op);
+    if (base === "deny" || !reviewSource || !mirrorTypes.has(entityType)) return base;
+    return base === null ? reviewSource : { kind: "and", children: [base, reviewSource] };
   };
   const visible = (typeKey: string, field: FieldMeta) => {
     const g = grants.get(typeKey);
@@ -276,6 +284,36 @@ export function compileAccess(
   const restricted: Record<string, EntityTypeDef> = {};
   for (const t of types.values()) restricted[t.key] = { key: t.key, fields: [...t.fields.values()].map((f) => f.def) };
 
+  const reviewRows = (entityType: string, field: string, cap: ReviewCap): ResolvedFilter | null | "deny" => {
+    const g = grants.get(entityType);
+    const f = types.get(entityType)?.fields.get(field);
+    if (!g || !f) return "deny";
+    // The field must also be editable for a write-side capability, as for any field change.
+    if (cap !== "view" && !(g.edit === "all" || g.edit.has(field)) ) return "deny";
+    const has = (set: Set<string> | "all") => set === "all" || set.has(field);
+    const list = g.review.filter((x) => x.cap === cap && has(x.fields)).map((x) => x.condition);
+    const legacy = g.legacy;
+    if (cap === "view" ? has(legacy.view) : has(legacy.edit)) list.push(...(cap === "view" ? legacy.viewRows : legacy.editRows));
+    if (list.length === 0) return "deny";
+    if (list.some((c) => c === null)) return null;
+    return { kind: "or", children: list as ResolvedFilter[] };
+  };
+  // Mirrored review notes follow their review (ADR-0110): a note mirrored from a review the reader may not view is
+  // left out of the mirror types' rows. Not needed when the reader views every review there can be.
+  if (mirrorTypes.size) {
+    const visible: Array<{ type: string; field: string; where: ResolvedFilter | null }> = [];
+    let restrictedReviews = false;
+    for (const [typeKey, type] of schema.types) {
+      for (const [fieldKey, f] of type.fields) {
+        if (f.def.type !== "file" && f.def.type !== "image") continue;
+        const where = reviewRows(typeKey, fieldKey, "view");
+        if (where !== null) restrictedReviews = true;
+        if (where !== "deny") visible.push({ type: typeKey, field: fieldKey, where });
+      }
+    }
+    if (restrictedReviews) reviewSource = { kind: "reviewSource", visible };
+  }
+
   return {
     user,
     admin: false,
@@ -283,20 +321,7 @@ export function compileAccess(
     myProjects,
     finance,
     rows,
-    reviewRows: (entityType, field, cap) => {
-      const g = grants.get(entityType);
-      const f = types.get(entityType)?.fields.get(field);
-      if (!g || !f) return "deny";
-      // The field must also be editable for a write-side capability, as for any field change.
-      if (cap !== "view" && !(g.edit === "all" || g.edit.has(field)) ) return "deny";
-      const has = (set: Set<string> | "all") => set === "all" || set.has(field);
-      const list = g.review.filter((x) => x.cap === cap && has(x.fields)).map((x) => x.condition);
-      const legacy = g.legacy;
-      if (cap === "view" ? has(legacy.view) : has(legacy.edit)) list.push(...(cap === "view" ? legacy.viewRows : legacy.editRows));
-      if (list.length === 0) return "deny";
-      if (list.some((c) => c === null)) return null;
-      return { kind: "or", children: list as ResolvedFilter[] };
-    },
+    reviewRows,
     canEditField: (entityType, field) => {
       const g = grants.get(entityType);
       const f = types.get(entityType)?.fields.get(field);
@@ -413,8 +438,8 @@ export class PermissionService {
     const hit = cache.get(key);
     if (hit) return hit;
     // Memberships change the permissions version too (ADR-0022), so this cache key covers them.
-    const { assignments, myProjects, finance } = await this.load(user);
-    const access = compileAccess(user, schema, projectId === null ? assignments : assignmentsInProject(schema, assignments, projectId), myProjects, { finance });
+    const { assignments, myProjects, finance, mirrorTypes } = await this.load(user);
+    const access = compileAccess(user, schema, projectId === null ? assignments : assignmentsInProject(schema, assignments, projectId), myProjects, { finance, mirrorTypes });
     if (cache.size > 5000) cache.clear();
     cache.set(key, access);
     return access;
@@ -423,8 +448,8 @@ export class PermissionService {
   /** What a user may do, as a matrix; inside one project when `projectId` is given. Not cached: an admin's question. */
   async report(user: User, schema: LoadedSchema, projectId: number | null): Promise<AccessReport> {
     if (user.kind === "client") return describeAccess(await this.clientAccess(user, schema), schema, projectId);
-    const { assignments, myProjects, finance } = await this.load(user);
-    const access = compileAccess(user, schema, projectId === null ? assignments : assignmentsInProject(schema, assignments, projectId), myProjects, { finance });
+    const { assignments, myProjects, finance, mirrorTypes } = await this.load(user);
+    const access = compileAccess(user, schema, projectId === null ? assignments : assignmentsInProject(schema, assignments, projectId), myProjects, { finance, mirrorTypes });
     return describeAccess(access, schema, projectId);
   }
 
@@ -441,9 +466,11 @@ export class PermissionService {
   }
 
   /** A user's memberships and role assignments (none for an admin, who bypasses rules). */
-  private async load(user: User): Promise<{ assignments: Array<{ rules: RoleRule[]; projectId: number | null }>; myProjects: number[]; finance: boolean }> {
+  private async load(
+    user: User,
+  ): Promise<{ assignments: Array<{ rules: RoleRule[]; projectId: number | null }>; myProjects: number[]; finance: boolean; mirrorTypes: string[] }> {
     const myProjects = (await this.pool.query("SELECT project_id FROM project_members WHERE user_id = $1 ORDER BY project_id", [user.id])).rows.map((x) => Number(x.project_id));
-    if (user.isAdmin) return { assignments: [], myProjects, finance: true };
+    if (user.isAdmin) return { assignments: [], myProjects, finance: true, mirrorTypes: [] };
     const r = await this.pool.query(
       `SELECT r.key, r.rules, r.abilities, ra.project_id FROM role_assignments ra JOIN roles r ON r.id = ra.role_id
        WHERE ra.user_id = $1 OR ra.group_id IN (SELECT group_id FROM group_members WHERE user_id = $1)`,
@@ -460,7 +487,7 @@ export class PermissionService {
     });
     // Finance counts only from studio-wide assignments (ADR-0088): field visibility is per type, not per project.
     const finance = r.rows.some((row) => row.project_id === null && Array.isArray(row.abilities) && row.abilities.includes(FINANCE));
-    return { assignments, myProjects, finance };
+    return { assignments, myProjects, finance, mirrorTypes: await mirrorTypes(this.pool) };
   }
 
   async createGroup(key: string, name: string): Promise<number> {
@@ -554,6 +581,24 @@ export class PermissionService {
   }
 }
 
+/**
+ * The note types that can hold mirrored review notes (ADR-0110): those with links, read by a loose index scan of the
+ * link table's (note_type, note_id) index, plus the type `review.noteMirror` names. Saving that setting bumps the
+ * permissions version, so a new type counts before its first link.
+ */
+export async function mirrorTypes(db: pg.Pool | pg.ClientBase): Promise<string[]> {
+  const r = await db.query(
+    `WITH RECURSIVE t(k) AS (
+       SELECT min(note_type) FROM review_note_links
+       UNION ALL SELECT (SELECT min(note_type) FROM review_note_links WHERE note_type > t.k) FROM t WHERE t.k IS NOT NULL)
+     SELECT k FROM t WHERE k IS NOT NULL`,
+  );
+  const out = new Set<string>(r.rows.map((x) => x.k as string));
+  const config = (await loadSettings(db))["review.noteMirror"] as { type?: unknown } | undefined;
+  if (typeof config?.type === "string") out.add(config.type);
+  return [...out];
+}
+
 async function deleteAssignment(db: pg.Pool | pg.ClientBase, roleKey: string, to: { userId: number } | { groupKey: string }, projectId: number | null): Promise<void> {
   await db.query(
     `DELETE FROM role_assignments WHERE role_id = (SELECT id FROM roles WHERE key = $1)
@@ -579,6 +624,7 @@ export function usesFinance(schema: LoadedSchema, f: ResolvedFilter): boolean {
     const via = schema.types.get(f.type)?.fields.get(f.via.key);
     return (via !== undefined && isFinanceField(via)) || usesFinance(schema, f.where);
   }
+  if (f.kind === "reviewSource") return f.visible.some((e) => !!e.where && usesFinance(schema, e.where));
   return f.children.some((c) => usesFinance(schema, c));
 }
 
@@ -586,5 +632,6 @@ function usesComputed(f: ResolvedFilter): boolean {
   if (f.kind === "condition") return !!f.field.computed || f.steps.some((st) => !!st.field.computed);
   if (f.kind === "not") return usesComputed(f.child);
   if (f.kind === "related") return usesComputed(f.where);
+  if (f.kind === "reviewSource") return f.visible.some((e) => !!e.where && usesComputed(e.where));
   return f.children.some(usesComputed);
 }

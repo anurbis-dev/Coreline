@@ -101,6 +101,7 @@ A local daemon with a localhost API. It keeps a local cache synchronized by `seq
 | Row-local formula values in realtime deltas and catch-up (ADR-0093) | within the delivery and catch-up budgets (measured: delivery unchanged within noise, 12–18 ms p50 with five formulas for 500 clients; stamping 3.5–5.7 µs a record) |
 | 3D poster and thumbnail in the media worker (ADR-0112) | under 2 s for a 20,000-triangle textured model on one core (measured 0.6–0.9 s for 576–15,452 triangles); a model is stopped after 180 s and gets no poster |
 | 3D model on the client review site (ADR-0102) | no JavaScript added to the first load (the viewer loads with the first model); a model above 100 MB on a phone or tablet, 500 MB elsewhere, is refused before download with the sizes said; loading shows byte progress |
+| Notes for a reader who may not view every review: the mirrored-note condition (ADR-0110), 100k notes, half mirrored | page of 100 under +5 ms, count or group count over all notes within 150 ms (measured +0.6–1.4 ms on a page; count +17–22 ms, group count +16–20 ms, 24–36 ms p50 in all) |
 | Webhook dispatcher with 20 hooks (ADR-0091) | 2,000 events per second (measured 2,370–2,570 with 125,000 deliveries written; no cost on the write path) |
 
 CI fails a build when a measured value worsens by more than 20%.

@@ -17,6 +17,22 @@ export interface SightCompare {
   isOpen(): boolean;
   onKey(e: KeyboardEvent): boolean;
   pause(): void;
+  /** What a note made now stores (FORMAT.md `compare`), or null. */
+  session(): { ids: string[]; sel: string; [key: string]: unknown } | null;
+  /** Moves the clip `id` to its own time `t` (seconds) on the shared clock. */
+  seekLayer(id: string, t: number): void;
+  selectedId(): string | null;
+  /** The annotator asks first: a press on a swipe split or Alt+drag is the compare's. */
+  wantsPress(e: PointerEvent): boolean;
+  relayout(): void;
+  setMarks(id: string, marks: { t: number; note?: boolean }[]): void;
+  setDraws(id: string, items: unknown[], noteIds: Iterable<string>): void;
+  selTime(): number | undefined;
+  layersHaveDraws(): boolean;
+  syncDraws(): void;
+  captureView(dpr: number): unknown;
+  /** Resolves once the clips' frame rates are known. */
+  ready(): Promise<unknown>;
   [member: string]: unknown;
 }
 

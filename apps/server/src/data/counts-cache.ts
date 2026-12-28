@@ -163,5 +163,11 @@ function collectTypes(f: ResolvedFilter, out: Set<string>): void {
   else if (f.kind === "related") {
     out.add(f.type);
     collectTypes(f.where, out);
+  } else if (f.kind === "reviewSource") {
+    // ADR-0110: a change of a reviewed record can show or hide its mirrored notes.
+    for (const e of f.visible) {
+      out.add(e.type);
+      if (e.where) collectTypes(e.where, out);
+    }
   } else for (const c of f.children) collectTypes(c, out);
 }
