@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { createTestDb, skipWithoutDb, type TestDb } from "../../server/src/db/testing.ts";
 import { DiskStorage, StorageRegistry } from "../../server/src/files/storage.ts";
 import { MEDIA_QUEUE, PgBossMediaQueue } from "../../server/src/files/queue.ts";
-import { dominantColor, fit, fitBox, isWideColour, makeVideoRenditions, probe, processFile, runTool, SCRUB_COPY, scrubCopyArgs, sourceMatrix, webVideoArgs, type Probe } from "./media.ts";
+import { dominantColor, fit, fitBox, isWideColour, makeScrubAudio, makeVideoRenditions, probe, processFile, runTool, SCRUB_AUDIO, scrubAudioArgs, SCRUB_COPY, scrubCopyArgs, sourceMatrix, webVideoArgs, type Probe } from "./media.ts";
 import { mediaOptions } from "../../server/src/files/media-settings.ts";
 import { emptyTrash } from "../../server/src/files/files.ts";
 import { loadSettings, SETTINGS } from "../../server/src/settings.ts";
@@ -159,6 +159,71 @@ describe("media processing", { skip: skipWithoutDb || (hasFfmpeg ? false : "ffmp
     assert.ok(frames.every((line) => !line.includes("B")), "no B-frames");
   });
 
+  test("a video with sound gets a scrub sound: headerless mono 16-bit PCM at 16 kHz from time 0 (ADR-0116)", async () => {
+    const id = await addFile(join(src, "clip.mov"), "sound.mov", "video/quicktime");
+    await processFile(db.pool, storages, id);
+    const rows = Object.fromEntries((await db.pool.query("SELECT * FROM renditions WHERE file_id = $1", [id])).rows.map((x) => [x.kind, x]));
+    const r = rows.scrub_audio;
+    assert.ok(r, "a scrub_audio rendition");
+    assert.equal(r.mime, "application/octet-stream");
+    assert.match(r.key, /scrub_audio\.pcm$/);
+    assert.deepEqual([r.width, r.height], [null, null]);
+    const bytes = await readFile(join(root, r.key));
+    assert.equal(Number(r.size), bytes.length);
+    assert.deepEqual(r.extra, { sampleRate: 16000, channels: 1, format: "s16le", samples: bytes.length / 2 });
+    // 4 s of a 440 Hz sine: about 64 000 samples, no header (the first bytes are samples, not "RIFF"), and loud.
+    assert.ok(Math.abs(bytes.length / 2 / SCRUB_AUDIO.sampleRate - 4) < 0.1, `${bytes.length / 2} samples`);
+    assert.notEqual(bytes.subarray(0, 4).toString("latin1"), "RIFF");
+    const pcm = new Int16Array(bytes.buffer, bytes.byteOffset, bytes.length / 2);
+    const mid = pcm.subarray(16000, 32000);
+    assert.ok(Math.max(...mid.map(Math.abs)) > 3000, "the sine is there");
+    // A 440 Hz sine crosses zero 880 times a second.
+    let crossings = 0;
+    for (let i = 1; i < mid.length; i++) if ((mid[i - 1]! < 0) !== (mid[i]! < 0)) crossings++;
+    assert.ok(Math.abs(crossings - 880) < 20, `${crossings} zero crossings`);
+    assert.equal(rows.web.extra.audio, true);
+    assert.equal(rows.web.extra.scrubAudioError, undefined);
+  });
+
+  test("a silent video gets no scrub sound, and its web version says it has none (ADR-0116)", async () => {
+    const silent = join(src, "silent.mov");
+    await runTool("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25:duration=2", "-c:v", "libx264", "-pix_fmt", "yuv420p", silent]);
+    const id = await addFile(silent, "silent.mov", "video/quicktime");
+    await processFile(db.pool, storages, id);
+    const rows = Object.fromEntries((await db.pool.query("SELECT * FROM renditions WHERE file_id = $1", [id])).rows.map((x) => [x.kind, x]));
+    assert.deepEqual(Object.keys(rows).sort(), ["poster", "scrub", "scrub_copy", "web"]);
+    assert.equal(rows.web.extra.audio, false);
+    assert.equal((await db.pool.query("SELECT status FROM files WHERE id = $1", [id])).rows[0].status, "ready");
+  });
+
+  test("a scrub sound that fails leaves the file's other renditions and records why (ADR-0116)", async () => {
+    const silent = join(src, "silent.mov");
+    const dir = await mkdtemp(join(tmpdir(), "media-sound-"));
+    // A probe that claims sound the file does not have: ffmpeg finds no audio stream to map.
+    const p = { ...(await probe(silent)), hasAudio: true };
+    const alone = await makeScrubAudio(silent, dir, p);
+    assert.equal(alone.rendition, null);
+    assert.match(alone.error!, /ffmpeg failed/);
+    const defaults = Object.fromEntries(Object.entries(SETTINGS).map(([k, v]) => [k, v.default])) as unknown as Parameters<typeof mediaOptions>[0];
+    const out = await makeVideoRenditions(silent, dir, p, mediaOptions(defaults));
+    assert.deepEqual(out.map((r) => r.kind).sort(), ["poster", "scrub", "scrub_copy", "web"]);
+    const web = out.find((r) => r.kind === "web")!;
+    assert.equal(web.extra?.audio, true);
+    assert.match(String(web.extra?.scrubAudioError), /ffmpeg failed/);
+  });
+
+  test("scrub sound arguments: the first audio stream, mono, 16 kHz, raw s16le, aligned to time 0", () => {
+    const a = scrubAudioArgs("in.mov", "out.pcm");
+    const after = (flag: string) => a[a.indexOf(flag) + 1];
+    assert.equal(after("-map"), "0:a:0");
+    assert.equal(after("-ac"), "1");
+    assert.equal(after("-ar"), "16000");
+    assert.equal(after("-c:a"), "pcm_s16le");
+    assert.equal(after("-f"), "s16le");
+    assert.equal(after("-af"), "aresample=async=1:first_pts=0");
+    assert.equal(a.at(-1), "out.pcm");
+  });
+
   test("scrub copy arguments: capped at 960x540 either orientation, no audio, the web version's colour handling", () => {
     const base: Probe = { kind: "video", width: 3840, height: 2160, fps: 24, duration: 10, hasAudio: true, colorSpace: "bt709", colorPrimaries: "bt709", colorTransfer: "bt709", videoDuration: 10 };
     const wide = scrubCopyArgs("in.mov", "out.mp4", base);
@@ -181,7 +246,7 @@ describe("media processing", { skip: skipWithoutDb || (hasFfmpeg ? false : "ffmp
     assert.equal(f.status, "ready");
     assert.equal(f.kind, "video");
     const r = Object.fromEntries((await db.pool.query("SELECT * FROM renditions WHERE file_id = $1", [id])).rows.map((x) => [x.kind, x]));
-    assert.deepEqual(Object.keys(r).sort(), ["poster", "scrub", "scrub_copy", "web"]);
+    assert.deepEqual(Object.keys(r).sort(), ["poster", "scrub", "scrub_audio", "scrub_copy", "web"]);
 
     const web = join(root, r.web.key);
     const webProbe = await probe(web);
