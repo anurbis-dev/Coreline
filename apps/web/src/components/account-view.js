@@ -110,12 +110,33 @@ export function sessionList(sessions, revoke) {
       h("span", { class: "ct-admin__name" }, deviceName(s.userAgent) ?? t("account.unknownDevice")),
       s.current ? h("span", { class: "ct-badge ct-badge--on" }, t("account.thisSession")) : null,
       s.local ? h("span", { class: "ct-badge", title: t("account.localHint") }, t("account.local")) : null,
+      s.method === "sso" ? h("span", { class: "ct-badge" }, t("account.viaSso")) : null,
+      s.method === "password_totp" || s.method === "password_recovery" ? h("span", { class: "ct-badge" }, t("account.viaTwoFactor")) : null,
       h("span", { class: "ct-muted ct-admin__choices" }, t("account.sessionTimes", { seen: formatDateTime(s.lastSeenAt), started: formatDateTime(s.createdAt) })),
     ],
     (s) => {
       const run = revoke(s);
       return run ? { label: t("account.signOutSession"), run } : null;
     },
+  );
+}
+
+/**
+ * Provider identities linked to the account (ADR-0114); `unlink` removes one (null hides the action).
+ * @param {import("../lib/account.js").Identity[]} identities
+ * @param {((i: import("../lib/account.js").Identity) => Promise<unknown>) | null} unlink
+ */
+export function identityList(identities, unlink) {
+  return actionList(
+    identities,
+    t("account.noIdentities"),
+    (i) => [
+      h("span", { class: "ct-admin__name" }, i.providerName),
+      h("code", { class: "ct-muted" }, i.subject),
+      i.email ? h("span", { class: "ct-muted" }, i.email) : null,
+      h("span", { class: "ct-muted ct-admin__choices" }, t("account.identityTimes", { linked: formatDateTime(i.createdAt), used: when(i.lastUsedAt) })),
+    ],
+    (i) => (unlink ? { label: t("account.unlink"), run: () => unlink(i) } : null),
   );
 }
 

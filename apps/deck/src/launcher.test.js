@@ -12,13 +12,14 @@ import { dirname, join } from "node:path";
 import { buildApp } from "../../server/src/app.ts";
 import { SchemaCache } from "../../server/src/api/schema-cache.ts";
 import { AuthService } from "../../server/src/auth/auth.ts";
+import { base32Decode, hotp, totpStep } from "../../server/src/auth/totp.ts";
 import { PermissionService } from "../../server/src/auth/permissions.ts";
 import { createTestDb, skipWithoutDb } from "../../server/src/db/testing.ts";
 import { MetaService } from "../../server/src/meta/meta.ts";
 import { importSchema } from "../../server/src/meta/transfer.ts";
 import { RealtimeHub } from "../../server/src/realtime/hub.ts";
 import { keyIdentity, ownerHash as agentOwnerHash, userDataDir as agentDataDir, userIdentity } from "../../agent/src/data-dir.ts";
-import { api, ApiError, openSession, ownerHash, readConfig, userDataDir, whoami, writeConfig, writeSession } from "./account.js";
+import { api, ApiError, openSession, TWO_FACTOR_REQUIRED, ownerHash, readConfig, userDataDir, whoami, writeConfig, writeSession } from "./account.js";
 import { AgentProcess, agentCall, freePort } from "./agent-process.js";
 import { CONNECT_GRACE_MS, connectionStatus, Launcher } from "./launcher.js";
 
@@ -94,6 +95,8 @@ describe("Deck with the agent as its child", { skip: skipWithoutDb, concurrency:
   let dir = "";
   /** @type {Record<string, number>} */
   const ids = {};
+  /** @type {AuthService} */
+  let authService;
   /** @type {Array<{ stop(): Promise<unknown> }>} */
   const toStop = [];
 
@@ -127,10 +130,11 @@ describe("Deck with the agent as its child", { skip: skipWithoutDb, concurrency:
     await meta.ensureBuiltins();
     await importSchema(db.pool, meta, null, JSON.parse(await readFile(new URL("../../../templates/production-schema.json", import.meta.url), "utf8")));
     const auth = new AuthService(db.pool);
+    authService = auth;
     const perms = new PermissionService(db.pool);
     await auth.createUser({ login: "admin", name: "Admin", password: "admin-password", isAdmin: true });
     const adminToken = (await auth.login("admin", "admin-password")).token;
-    app = buildApp({ checkDatabase: async () => {}, version: "test", api: { pool: db.pool, meta, auth, perms, secureCookies: false } });
+    app = buildApp({ checkDatabase: async () => {}, version: "test", api: { pool: db.pool, meta, auth, perms, secureCookies: false, sessionSecret: "deck-test-session-secret-0123456789" } });
     await app.listen({ host: "127.0.0.1", port: 0 });
     const address = /** @type {import("node:net").AddressInfo} */ (app.server.address());
     server = `http://127.0.0.1:${address.port}`;
@@ -442,5 +446,21 @@ describe("Deck with the agent as its child", { skip: skipWithoutDb, concurrency:
     const log = await readFile(join(dirname(configPath), "agent.log"), "utf8");
     assert.match(log, /refused the API key \(401\)/);
     assert.equal(log.includes(session.apiKey), false, "the key is never logged");
+  });
+
+  test("an account with a second factor signs in with its code or a recovery code (ADR-0114)", async () => {
+    await authService.createUser({ login: "cat", name: "Cat", password: "cat-password-1" });
+    const signedIn = /** @type {{ token: string }} */ (await api(server, null, "POST", "/api/auth/login", { login: "cat", password: "cat-password-1", returnToken: true }));
+    const setup = /** @type {{ secret: string }} */ (await api(server, signedIn.token, "POST", "/api/auth/2fa/setup", { password: "cat-password-1" }));
+    const key = /** @type {Buffer} */ (base32Decode(setup.secret));
+    const enabled = /** @type {{ recoveryCodes: string[] }} */ (await api(server, signedIn.token, "POST", "/api/auth/2fa/enable", { code: hotp(key, totpStep()) }));
+    await api(server, signedIn.token, "POST", "/api/auth/logout");
+
+    await assert.rejects(() => openSession(server, "cat", "cat-password-1"), (error) => error instanceof ApiError && error.code === TWO_FACTOR_REQUIRED);
+    await assert.rejects(() => openSession(server, "cat", "cat-password-1", null, "000000"), (error) => error instanceof ApiError && error.code === "wrong_code");
+    const session = await openSession(server, "cat", "cat-password-1", null, ` ${enabled.recoveryCodes[0]} `);
+    assert.equal(session.user.login, "cat");
+    assert.equal((await whoami(server, session.apiKey)).user.login, "cat", "the stored key works without a second factor");
+    await assert.rejects(() => openSession(server, "cat", "cat-password-1", null, String(enabled.recoveryCodes[0])), (error) => error instanceof ApiError && error.code === "wrong_code", "a recovery code works once");
   });
 });

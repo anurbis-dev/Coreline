@@ -4,7 +4,7 @@ import { t } from "../i18n/index.js";
 import { PASSWORD_CHANGE_EVENT, UNAUTHORIZED_EVENT } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
 import { interceptLinks, matchPath, navigate, onNavigate, safeNext } from "../lib/router.js";
-import { currentUser, forgetSession, loadSession, passwordChangeRequired } from "../lib/session.js";
+import { currentUser, forgetSession, loadSession, passwordChangeRequired, twoFactorSetupRequired } from "../lib/session.js";
 import { closeAllPopovers } from "../ui/popover.js";
 import { clientLanding, isClientAccount } from "../lib/client-site.js";
 import { CtTopbar } from "./ct-topbar.js";
@@ -19,6 +19,7 @@ import { CtTopbar } from "./ct-topbar.js";
 const ROUTES = [
   { path: "/login", tag: "ct-sign-in", public: true },
   { path: "/password", tag: "ct-password", bare: true },
+  { path: "/two-factor", tag: "ct-two-factor-setup", bare: true },
   { path: "/account", tag: "ct-account" },
   { path: "/", tag: "ct-grid", wide: true, params: { type: "project" } },
   { path: "/projects", tag: "ct-grid", wide: true, params: { type: "project" } },
@@ -83,7 +84,7 @@ export class CtApp extends HTMLElement {
     });
     // An administrator required a new password while this tab was open: ask the server, then show only that page.
     window.addEventListener(PASSWORD_CHANGE_EVENT, () => {
-      if (passwordChangeRequired()) return;
+      if (passwordChangeRequired() || twoFactorSetupRequired()) return;
       loadSession().then(
         () => this.route(),
         () => {},
@@ -121,6 +122,16 @@ export class CtApp extends HTMLElement {
       return;
     }
     if (user && !passwordChangeRequired() && route?.path === "/password") {
+      navigate(safeNext(new URLSearchParams(location.search).get("next")), { replace: true });
+      return;
+    }
+    // Then a session that must set up a second factor sees only that page (ADR-0114).
+    if (user && twoFactorSetupRequired() && route?.path !== "/two-factor") {
+      const next = location.pathname + location.search;
+      navigate(next === "/" ? "/two-factor" : `/two-factor?next=${encodeURIComponent(next)}`, { replace: true });
+      return;
+    }
+    if (user && !twoFactorSetupRequired() && route?.path === "/two-factor") {
       navigate(safeNext(new URLSearchParams(location.search).get("next")), { replace: true });
       return;
     }

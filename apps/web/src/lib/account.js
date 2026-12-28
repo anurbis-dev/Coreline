@@ -3,10 +3,12 @@
 
 /**
  * @typedef {{ set: boolean, mustChange: boolean, changedAt: string | null, expiresAt?: string | null }} PasswordState
- * @typedef {{ id: number, createdAt: string, lastSeenAt: string, expiresAt: string, local: boolean, userAgent: string | null, current: boolean }} Session
+ * @typedef {{ id: number, createdAt: string, lastSeenAt: string, expiresAt: string, local: boolean, method?: string, userAgent: string | null, current: boolean }} Session
  * @typedef {{ id: number, name: string, createdAt: string, lastUsedAt: string | null, expiresAt: string | null, revoked: boolean }} ApiKey
  * @typedef {import("./session.js").User & { active: boolean }} AccountUser
- * @typedef {{ user: AccountUser, createdAt: string, lastSignInAt: string | null, password: PasswordState, sessions: Session[], apiKeys: ApiKey[] }} Account
+ * @typedef {{ enabled: boolean, enabledAt: string | null, recoveryCodesLeft: number, required: boolean }} TwoFactorState
+ * @typedef {{ id: number, provider: string, providerName: string, subject: string, email: string | null, createdAt: string, lastUsedAt: string | null }} Identity
+ * @typedef {{ user: AccountUser, createdAt: string, lastSignInAt: string | null, password: PasswordState, twoFactor: TwoFactorState, identities: Identity[], sessions: Session[], apiKeys: ApiKey[] }} Account
  */
 
 /**

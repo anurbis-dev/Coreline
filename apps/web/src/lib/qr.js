@@ -9,6 +9,15 @@ export const MAX_VERSION = 10;
 /** Format bits of level M. */
 const ECL_FORMAT = 0;
 
+/**
+ * An array element that must exist (the tables and grids here are indexed within their bounds).
+ * @template T
+ * @param {readonly T[]} a
+ * @param {number} i
+ * @returns {T}
+ */
+const at = (a, i) => /** @type {T} */ (a[i]);
+
 /** @param {number} version */
 function rawDataModules(version) {
   let result = (16 * version + 128) * version + 64;
@@ -21,7 +30,7 @@ function rawDataModules(version) {
 }
 
 /** @param {number} version */
-const dataCodewords = (version) => Math.floor(rawDataModules(version) / 8) - ECC_PER_BLOCK[version] * BLOCKS[version];
+const dataCodewords = (version) => Math.floor(rawDataModules(version) / 8) - at(ECC_PER_BLOCK, version) * at(BLOCKS, version);
 
 /** @param {number} version */
 function alignmentPositions(version) {
@@ -120,8 +129,8 @@ export function encodeQr(text, options = {}) {
   for (let i = 0; i < bits.length; i += 8) data.push(bits.slice(i, i + 8).reduce((a, b) => (a << 1) | b, 0));
 
   // Error correction, blocks interleaved.
-  const numBlocks = BLOCKS[version];
-  const eccLen = ECC_PER_BLOCK[version];
+  const numBlocks = at(BLOCKS, version);
+  const eccLen = at(ECC_PER_BLOCK, version);
   const rawCodewords = Math.floor(rawDataModules(version) / 8);
   const numShort = numBlocks - (rawCodewords % numBlocks);
   const shortLen = Math.floor(rawCodewords / numBlocks);
@@ -137,25 +146,29 @@ export function encodeQr(text, options = {}) {
   }
   /** @type {number[]} */
   const codewords = [];
-  for (let i = 0; i < blocks[0].length; i++) {
+  for (let i = 0; i < at(blocks, 0).length; i++) {
     blocks.forEach((block, j) => {
-      if (i !== shortLen - eccLen || j >= numShort) codewords.push(block[i]);
+      if (i !== shortLen - eccLen || j >= numShort) codewords.push(at(block, i));
     });
   }
 
   // Function patterns.
+  /** @type {boolean[][]} */
   const modules = Array.from({ length: size }, () => new Array(size).fill(false));
+  /** @type {boolean[][]} */
   const isFunction = Array.from({ length: size }, () => new Array(size).fill(false));
   /** @param {number} x @param {number} y @param {boolean} dark */
   const fn = (x, y, dark) => {
-    modules[y][x] = dark;
-    isFunction[y][x] = true;
+    at(modules, y)[x] = dark;
+    at(isFunction, y)[x] = true;
   };
+  /** @param {number} x @param {number} y */
+  const isFn = (x, y) => at(at(isFunction, y), x);
   for (let i = 0; i < size; i++) {
     fn(6, i, i % 2 === 0);
     fn(i, 6, i % 2 === 0);
   }
-  for (const [cx, cy] of [[3, 3], [size - 4, 3], [3, size - 4]]) {
+  for (const [cx, cy] of /** @type {[number, number][]} */ ([[3, 3], [size - 4, 3], [3, size - 4]])) {
     for (let dy = -4; dy <= 4; dy++) {
       for (let dx = -4; dx <= 4; dx++) {
         const x = cx + dx;
@@ -212,8 +225,8 @@ export function encodeQr(text, options = {}) {
         const x = right - j;
         const upward = ((right + 1) & 2) === 0;
         const y = upward ? size - 1 - vert : vert;
-        if (!isFunction[y][x] && i < codewords.length * 8) {
-          modules[y][x] = ((codewords[i >>> 3] >>> (7 - (i & 7))) & 1) !== 0;
+        if (!isFn(x, y) && i < codewords.length * 8) {
+          at(modules, y)[x] = ((at(codewords, i >>> 3) >>> (7 - (i & 7))) & 1) !== 0;
           i++;
         }
       }
@@ -222,7 +235,10 @@ export function encodeQr(text, options = {}) {
 
   /** @param {number} mask */
   const applyMask = (mask) => {
-    for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) if (!isFunction[y][x] && masked(x, y, mask)) modules[y][x] = !modules[y][x];
+    for (let y = 0; y < size; y++) {
+      const row = at(modules, y);
+      for (let x = 0; x < size; x++) if (!isFn(x, y) && masked(x, y, mask)) row[x] = !row[x];
+    }
   };
   let chosen = options.mask ?? -1;
   if (chosen < 0) {
@@ -262,9 +278,10 @@ function penalty(m) {
     const s = Array.from({ length: size }, (_, k) => (at(k) ? "1" : "0")).join("");
     for (const pattern of ["10111010000", "00001011101"]) for (let k = s.indexOf(pattern); k >= 0; k = s.indexOf(pattern, k + 1)) score += 40;
   };
-  for (let y = 0; y < size; y++) line((x) => m[y][x]);
-  for (let x = 0; x < size; x++) line((y) => m[y][x]);
-  for (let y = 0; y < size - 1; y++) for (let x = 0; x < size - 1; x++) if (m[y][x] === m[y][x + 1] && m[y][x] === m[y + 1][x] && m[y][x] === m[y + 1][x + 1]) score += 3;
+  const c = (/** @type {number} */ x, /** @type {number} */ y) => at(at(m, y), x);
+  for (let y = 0; y < size; y++) line((x) => c(x, y));
+  for (let x = 0; x < size; x++) line((y) => c(x, y));
+  for (let y = 0; y < size - 1; y++) for (let x = 0; x < size - 1; x++) if (c(x, y) === c(x + 1, y) && c(x, y) === c(x, y + 1) && c(x, y) === c(x + 1, y + 1)) score += 3;
   const dark = m.reduce((n, row) => n + row.filter(Boolean).length, 0);
   const total = size * size;
   score += (Math.ceil(Math.abs(dark * 20 - total * 10) / total) - 1) * 10;
