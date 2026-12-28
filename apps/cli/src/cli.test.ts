@@ -21,6 +21,7 @@ import { createTestDb, skipWithoutDb, type TestDb } from "../../server/src/db/te
 import { ensureStarterSetup } from "../../server/src/setup/starter.ts";
 import { applyBatch } from "../../server/src/data/write.ts";
 import { EXIT, parseDuration, run, UPLOAD_CHUNK, USAGE } from "./cli.ts";
+import { base32Decode, hotp, totpStep } from "../../server/src/auth/totp.ts";
 import { addDays, parseCsv } from "@coreline/shared";
 import { DiskStorage, StorageRegistry } from "../../server/src/files/storage.ts";
 import { FileService } from "../../server/src/files/files.ts";
@@ -1249,6 +1250,47 @@ path: ${exe}
     const delta = lines.find((l) => l.t === "delta");
     if (delta) assert.equal(delta.changes!.find((c) => c.id === created)!.record!.fields.name, "live");
     else assert.ok(lines.some((l) => l.t === "reload"), "a fresh view only after a reload");
+  });
+
+  test("auth: second factor, API key sign-in, providers and the sign-in policy (ADR-0114)", async () => {
+    await ok("admin", ["login", "--server", server, "--login", "admin", "--password-stdin"], { stdin: "admin-password\n" });
+    await ok("admin", ["users", "add", "zed", "--name", "Zed"], { stdin: "zed-password-1\n" });
+    await ok("admin", ["users", "set-password", "zed"], { stdin: "zed-password-1\n" });
+    await ok("zed", ["login", "--server", server, "--login", "zed", "--password-stdin"], { stdin: "zed-password-1\n" });
+    assert.equal((await ok("zed", ["me", "2fa"])).twoFactor.enabled, false);
+    const setup = await ok("zed", ["me", "2fa", "setup"], { stdin: "zed-password-1\n" });
+    const code = (offset: number) => hotp(base32Decode(setup.secret)!, totpStep() + offset);
+    const enabled = await ok("zed", ["me", "2fa", "enable", code(-1)]);
+    assert.equal(enabled.recoveryCodes.length, 10);
+    const noCode = await cli("zed", ["login", "--server", server, "--login", "zed", "--password-stdin"], { stdin: "zed-password-1\n" });
+    assert.equal(noCode.code, EXIT.auth);
+    assert.match(noCode.error.message, /--code/);
+    assert.equal((await ok("zed", ["login", "--server", server, "--login", "zed", "--password-stdin"], { stdin: `zed-password-1\n${code(0)}\n` })).user.login, "zed");
+    assert.equal((await ok("zed", ["login", "--server", server, "--login", "zed", "--password-stdin", "--recovery-code", enabled.recoveryCodes[0]], { stdin: "zed-password-1\n" })).user.login, "zed");
+    // An API key instead of a sign-in.
+    const key = await ok("zed", ["keys", "create", "laptop"]);
+    assert.equal((await ok("zed-key", ["login", "--server", server, "--token-stdin"], { stdin: `${key.token}\n` })).via, "api_key");
+    assert.equal((await ok("zed-key", ["whoami"])).user.login, "zed");
+    assert.equal((await ok("admin", ["users", "2fa-reset", "zed"])).ok, true);
+    assert.equal((await ok("zed-key", ["me", "2fa"])).twoFactor.enabled, false, "API keys survive the reset");
+
+    const added = await ok("admin", ["auth", "providers", "add", "corp", "--name", "Corp", "--issuer", "http://127.0.0.1:9", "--client-id", "cid", "--client-secret-stdin", "--groups", "none", "--domains", "corp.test"], { stdin: "very-secret-value\n" });
+    assert.equal(added.provider.hasSecret, true);
+    const listed = await ok("admin", ["auth", "providers", "list"]);
+    assert.ok(listed.redirectUri.endsWith("/api/auth/oidc/callback"));
+    assert.ok(!JSON.stringify(listed).includes("very-secret-value"));
+    assert.equal((await ok("admin", ["auth", "providers", "update", "corp", "--jit", "true", "--claim-login", "upn"])).provider.claims.login, "upn");
+    assert.equal((await ok("admin", ["auth", "providers", "check", "corp"])).ok, false, "nothing listens there");
+    assert.equal((await ok("admin", ["users", "link", "zed", "--provider", "corp", "--subject", "zed-sub"])).ok, true);
+    const identity = (await ok("admin", ["users", "account", "zed"])).account.identities[0];
+    assert.equal(identity.subject, "zed-sub");
+    assert.equal((await ok("admin", ["users", "unlink", "zed", String(identity.id)])).ok, true);
+    assert.equal((await ok("admin", ["auth", "policy", "set", "--two-factor", "admins", "--session-days", "14"])).policy.twoFactor, "admins");
+    const refused = await cli("admin", ["auth", "policy", "set", "--sso-required", "true", "--break-glass", "zed"]);
+    assert.notEqual(refused.code, 0, "zed is no administrator: no break-glass");
+    assert.deepEqual((await ok("admin", ["auth", "policy"])).policy, { ssoRequired: false, breakGlass: [], twoFactor: "admins", sessionDays: 14 });
+    await ok("admin", ["auth", "policy", "set", "--two-factor", "optional", "--session-days", "30"]);
+    assert.equal((await ok("admin", ["auth", "providers", "remove", "corp"])).ok, true);
   });
 });
 

@@ -118,20 +118,50 @@ export async function myProjects(server, apiKey) {
  * @param {string} login
  * @param {string} password
  * @param {{ server?: string, apiKey?: string, apiKeyId?: number | null, user?: { id: number } } | null} [previous]
+ * @param {string} [code] The authenticator code or a recovery code, when the account has a second factor (ADR-0114).
  */
-export async function openSession(serverInput, login, password, previous = null) {
+export async function openSession(serverInput, login, password, previous = null, code = "") {
   const server = normalizeServer(serverInput);
-  const session = /** @type {{ token: string, user: { id: number, login: string, name: string }, passwordChangeRequired?: boolean }} */ (
+  /** @typedef {{ token: string, user: { id: number, login: string, name: string }, passwordChangeRequired?: boolean, twoFactorSetupRequired?: boolean }} Session */
+  const answer = /** @type {Session | { twoFactorRequired: true, challenge: string }} */ (
     await api(server, null, "POST", "/api/auth/login", { login, password, returnToken: true })
   );
+  /** @type {Session} */
+  let session;
+  if ("twoFactorRequired" in answer && answer.twoFactorRequired === true) {
+    // The account has a second factor (ADR-0114): the right password alone opens no session. Without a code the form
+    // asks for one and sends the password again with it; a recovery code is told apart by its length.
+    const factor = code.trim();
+    if (!factor) throw new ApiError(401, TWO_FACTOR_REQUIRED, "enter the code from your authenticator app");
+    const digits = factor.replace(/\s+/g, "");
+    session = /** @type {Session} */ (
+      await api(server, null, "POST", "/api/auth/login/2fa", {
+        challenge: answer.challenge,
+        ...(/^\d{6}$/.test(digits) ? { code: digits } : { recoveryCode: factor }),
+        returnToken: true,
+      })
+    );
+  } else session = /** @type {Session} */ (answer);
   if (session.passwordChangeRequired === true) {
     // The account must set a new password first (ADR-0054): such a session can do nothing else, so it cannot create
     // Deck's key. The person changes the password in the browser (<server>/account), then signs in here again.
     await closeSession(server, session.token);
     throw new ApiError(403, PASSWORD_CHANGE_REQUIRED, "set a new password in the browser, then sign in again");
   }
+  if (session.twoFactorSetupRequired === true) {
+    // The studio requires a second factor the account has not set up (ADR-0114): like a forced password change, that
+    // happens in the browser, and the restricted session can create no key. A stored key is not reused either.
+    await closeSession(server, session.token);
+    throw new ApiError(403, TWO_FACTOR_SETUP_REQUIRED, "turn on two-step verification in the browser, then sign in again");
+  }
   return keyForSession(server, session, previous);
 }
+
+/** The server's answer when the studio requires a second factor the account has not set up (ADR-0114). */
+export const TWO_FACTOR_SETUP_REQUIRED = "two_factor_setup_required";
+
+/** Deck's own answer when the account has a second factor and the form must ask for a code (ADR-0114). */
+export const TWO_FACTOR_REQUIRED = "two_factor_required";
 
 /** The server's answer when the account must set a new password before anything else (ADR-0054). */
 export const PASSWORD_CHANGE_REQUIRED = "password_change_required";

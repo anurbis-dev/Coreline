@@ -3,11 +3,12 @@
 import { t } from "../i18n/index.js";
 import { api, ApiError } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
-import { errorText, FormError } from "../lib/form.js";
+import { errorText, FormError, openForm } from "../lib/form.js";
 import { changeLanguage, changePassword } from "../lib/session.js";
 import { chooseLanguage, languageChoices } from "../lib/language-menu.js";
 import { showMessage } from "../ui/toast.js";
-import { accountFacts, keyList, newPasswordInputs, sessionList } from "./account-view.js";
+import { accountFacts, identityList, keyList, newPasswordInputs, sessionList, showSecretOnce } from "./account-view.js";
+import { codeInput, enrolment, recoveryCodesView } from "./two-factor-view.js";
 
 /** @typedef {import("../lib/account.js").Account} Account */
 
@@ -66,6 +67,13 @@ export class CtAccount extends HTMLElement {
     return [
       h("section", { class: "ct-account__section" }, h("h2", { class: "ct-section-title" }, t("account.details")), accountFacts(account)),
       h("section", { class: "ct-account__section" }, h("h2", { class: "ct-section-title" }, t("account.changePassword")), this.passwordForm(account, redraw)),
+      // Two-factor authentication protects password sign-in (ADR-0114): shown for studio accounts with a password.
+      account.password.set && account.user.kind !== "client"
+        ? h("section", { class: "ct-account__section" }, h("h2", { class: "ct-section-title" }, t("twoFactor.title")), this.twoFactorSection(account, redraw))
+        : null,
+      account.identities?.length
+        ? h("section", { class: "ct-account__section" }, h("h2", { class: "ct-section-title" }, t("account.identities")), h("p", { class: "ct-muted" }, t("account.identitiesIntro")), identityList(account.identities, null))
+        : null,
       h("section", { class: "ct-account__section" }, h("h2", { class: "ct-section-title" }, t("language.title")), this.languageField(account)),
       h(
         "section",
@@ -87,11 +95,115 @@ export class CtAccount extends HTMLElement {
       h(
         "section",
         { class: "ct-account__section" },
-        h("h2", { class: "ct-section-title" }, t("account.apiKeys")),
+        h(
+          "div",
+          { class: "ct-admin__bar" },
+          h("h2", { class: "ct-section-title" }, t("account.apiKeys")),
+          h("button", { type: "button", class: "ct-button", onclick: () => void this.newKey(redraw) }, t("account.newKey")),
+        ),
         h("p", { class: "ct-muted" }, t("account.apiKeysIntro")),
         keyList(account.apiKeys, (k) => api("DELETE", `/auth/api-keys/${k.id}`).then(redraw)),
       ),
     ];
+  }
+
+  /**
+   * A new API key, shown once (ADR-0114: how an account that signs in through its provider gets one for the CLI,
+   * scripts or Deck).
+   * @param {() => void} done
+   */
+  async newKey(done) {
+    /** @type {{ token: string } | null} */
+    let created = null;
+    const ok = await openForm({
+      title: t("account.newKey"),
+      fields: [{ key: "name", label: t("account.keyName"), type: "text", required: true, hint: t("account.keyNameHint") }],
+      submitLabel: t("account.createKey"),
+      submit: async (v) => {
+        const name = String(v.name ?? "").trim();
+        if (!name) throw new FormError(t("error.required"));
+        created = await api("POST", "/auth/api-keys", { name });
+      },
+    });
+    if (ok && created) {
+      await showSecretOnce(t("account.newKey"), /** @type {{ token: string }} */ (created).token, t("account.keyNote"));
+      done();
+    }
+  }
+
+  /**
+   * Off: a button that starts enrolment in place. On: when it was turned on, recovery codes left, new codes, turning it
+   * off (refused while the studio requires it).
+   * @param {Account} account
+   * @param {() => void} redraw
+   */
+  twoFactorSection(account, redraw) {
+    const tf = account.twoFactor;
+    const box = h("div", {});
+    if (!tf.enabled) {
+      const start = h(
+        "button",
+        {
+          type: "button",
+          class: "ct-button ct-button--primary",
+          onclick: () => render(box, enrolment({ askPassword: true, onEnabled: redraw, onCancel: redraw })),
+        },
+        t("twoFactor.setUp"),
+      );
+      render(box, h("p", { class: "ct-muted" }, t(tf.required ? "twoFactor.offRequired" : "twoFactor.offIntro")), h("div", { class: "ct-form__actions" }, start));
+      return box;
+    }
+    const message = h("p", { class: "ct-form__error", role: "alert" });
+    const askCode = async (/** @type {string} */ title, /** @type {boolean} */ withPassword, /** @type {(v: Record<string, string>) => Promise<unknown>} */ run, /** @type {boolean} */ danger) => {
+      const code = codeInput("ct-account-2fa-code");
+      return openForm({
+        title,
+        danger,
+        fields: [
+          ...(withPassword ? [/** @type {const} */ ({ key: "password", label: t("account.currentPassword"), type: "password", required: true })] : []),
+          { key: "code", label: t("twoFactor.codeLabel"), type: "custom", element: code, read: () => code.value.replace(/\s/g, "") },
+        ],
+        submitLabel: title,
+        submit: async (v) => {
+          if (!/^\d{6}$/.test(v.code)) throw new FormError(t("twoFactor.codeShape"));
+          if (withPassword && !v.password) throw new FormError(t("error.required"));
+          try {
+            await run(v);
+          } catch (err) {
+            if (err instanceof ApiError && err.code === "wrong_code") throw new FormError(t("twoFactor.wrongCode"));
+            if (err instanceof ApiError && err.code === "wrong_password") throw new FormError(t("error.wrongPassword"));
+            throw err;
+          }
+        },
+      });
+    };
+    const replaceCodes = async () => {
+      /** @type {string[]} */
+      let codes = [];
+      const ok = await askCode(t("twoFactor.newCodes"), false, async (v) => (codes = (await api("POST", "/auth/2fa/recovery-codes", { code: v.code })).recoveryCodes), false);
+      if (ok) render(box, recoveryCodesView(codes, redraw));
+    };
+    const turnOff = async () => {
+      const ok = await askCode(t("twoFactor.turnOff"), true, (v) => api("POST", "/auth/2fa/disable", { password: v.password, code: v.code }), true);
+      if (ok) {
+        showMessage(t("twoFactor.turnedOff"));
+        redraw();
+      }
+    };
+    render(
+      box,
+      h("p", {}, h("span", { class: "ct-badge ct-badge--on" }, t("twoFactor.on")), " ", t("twoFactor.onSince", { at: new Date(/** @type {string} */ (tf.enabledAt)).toLocaleDateString() })),
+      h("p", { class: tf.recoveryCodesLeft <= 2 ? "ct-form__error" : "ct-muted" }, t("twoFactor.codesLeft", { count: tf.recoveryCodesLeft })),
+      tf.required ? h("p", { class: "ct-muted" }, t("twoFactor.requiredByStudio")) : null,
+      message,
+      h(
+        "div",
+        { class: "ct-form__actions" },
+        h("button", { type: "button", class: "ct-button", onclick: () => void replaceCodes() }, t("twoFactor.newCodes")),
+        tf.required ? null : h("button", { type: "button", class: "ct-button ct-button--danger", onclick: () => void turnOff() }, t("twoFactor.turnOff")),
+      ),
+    );
+    return box;
   }
 
   /**

@@ -115,6 +115,7 @@ const NOT_TRANSLATED = new Set([
   "task_assigned",
   "@shot_root/comp/{shot.code}_v{version}.{ext}",
   "OCIO=/studio/ocio/config.ocio",
+  "https://login.microsoftonline.com/<tenant>/v2.0",
 ]);
 
 test("no user-facing literal text outside the translation layer", () => {

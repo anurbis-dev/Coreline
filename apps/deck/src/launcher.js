@@ -304,7 +304,7 @@ export class Launcher extends EventEmitter {
    * @param {unknown} input
    */
   signIn(input) {
-    const body = /** @type {{ server?: unknown, login?: unknown, password?: unknown, local?: unknown } | null} */ (input);
+    const body = /** @type {{ server?: unknown, login?: unknown, password?: unknown, code?: unknown, local?: unknown } | null} */ (input);
     const local = body?.local === true;
     if (!body || typeof body.server !== "string" || (!local && (typeof body.login !== "string" || typeof body.password !== "string"))) {
       return Promise.resolve(failure(new ApiError(400, "invalid", "server, login, and password are required")));
@@ -312,6 +312,7 @@ export class Launcher extends EventEmitter {
     const server = body.server;
     const login = typeof body.login === "string" ? body.login : "";
     const password = typeof body.password === "string" ? body.password : "";
+    const code = typeof body.code === "string" ? body.code.slice(0, 64) : "";
     return this.serial(async () => {
       try {
         const path = this.opts.configPath;
@@ -322,7 +323,7 @@ export class Launcher extends EventEmitter {
         this.connected = false;
         this.task = null;
         const previousSession = previous ? { ...previous, ...(previousKey ? { apiKey: previousKey } : {}) } : null;
-        const opened = local ? await openLocalSession(server, previousSession) : await openSession(server, login, password, previousSession);
+        const opened = local ? await openLocalSession(server, previousSession) : await openSession(server, login, password, previousSession, code);
         const before = storedUser(previous?.user);
         if (!before || typeof previous?.server !== "string" || previous.server !== opened.server || before.id !== opened.user.id) {
           // Another user (or an unknown one) used this config: an explicit cache file is theirs.

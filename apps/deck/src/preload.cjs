@@ -4,7 +4,7 @@ const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("coreline", {
   state: () => ipcRenderer.invoke("state"),
-  /** @param {{ server: string, login?: string, password?: string, local?: boolean }} body */
+  /** @param {{ server: string, login?: string, password?: string, code?: string, local?: boolean }} body */
   signIn: (body) => ipcRenderer.invoke("sign-in", body),
   /** The login the server offers for local sign-in to this machine (ADR-0029), or null. @param {string} server */
   localLogin: (server) => ipcRenderer.invoke("local-login", server),

@@ -260,7 +260,7 @@ export class RealtimeHub {
     }
     // A session that must set a new password first gets no live data (ADR-0054), nor does a client account here: it has
     // its own channel (ADR-0098, slice 5); studio realtime, Decks and agent sync are studio tools.
-    if (authenticated.passwordChangeRequired || authenticated.user.kind === "client") {
+    if (authenticated.passwordChangeRequired || authenticated.twoFactorSetupRequired || authenticated.user.kind === "client") {
       socket.end("HTTP/1.1 403 Forbidden\r\n\r\n");
       return;
     }
@@ -1080,7 +1080,7 @@ export class RealtimeHub {
   private async recheckSessions(): Promise<void> {
     for (const conn of [...this.conns]) {
       const a = await this.deps.auth.authenticate(conn.token);
-      if (!a || a.passwordChangeRequired) {
+      if (!a || a.passwordChangeRequired || a.twoFactorSetupRequired) {
         conn.ws.close(CLOSE_SESSION_ENDED, "session ended");
         this.conns.delete(conn);
       } else {

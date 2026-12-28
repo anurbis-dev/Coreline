@@ -17,6 +17,12 @@ import { COLOR_DISPLAYS, COLOR_SPACES, COLOR_VIEWS, isColorDisplay, isColorSpace
 
 const GiB = 1024 ** 3;
 
+/** Who must use a second factor when signing in with a password (ADR-0114). */
+export const TWO_FACTOR_POLICIES = ["optional", "admins", "everyone"] as const;
+export type TwoFactorPolicy = (typeof TWO_FACTOR_POLICIES)[number];
+/** Settings changed only through the sign-in policy route (ADR-0114). */
+export const AUTH_SETTINGS = ["auth.ssoRequired", "auth.breakGlass", "auth.twoFactor", "auth.sessionDays"] as const;
+
 interface Spec {
   default: unknown;
   check(value: unknown): boolean;
@@ -173,6 +179,16 @@ export const SETTINGS = {
   "deck.updateFeed": { default: null as string | null, check: isFeedUrl, hint: "an http(s) URL of a generic update feed; {channel} is replaced" },
   "deck.minimumVersion": { default: null as string | null, check: (v) => typeof v === "string" && SEMVER_RE.test(v), hint: "a semantic version such as 0.2.0" },
   "deck.keepReleases": { default: 5, ...int(1, 100) },
+  // Sign-in policy (ADR-0114). Changed only through /api/admin/auth/policy, which checks the keys together (SSO required
+  // needs a provider and a break-glass administrator); the generic settings route refuses them.
+  "auth.ssoRequired": { default: false, check: (v) => typeof v === "boolean", hint: "true or false" },
+  "auth.breakGlass": {
+    default: [] as string[],
+    check: (v) => Array.isArray(v) && v.length <= 20 && v.every((x) => typeof x === "string" && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(x)) && new Set(v).size === v.length,
+    hint: "up to 20 distinct logins",
+  },
+  "auth.twoFactor": { default: "optional" as TwoFactorPolicy, check: (v) => TWO_FACTOR_POLICIES.includes(v as TwoFactorPolicy), hint: '"optional", "admins" or "everyone"' },
+  "auth.sessionDays": { default: 30, ...int(1, 90) },
 } satisfies Record<string, Spec>;
 
 /** Settings every signed-in user may read, because screens are drawn from them (ADR-0045, ADR-0048). */

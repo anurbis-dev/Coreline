@@ -15,8 +15,7 @@ import { ClientViews, journalHead } from "../clients/views.ts";
 import { listNotices, markNoticesRead } from "../clients/notifications.ts";
 import { CLIENT_PICTURE_TYPES, FeedbackError, FeedbackService, MAX_CLIENT_PICTURE, MAX_NOTE_TEXT, type Decision, type FeedbackFiles, type ModelView, type NoteFrame, MAX_VIEW_HIDDEN } from "../clients/feedback.ts";
 import { FileError } from "../files/files.ts";
-import { LoginLimiter, sessionCookieHeaders, signedInBody } from "./auth-routes.ts";
-import { SESSION_DAYS } from "../auth/auth.ts";
+import { LoginLimiter, maxAge, sessionCookieHeaders, signedInBody } from "./auth-routes.ts";
 
 interface ClientRouteDeps {
   pool: pg.Pool;
@@ -81,7 +80,7 @@ export function registerClientRoutes(api: FastifyInstance, deps: ClientRouteDeps
         inviteLimiter.fail(keys);
         return reply.code(404).send({ error: { code: "invite_invalid", message: "this invite link was used, has expired or was replaced; ask the studio for a new one" } });
       }
-      reply.header("set-cookie", sessionCookieHeaders(session.token, SESSION_DAYS * 24 * 3600, deps.secureCookies));
+      reply.header("set-cookie", sessionCookieHeaders(session.token, maxAge(session.expiresAt), deps.secureCookies));
       return signedInBody(session, body.returnToken);
     },
   );
