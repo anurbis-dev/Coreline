@@ -137,6 +137,7 @@ Projects     projects mine | projects members PROJECT_ID
 Notifications notifications [--unread] [--reason mention|direct|following] [--limit N] [--before ID] | notifications unread
              notifications read (ID,ID... | --all) | notifications mute KEY,KEY...|none   ("follow" mutes followed records)
              notifications rules | notifications rule-set KEY --json JSON|@FILE | notifications rule-delete KEY
+             notifications rule-recipients KEY RECORD_ID   (who the rule would tell about that record now, ADR-0109)
              notifications import-rules FILE|-         (templates/notification-rules.json: { "rules": { KEY: rule } })
              follow TYPE ID [--remove] | follows
 Favourites   favourites | favourite TYPE ID [--remove]   (your starred records, ADR-0090; at most 500)
@@ -2291,6 +2292,10 @@ async function notifications(rest: string[], io: Io): Promise<unknown> {
       if (!values.json) throw new CliError(EXIT.usage, "notifications rule-set needs --json");
       return api.call("PUT", `/api/notification-rules/${key}`, await json(values.json, io));
     }
+    case "rule-recipients": {
+      const [key, id] = need(more, 2, "notifications rule-recipients KEY RECORD_ID");
+      return api.call("GET", `/api/notification-rules/${key}/recipients?id=${int(id, "RECORD_ID")}`);
+    }
     case "rule-delete": {
       const [key] = need(more, 1, "notifications rule-delete KEY");
       await api.call("DELETE", `/api/notification-rules/${key}`);
@@ -2308,7 +2313,7 @@ async function notifications(rest: string[], io: Io): Promise<unknown> {
       return { saved };
     }
     default:
-      throw new CliError(EXIT.usage, "notifications [--unread] | unread | read | mute | rules | rule-set | rule-delete | import-rules");
+      throw new CliError(EXIT.usage, "notifications [--unread] | unread | read | mute | rules | rule-set | rule-recipients | rule-delete | import-rules");
   }
 }
 

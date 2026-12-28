@@ -103,7 +103,7 @@ describe("notifications", { skip: skipWithoutDb }, () => {
     ])
       assert.equal((await call("admin", "PUT", "/api/notification-rules/bad", bad)).status, 400, JSON.stringify(bad));
     const listed = await call("ann", "GET", "/api/notification-rules");
-    assert.deepEqual([listed.body.rules.length, listed.body.muted], [6, []]);
+    assert.deepEqual([listed.body.rules.length, listed.body.muted], [7, []]);
   });
 
   test("assignment, status changes, notes and mentions reach the right people, never the actor", async () => {
@@ -237,6 +237,6 @@ describe("notifications", { skip: skipWithoutDb }, () => {
     await updateTask("bob", ids.anim!, { status: "ip" });
     assert.deepEqual(await inbox("ann"), ["task_status:anim"], "nothing new");
     const journal = await db.pool.query("SELECT count(*)::int AS n FROM events WHERE entity_type = '_notification_rule'");
-    assert.equal(journal.rows[0].n, 10, "6 created, 1 changed, 1 deleted, and note_cc deleted and saved again by the Inbox test");
+    assert.equal(journal.rows[0].n, 11, "7 created, 1 changed, 1 deleted, and note_cc deleted and saved again by the Inbox test");
   });
 });
