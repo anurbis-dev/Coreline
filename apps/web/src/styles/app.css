@@ -5796,7 +5796,8 @@ ct-review {
 }
 
 .ct-review__stage .view-media,
-.ct-review__stage .view-ph {
+.ct-review__stage .view-ph,
+.ct-review__stage .view-scrub {
   position: absolute;
   top: 0;
   left: 0;
@@ -5804,6 +5805,12 @@ ct-review {
   transform-origin: 0 0;
   user-select: none;
   -webkit-user-drag: none;
+}
+
+/* The scrub copy (ADR-0107): Sight's viewer puts it right after the video with the same geometry and shows it only
+   while a drag seeks it. Under the drawings and the HUD, never a target of the pointer. */
+.ct-review__stage .view-scrub {
+  pointer-events: none;
 }
 
 .ct-review__stage .view-media.loading {

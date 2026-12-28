@@ -429,7 +429,7 @@ export class CtClientReview extends HTMLElement {
     /** @type {Record<string, any>} */
     let hooks = {};
     if (isVideo) {
-      const made = sightVideoHooks({ ctl: () => (this.mounted ? ctl : null), annot, store: { fps: async () => fileFps }, asset, mediaUrl: () => url, t: sightT });
+      const made = sightVideoHooks({ ctl: () => (this.mounted ? ctl : null), annot, store: { fps: async () => fileFps }, asset, mediaUrl: () => url, scrubUrl: () => String(file?.urls?.scrub_copy ?? ""), t: sightT });
       this.vbar = made.vbar;
       hooks = made.hooks;
     }

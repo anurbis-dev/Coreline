@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { createTestDb, skipWithoutDb, type TestDb } from "../../server/src/db/testing.ts";
 import { DiskStorage, StorageRegistry } from "../../server/src/files/storage.ts";
 import { MEDIA_QUEUE, PgBossMediaQueue } from "../../server/src/files/queue.ts";
-import { dominantColor, fit, fitBox, isWideColour, makeVideoRenditions, probe, processFile, runTool, sourceMatrix, webVideoArgs } from "./media.ts";
+import { dominantColor, fit, fitBox, isWideColour, makeVideoRenditions, probe, processFile, runTool, SCRUB_COPY, scrubCopyArgs, sourceMatrix, webVideoArgs, type Probe } from "./media.ts";
 import { mediaOptions } from "../../server/src/files/media-settings.ts";
 import { emptyTrash } from "../../server/src/files/files.ts";
 import { loadSettings, SETTINGS } from "../../server/src/settings.ts";
@@ -136,6 +136,44 @@ describe("media processing", { skip: skipWithoutDb || (hasFfmpeg ? false : "ffmp
     assert.equal((await probe(join(src, "notes.txt"))).kind, "other");
   });
 
+  test("a video gets a scrub copy: the picture only, a keyframe every 4 frames, no B-frames (ADR-0107)", async () => {
+    const id = await addFile(join(src, "clip.mov"), "scrub.mov", "video/quicktime");
+    await processFile(db.pool, storages, id);
+    const r = (await db.pool.query("SELECT * FROM renditions WHERE file_id = $1 AND kind = 'scrub_copy'", [id])).rows[0];
+    assert.ok(r, "a scrub_copy rendition");
+    assert.equal(r.mime, "video/mp4");
+    assert.deepEqual([r.width, r.height], [640, 360], "never upscaled");
+    const file = join(root, r.key);
+    const p = await probe(file);
+    assert.equal(p.kind, "video");
+    assert.equal(p.hasAudio, false);
+    const bytes = await readFile(file);
+    assert.ok(bytes.indexOf("moov") < bytes.indexOf("mdat"), "fast start");
+    const frames = (await runTool("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "frame=pict_type,key_frame", "-of", "csv=p=0", file]))
+      .trim()
+      .split("\n");
+    // 4 s at 30 fps: 120 frames, keyframes at 0, 4, 8, ...; I and P frames only.
+    assert.equal(frames.length, 120);
+    const keys = frames.flatMap((line, i) => (line.startsWith("1") ? [i] : []));
+    assert.deepEqual(keys, Array.from({ length: 30 }, (_, i) => i * 4));
+    assert.ok(frames.every((line) => !line.includes("B")), "no B-frames");
+  });
+
+  test("scrub copy arguments: capped at 960x540 either orientation, no audio, the web version's colour handling", () => {
+    const base: Probe = { kind: "video", width: 3840, height: 2160, fps: 24, duration: 10, hasAudio: true, colorSpace: "bt709", colorPrimaries: "bt709", colorTransfer: "bt709", videoDuration: 10 };
+    const wide = scrubCopyArgs("in.mov", "out.mp4", base);
+    assert.deepEqual([wide.width, wide.height], [SCRUB_COPY.long, SCRUB_COPY.short]);
+    const tall = scrubCopyArgs("in.mov", "out.mp4", { ...base, width: 1080, height: 1920 });
+    assert.deepEqual([tall.width, tall.height], [SCRUB_COPY.short, SCRUB_COPY.long]);
+    const a = wide.args;
+    assert.ok(a.includes("-an"));
+    assert.equal(a[a.indexOf("-g") + 1], "4");
+    assert.equal(a[a.indexOf("-bf") + 1], "0");
+    assert.equal(a[a.indexOf("-sc_threshold") + 1], "0");
+    assert.match(a[a.indexOf("-vf") + 1]!, /^scale=960:540:.*out_color_matrix=bt709.*setparams=/);
+    assert.equal(a.at(-1), "out.mp4");
+  });
+
   test("a video gets a fast-start web version, a poster, and a scrub sprite", async () => {
     const id = await addFile(join(src, "clip.mov"), "clip.mov", "video/quicktime");
     await processFile(db.pool, storages, id);
@@ -143,7 +181,7 @@ describe("media processing", { skip: skipWithoutDb || (hasFfmpeg ? false : "ffmp
     assert.equal(f.status, "ready");
     assert.equal(f.kind, "video");
     const r = Object.fromEntries((await db.pool.query("SELECT * FROM renditions WHERE file_id = $1", [id])).rows.map((x) => [x.kind, x]));
-    assert.deepEqual(Object.keys(r).sort(), ["poster", "scrub", "web"]);
+    assert.deepEqual(Object.keys(r).sort(), ["poster", "scrub", "scrub_copy", "web"]);
 
     const web = join(root, r.web.key);
     const webProbe = await probe(web);
