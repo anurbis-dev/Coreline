@@ -110,6 +110,7 @@ export function registerSsoRoutes(api: FastifyInstance, deps: SsoDeps): void {
       try {
         // A session restricted to enrolment was started with the password minutes ago: it is not asked again.
         const password = (req.body as { password?: string } | null)?.password ?? null;
+        reply.header("cache-control", "no-store");
         return await deps.twoFactor.setup(a.user.id, password, { skipPassword: a.twoFactorSetupRequired });
       } catch (e) {
         return handle(reply, e);
@@ -121,6 +122,7 @@ export function registerSsoRoutes(api: FastifyInstance, deps: SsoDeps): void {
     const a = deps.signedIn(req);
     if (a.via !== "session") return sendErr(reply, 403, "forbidden", "enrol a second factor from a signed-in session");
     try {
+      reply.header("cache-control", "no-store");
       return await deps.twoFactor.enable(a.user.id, (req.body as { code: string }).code);
     } catch (e) {
       return handle(reply, e);
@@ -129,14 +131,15 @@ export function registerSsoRoutes(api: FastifyInstance, deps: SsoDeps): void {
 
   api.post(
     "/auth/2fa/disable",
-    { schema: { body: { type: "object", required: ["password"], additionalProperties: false, properties: { password: PASSWORD, code: CODE, recoveryCode: RECOVERY } } } },
+    { schema: { body: { type: "object", additionalProperties: false, properties: { password: PASSWORD, code: CODE, recoveryCode: RECOVERY } } } },
     async (req, reply) => {
       const a = deps.signedIn(req);
       if (a.via !== "session") return sendErr(reply, 403, "forbidden", "turn the second factor off from a signed-in session");
-      const b = req.body as { password: string; code?: string; recoveryCode?: string };
+      // The password is checked by the service when the account has one; an SSO-only account has none.
+      const b = req.body as { password?: string; code?: string; recoveryCode?: string };
       if (!b.code === !b.recoveryCode) return sendErr(reply, 400, "invalid", "give either code or recoveryCode");
       try {
-        await deps.twoFactor.disable(a.user.id, b.password, { code: b.code, recoveryCode: b.recoveryCode });
+        await deps.twoFactor.disable(a.user.id, b.password ?? null, { code: b.code, recoveryCode: b.recoveryCode });
         return { ok: true };
       } catch (e) {
         return handle(reply, e);
@@ -148,6 +151,7 @@ export function registerSsoRoutes(api: FastifyInstance, deps: SsoDeps): void {
     const a = deps.signedIn(req);
     if (a.via !== "session") return sendErr(reply, 403, "forbidden", "replace recovery codes from a signed-in session");
     try {
+      reply.header("cache-control", "no-store");
       return await deps.twoFactor.regenerateRecoveryCodes(a.user.id, (req.body as { code: string }).code);
     } catch (e) {
       return handle(reply, e);

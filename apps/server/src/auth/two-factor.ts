@@ -231,8 +231,10 @@ export class TwoFactorService {
     return list;
   }
 
-  private async checkPassword(userId: number, hash: string, password: string | null): Promise<void> {
+  private async checkPassword(userId: number, hash: string | null, password: string | null): Promise<void> {
     this.checkLimiter(userId);
+    // An account without a password (signs in only through its provider) proves itself with the second factor alone.
+    if (hash === null) return;
     if (!password || !(await verifyPassword(password, hash))) {
       this.limiter.fail([`2fa:${userId}`]);
       throw new TwoFactorError(400, "wrong_password", "the current password is wrong");

@@ -44,6 +44,37 @@ A rule: `{ "entityType": "task", "ops": ["view", "edit"], "where": { "field": "a
 
 `GET /api/admin/users/:id/access?project=ID` (administrators) answers "why can X see this?": the user's compiled access as `{ user: { id, login, name }, admin, project, types: [{ key, ops: { view, create, edit, delete }, fields: { view, edit } }] }`. Each op is `"all"`, `"filtered"` (a row condition applies) or `"none"`; `fields.view` and `fields.edit` are `"all"` or lists of field keys; only types the user may see are listed, and an administrator gets `"all"` everywhere. With `project`, rows are counted inside that project: a project role without a condition is `"all"` there, and roles for other projects do not count. The CLI has it as `coreline users access LOGIN|ID [--project ID]`.
 
+## Single sign-on and two-factor authentication (ADR-0114)
+
+Setup per provider: [sso.md](sso.md). `POST /api/auth/login` answers `{ twoFactorRequired: true, challenge, expiresAt }` (no session) when the account has a second factor, `403 sso_required` when SSO is required and the login is not a break-glass account (checked before the password), and `twoFactorSetupRequired: true` with a restricted session when the policy requires a second factor the account has not enrolled. Such a session gets `403 { error: { code: "two_factor_setup_required" } }` on every route except `GET /auth/me`, `POST /auth/logout` and the enrolment routes, and no WebSocket. `GET /auth/account` adds `twoFactor: { enabled, enabledAt, recoveryCodesLeft, required }` and `identities: [{ id, provider, providerName, subject, email, createdAt, lastUsedAt }]`; sessions carry `method` (`password`, `password_totp`, `password_recovery`, `sso`, `local`).
+
+| Method and path | Body | Returns |
+|---|---|---|
+| `POST /api/auth/login/2fa` | `{ challenge, code \| recoveryCode, returnToken? }` | like `/auth/login`; 400 `wrong_code` with `attemptsLeft`, 401 `invalid_challenge` (expired or 5 wrong codes), 429 after 10 wrong codes per account in 15 minutes |
+| `POST /api/auth/2fa/setup` | `{ password? }` | `{ secret, uri, expiresAt }`: a pending secret for 15 minutes; the password is needed unless the session is restricted to enrolment |
+| `POST /api/auth/2fa/enable` | `{ code }` | `{ recoveryCodes }`, shown once, `Cache-Control: no-store`; lifts the enrolment restriction |
+| `POST /api/auth/2fa/disable` | `{ password?, code \| recoveryCode }` | `{ ok }`; refused (403 `two_factor_required`) while the policy requires a second factor for the account |
+| `POST /api/auth/2fa/recovery-codes` | `{ code }` | `{ recoveryCodes }`: a new set replaces the old one |
+| `GET /api/auth/providers` | | public: `{ providers: [{ key, name }], ssoRequired }` (enabled providers) |
+| `GET /api/auth/oidc/:key/start?next=/path` | | 303 to the provider, with state, nonce and PKCE bound to a short-lived cookie |
+| `GET /api/auth/oidc/callback` | | 303 to `next` with the session cookie, or to `/login?sso_error=CODE` (`invalid_state`, `provider_denied`, `provider_disabled`, `no_account`, `account_inactive`, `domain_not_allowed`, `invalid_token`) |
+
+Administrators:
+
+| Method and path | Body | Returns |
+|---|---|---|
+| `GET /api/admin/auth/providers` | | `{ providers, redirectUri }`; a provider has `hasSecret`, never its secret |
+| `POST /api/admin/auth/providers` | `{ key, name, issuer, clientId, clientSecret?, scopes?, claims?: { email, name, login }, enabled?, jit?, newUserGroups?, newUserAdmin?, allowedDomains?, trustEmail? }` | 201 `{ provider }` |
+| `PATCH /api/admin/auth/providers/:key` | the same fields but `key`; `clientSecret: null` clears it, left out keeps it | `{ provider }` |
+| `DELETE /api/admin/auth/providers/:key` | | `{ ok }`; the last enabled provider cannot be disabled or removed while SSO is required |
+| `POST /api/admin/auth/providers/:key/check` | | `{ ok, authorizationEndpoint, tokenEndpoint, pkce }` or `{ ok: false, code, message }` |
+| `GET /api/admin/auth/policy`, `PUT /api/admin/auth/policy` | `{ ssoRequired?, breakGlass?: [login], twoFactor?: "optional" \| "admins" \| "everyone", sessionDays? }` | `{ policy }`; requiring SSO needs an enabled provider and a break-glass active administrator with a password. `PATCH /api/settings` refuses `auth.*` keys |
+| `DELETE /api/admin/users/:id/2fa` | | `{ ok, sessionsRevoked }`: removes the second factor and recovery codes and ends the user's sessions |
+| `POST /api/admin/users/:id/identities` | `{ provider, subject }` | 201 `{ ok }`: links a provider subject to the account |
+| `DELETE /api/admin/users/:id/identities/:identity` | | `{ ok }` |
+
+`GET /api/admin/users` adds `twoFactor` (enabled or not) and `identities` (a count). Journal: `_user` events record `twoFactor: "enabled" | "disabled" | "reset" | "recoveryCodesReplaced" | "recoveryCodeUsed"` and `identityLinked`/`identityUnlinked`; `_identity_provider` events record provider changes with `clientSecret: "set" | "cleared"`, never the secret. CLI: `coreline login --code|--recovery-code|--token-stdin`, `coreline me 2fa status|setup|enable|disable|recovery-codes`, `coreline users 2fa-reset|link|unlink`, `coreline auth providers list|show|add|update|remove|check`, `coreline auth policy [show]|set`.
+
 ## Client review site (ADR-0098)
 
 **Client accounts** (`user.kind: "client"`) see only what is shared with their client groups. A client session reaches only `GET /api/auth/me`, `POST /api/auth/login|logout|password`, `/api/client/*`, `GET /api/records/:type/:id/files/:field` and signed `/api/media/...`; every other route answers `403 { error: { code: "client_account" } }`, and `/api/ws` answers 403 (clients have their own channel, `/api/client/ws`, below). A client is never an administrator, has no API keys, roles, studio groups or project membership (refused with 400), and cannot use local sign-in. Its reads on every path run with an access built from its scope: rows are the shared containers, their live items in the same project, and the groups' projects; fields are the `client.sharing` setting's lists plus the built-ins.
