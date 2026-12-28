@@ -61,6 +61,19 @@ interface Resources {
   read(path: string): Promise<Buffer | null>;
 }
 
+/** A folder path as URL text: each segment escaped, so `#`, `?` and `%` in a name stay part of it. */
+const urlPath = (path: string) => path.split("/").map(encodeURIComponent).join("/");
+
+/** The archive member a URL under BASE names (query and fragment dropped, escapes undone). */
+function memberPath(url: string): string {
+  const raw = url.slice(BASE.length).split(/[?#]/)[0] ?? "";
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
 /** Textures are decoded at this size (square: UVs are normalized, so the aspect does not matter). */
 const TEXTURE_SIZE = 512;
 /** At most this many textures are decoded for one model; the rest draw with their material's colour. */
@@ -104,7 +117,7 @@ function loadPicture(url: string, resources: Resources): Promise<Texture | { wid
       const res = await fetch(url);
       bytes = res.ok ? new Uint8Array(await res.arrayBuffer()) : null;
     } else if (url.startsWith(BASE)) {
-      bytes = await resources.read(decodeURIComponent(url.slice(BASE.length).split(/[?#]/)[0] ?? ""));
+      bytes = await resources.read(memberPath(url));
     }
     return (bytes && (await decodeTexture(bytes))) || none;
   })().catch(() => none);
@@ -166,8 +179,7 @@ function installGlobals(resources: Resources): void {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : String(input?.url ?? "");
     if (url.startsWith("data:") || url.startsWith("blob:")) return realFetch(url, init);
     if (url.startsWith(BASE)) {
-      const path = decodeURIComponent(url.slice(BASE.length).split(/[?#]/)[0] ?? "");
-      const bytes = await resources.read(path);
+      const bytes = await resources.read(memberPath(url));
       return bytes ? new Response(new Uint8Array(bytes)) : new Response(null, { status: 404, statusText: "Not Found" });
     }
     throw new TypeError(`no network while rendering a poster: ${url.slice(0, 80)}`);
@@ -205,7 +217,9 @@ async function archive(path: string): Promise<{ members: ZipMember[]; read(m: Zi
 async function source(input: string, name: string): Promise<{ bytes: Buffer; ext: string; dir: string; resources: Resources } | { skip: string }> {
   const ext = extOf(name);
   if (ext !== ".zip") return { bytes: await readFile(input), ext, dir: "", resources: { read: async () => null } };
-  const zip = await archive(input);
+  // An archive the reader refuses is not a model archive (the worker checks this before; kept here for direct runs).
+  const zip = await archive(input).catch(() => null);
+  if (!zip) return { skip: "the archive cannot be read" };
   const main = pickMainModel(zip.members, name.slice(name.lastIndexOf("/") + 1));
   if (!main) return { skip: "the archive holds no model" };
   const m = findMember(zip.members, main)!;
@@ -233,7 +247,7 @@ async function load(THREE: Any, bytes: Buffer, ext: string, dir: string): Promis
   manager.setURLModifier((u: string) => {
     if (/^(data:|blob:)/i.test(u) || u.startsWith(BASE)) return u;
     const rel = u.replace(/\\/g, "/");
-    return BASE + encodeURI(/^([a-z]:)?\//i.test(rel) ? rel.slice(rel.lastIndexOf("/") + 1) : dir + rel);
+    return BASE + (/^([a-z]:)?\//i.test(rel) ? urlPath(rel.slice(rel.lastIndexOf("/") + 1)) : urlPath(dir) + encodeURI(rel));
   });
   if (ext === ".glb" || ext === ".gltf") {
     const { GLTFLoader } = await import("three/addons/loaders/GLTFLoader.js" as string);
@@ -241,7 +255,7 @@ async function load(THREE: Any, bytes: Buffer, ext: string, dir: string): Promis
     const { MeshoptDecoder } = await import("three/addons/libs/meshopt_decoder.module.js" as string);
     loader.setMeshoptDecoder(MeshoptDecoder);
     // Draco needs a Web Worker, which Node does not have: such a file fails with GLTFLoader's own message.
-    const g = await loader.parseAsync(ext === ".gltf" ? bytes.toString("utf8") : ab, BASE + dir);
+    const g = await loader.parseAsync(ext === ".gltf" ? bytes.toString("utf8") : ab, BASE + urlPath(dir));
     return g.scene;
   }
   if (ext === ".usdz" || ext === ".usd" || ext === ".usda" || ext === ".usdc") {
@@ -254,7 +268,7 @@ async function load(THREE: Any, bytes: Buffer, ext: string, dir: string): Promis
   }
   if (ext === ".fbx") {
     const { FBXLoader } = await import("three/addons/loaders/FBXLoader.js" as string);
-    return new FBXLoader(manager).parse(ab, BASE + dir);
+    return new FBXLoader(manager).parse(ab, BASE + urlPath(dir));
   }
   if (ext === ".stl") {
     const { STLLoader } = await import("three/addons/loaders/STLLoader.js" as string);

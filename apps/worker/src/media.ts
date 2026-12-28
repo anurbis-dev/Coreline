@@ -3,7 +3,7 @@
 import { spawn } from "node:child_process";
 import { setPriority } from "node:os";
 import { createReadStream } from "node:fs";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, open, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,7 +15,8 @@ import { trashLater } from "../../server/src/files/files.ts";
 import { cinespaceLut, describePlan, isProjectColor, resolveColor, type ColorPlan } from "../../server/src/files/color.ts";
 import { projectOfFile } from "../../server/src/files/regenerate.ts";
 import { MetaService, type LoadedSchema } from "../../server/src/meta/meta.ts";
-import { isModelFile } from "../../server/src/files/model3d.ts";
+import { extOf, isModelFile, pickMainModel } from "../../server/src/files/model3d.ts";
+import { readZipIndex } from "../../server/src/files/zip.ts";
 
 export const IMAGE_WEB_MAX = 2048;
 export const IMAGE_THUMB_MAX = 480;
@@ -412,7 +413,9 @@ export function renderModel(input: string, name: string, output: string, width: 
     });
     child.on("close", (code, signal) => {
       clearTimeout(timer);
-      if (timedOut) return reject(new FinalError(`3D preview: the model took longer than ${Math.round(timeoutMs / 1000)} s to draw`));
+      // A timeout or a kill (the memory limit, an OOM killer under load) may pass: pg-boss tries again.
+      if (timedOut) return reject(new Error(`3D preview: the model took longer than ${Math.round(timeoutMs / 1000)} s to draw`));
+      if (signal) return reject(new Error(`3D preview: the renderer was stopped (${signal})`));
       const last = out.trim().split("\n").pop() ?? "";
       if (code === 0) {
         try {
@@ -421,11 +424,32 @@ export function renderModel(input: string, name: string, output: string, width: 
           return reject(new Error(`the 3D renderer answered nothing readable: ${last.slice(0, 200)}`));
         }
       }
-      // The model's own failure (unreadable, too large, nothing to draw) is the last line it wrote.
-      const why = (err.trim().split("\n").filter((l) => l && !/^\s*at /.test(l)).pop() ?? (signal ? `stopped by ${signal}` : `exit ${code}`)).replace(/^THREE\.\w+:\s*/, "");
+      // The model's own failure (unreadable, too large, nothing to draw) is the last line it wrote: final.
+      const why = (err.trim().split("\n").filter((l) => l && !/^\s*at /.test(l)).pop() ?? `exit ${code}`).replace(/^THREE\.\w+:\s*/, "");
       reject(new FinalError(`3D preview: ${why}`.slice(0, 500)));
     });
   });
+}
+
+/**
+ * Whether a local .zip holds a model, as the review screen would open it (ADR-0040). An archive the reader refuses
+ * (too many entries, broken) is not one: it is kept as a plain file.
+ */
+export async function archiveHasModel(path: string, name: string): Promise<boolean> {
+  const fh = await open(path, "r");
+  try {
+    const size = (await fh.stat()).size;
+    const members = await readZipIndex(async (start, end) => {
+      const b = Buffer.alloc(end - start + 1);
+      const { bytesRead } = await fh.read(b, 0, b.length, start);
+      return b.subarray(0, bytesRead);
+    }, size);
+    return pickMainModel(members, name) !== null;
+  } catch {
+    return false;
+  } finally {
+    await fh.close();
+  }
 }
 
 /**
@@ -521,8 +545,9 @@ export async function processFile(pool: pg.Pool, storages: StorageRegistry, file
       const { pipeline } = await import("node:stream/promises");
       await pipeline(await storage.read(f.key), createWriteStream(input));
     }
-    // A 3D model is not media ffprobe reads (ADR-0112): drawn by the 3D renderer instead.
-    const model = isModelFile(f);
+    // A 3D model is not media ffprobe reads (ADR-0112): drawn by the 3D renderer instead. A .zip is one only when it
+    // holds a model; any other archive stays a plain file (no previews, no size ceiling, no failure state).
+    const model = isModelFile(f) && (extOf(f.name) !== ".zip" || (await archiveHasModel(input, f.name)));
     const p: Probe = model ? { kind: "other", width: null, height: null, duration: null, fps: null, hasAudio: false } : await probe(input);
     await pool.query("UPDATE files SET kind = $2, width = $3, height = $4, duration = $5, fps = $6, updated_at = now() WHERE id = $1", [
       fileId,

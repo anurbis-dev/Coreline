@@ -161,6 +161,17 @@ describe("the 3D renderer process", { skip: hasFfmpeg ? false : "ffmpeg not inst
     assert.ok(colours(rgb!) > 4);
   });
 
+  test("an archive folder with # ? % in its name still finds the model's buffer", async () => {
+    const g = cubeGltfWithBin("cube%20data.bin");
+    const zip = makeZip([
+      { name: "Chair #2 ?100%/scene.gltf", data: g.gltf },
+      { name: "Chair #2 ?100%/cube data.bin", data: g.bin },
+    ]);
+    const { r } = await render("chair.zip", zip);
+    assert.ok(r.drawn, JSON.stringify(r));
+    assert.equal(r.triangles, 12);
+  });
+
   test("Gaussian splats and archives without a model are not drawn: they keep their icon", async () => {
     assert.deepEqual((await render("scan.ply", splatPly())).r, { drawn: false, reason: "a Gaussian splat" });
     assert.deepEqual((await render("scan.spz", Buffer.alloc(10))).r, { drawn: false, reason: "a Gaussian splat" });
@@ -182,14 +193,14 @@ describe("the 3D renderer process", { skip: hasFfmpeg ? false : "ffmpeg not inst
     assert.match(empty.message, /no meshes|no size|nothing/);
   });
 
-  test("a renderer that takes too long is stopped and says so", async () => {
+  test("a renderer that takes too long is stopped and says so, as a failure worth trying again", async () => {
     const input = join(dir, "slow.glb");
     await writeFile(input, cubeGlb());
     const e = await renderModel(input, "slow.glb", join(dir, "slow.rgb"), 320, 180, 1).then(
       () => null,
       (x: unknown) => x as Error,
     );
-    assert.ok(e instanceof FinalError);
+    assert.ok(e instanceof Error && !(e instanceof FinalError), "a timeout may pass under load: retried");
     assert.match(e.message, /took longer than/);
   });
 
@@ -263,7 +274,7 @@ describe("3D posters in the media pipeline", { skip: skipWithoutDb || (hasFfmpeg
     const archive = await addFile("set.zip", makeZip([{ name: "scene.gltf", data: g.gltf }, { name: "cube.bin", data: g.bin }]), "application/zip");
     await processFile(db.pool, storages, archive);
     assert.equal((await db.pool.query("SELECT count(*)::int AS n FROM renditions WHERE file_id = $1", [archive])).rows[0].n, 2);
-    for (const [name, bytes] of [["pictures.zip", makeZip([{ name: "a.txt", data: "x" }])], ["scan.ply", splatPly()]] as const) {
+    for (const [name, bytes] of [["pictures.zip", makeZip([{ name: "a.txt", data: "x" }])], ["broken.zip", "PK this is not an archive"], ["scan.ply", splatPly()]] as const) {
       const id = await addFile(name, bytes, "application/octet-stream");
       await processFile(db.pool, storages, id);
       const f = (await db.pool.query("SELECT status, error FROM files WHERE id = $1", [id])).rows[0];
@@ -286,15 +297,19 @@ describe("3D posters in the media pipeline", { skip: skipWithoutDb || (hasFfmpeg
     assert.deepEqual(left, []);
   });
 
-  test("the processing size ceiling applies to models too", async () => {
+  test("the processing size ceiling applies to models too, not to archives without one", async () => {
     const id = await addFile("big.glb", cubeGlb(), "model/gltf-binary");
+    const plain = await addFile("delivery.zip", makeZip([{ name: "notes.pdf", data: "x".repeat(100) }]), "application/zip");
     await updateSettings(db.pool, null, { "media.maxProcessSize": 10 });
     try {
       await processFile(db.pool, storages, id);
+      await processFile(db.pool, storages, plain);
     } finally {
       await updateSettings(db.pool, null, { "media.maxProcessSize": null });
     }
     const f = (await db.pool.query("SELECT status, skipped FROM files WHERE id = $1", [id])).rows[0];
     assert.deepEqual(f, { status: "ready", skipped: "too_large" });
+    const z = (await db.pool.query("SELECT status, skipped FROM files WHERE id = $1", [plain])).rows[0];
+    assert.deepEqual(z, { status: "ready", skipped: null }, "a plain archive is just a file");
   });
 });
