@@ -33,7 +33,7 @@ Option 4: `clients/python/`, import name **`coreline_api`** (in the spirit of `s
 ### Authentication
 
 - `Coreline(server, api_key=...)`: an API key (`coreline keys create NAME`, or the account page), sent as `Authorization: Bearer <key>`. API keys are the intended credential for scripts: they keep working while a password must be changed and are revoked one by one.
-- `Coreline.from_env()`: `CORELINE_SERVER` and `CORELINE_TOKEN`, as the CLI reads them, else the CLI's `~/.coreline/cli.json` written by `coreline login` (so a TD who signed in with the CLI needs nothing more).
+- `Coreline.from_env()`: the CLI's own rules: `CORELINE_SERVER` and `CORELINE_TOKEN`, else the file `coreline login` wrote (`CORELINE_CONFIG`, or `~/.coreline/cli.json`), with the deprecated `CUETRACK_*` names and `~/.cuetrack` as fallbacks (ADR-0035). A TD who signed in with the CLI needs nothing more.
 - `Coreline.login(server, login, password)`: `POST /api/auth/login` with `returnToken`, for interactive tools; the session token is then used like a key.
 - The token is sent only to the configured server's origin. Signed media URLs pointing at an object storage get no `Authorization` header.
 
@@ -68,7 +68,7 @@ The server's `{ error: { code, message, ... } }` maps to exceptions, all subclas
 | 5xx | `ServerError` |
 | no answer | `TransportError` (connection refused, timeout, TLS) |
 
-No automatic retries of writes: a write that timed out may have committed, and only the caller knows whether repeating it is safe. Upload chunks resume from the server's `received`, as the CLI does.
+No automatic retries of writes: a write that timed out may have committed, and only the caller knows whether repeating it is safe. Upload chunks are the exception, because the server says what it has: after a failed chunk the client reads `received` and either moves on (the chunk arrived, only the answer was lost) or sends the chunk again, up to 3 times. A download whose body ends before its `Content-Length` is a `TransportError`, never a short file. `upload(wait=True)` gives up after `wait_timeout` (15 minutes by default).
 
 ### Versioning
 

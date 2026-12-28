@@ -48,10 +48,15 @@ class FakeServer(object):
                 else:
                     raw = b"" if payload is None else json.dumps(payload).encode("utf-8")
                     ctype = "application/json"
+                headers = dict(headers or {})
+                # A Content-Length set by the test may promise more than is sent: the connection then closes early.
+                length = headers.pop("Content-Length", str(len(raw)))
+                if int(length) != len(raw):
+                    self.close_connection = True
                 self.send_response(status)
                 self.send_header("Content-Type", ctype)
-                self.send_header("Content-Length", str(len(raw)))
-                for k, v in (headers or {}).items():
+                self.send_header("Content-Length", length)
+                for k, v in headers.items():
                     self.send_header(k, v)
                 self.end_headers()
                 self.wfile.write(raw)

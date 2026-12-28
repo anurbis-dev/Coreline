@@ -283,6 +283,8 @@ class TestFiles(Base):
             self.assertEqual(int(start), len(self.received))
             self.assertEqual(int(end) - int(start) + 1, len(req.body))
             self.assertEqual(req.headers["content-type"], "application/octet-stream")
+            if self.fail_next_put == "refuse_always":
+                return 503, {"error": {"code": "unavailable", "message": "busy"}}, {}
             if self.fail_next_put == "refuse":
                 self.fail_next_put = None
                 return 503, {"error": {"code": "unavailable", "message": "busy"}}, {}
@@ -327,10 +329,24 @@ class TestFiles(Base):
         self.assertEqual(self.cl.upload(self.path)["status"], "processing")
         self.assertEqual(bytes(self.received), b"0123456789")
 
-    def test_fails_when_the_server_did_not_keep_the_chunk(self):
+    def test_sends_a_dropped_chunk_again(self):
         self.fail_next_put = "refuse"
+        self.assertEqual(self.cl.upload(self.path)["status"], "processing")
+        self.assertEqual(bytes(self.received), b"0123456789")
+        puts = [r.headers["content-range"] for r in self.srv.requests if r.method == "PUT"]
+        self.assertEqual(puts, ["bytes 0-3/10", "bytes 0-3/10", "bytes 4-7/10", "bytes 8-9/10"])
+
+    def test_gives_up_after_the_retries(self):
+        self.fail_next_put = "refuse_always"
         with self.assertRaises(ServerError):
-            self.cl.upload(self.path)
+            self.cl.upload(self.path, chunk_retries=2)
+        self.assertEqual(len([r for r in self.srv.requests if r.method == "PUT"]), 3)
+
+    def test_wait_gives_up_after_the_timeout(self):
+        self.status_polls = -1000
+        with self.assertRaises(CorelineError) as ctx:
+            self.cl.upload(self.path, wait=True, poll=0.01, wait_timeout=0.05)
+        self.assertEqual(ctx.exception.code, "processing_timeout")
 
     def test_upload_to_waits_and_attaches(self):
         updated = self.cl.upload_to("version", 7, "movie", self.path, version=3, wait=True)
@@ -366,6 +382,13 @@ class TestFiles(Base):
             got = self.cl.download_file({"id": 41, "name": name, "urls": {"original": "/api/media/41/original"}}, folder)
             self.assertEqual(got, os.path.join(folder, expected))
 
+    def test_a_cut_off_download_is_an_error(self):
+        self.route({("GET", "/api/media/1/original"): (200, b"only part", {"Content-Length": "1000"})})
+        folder = tempfile.mkdtemp()
+        with self.assertRaises(TransportError):
+            self.cl.download_file({"id": 1, "name": "a.bin", "urls": {"original": "/api/media/1/original"}}, folder)
+        self.assertEqual(os.listdir(folder), [], "neither the file nor its .part is left")
+
     def test_no_token_along_a_redirect(self):
         other = FakeServer()
         self.addCleanup(other.close)
@@ -388,9 +411,20 @@ class TestConstruction(Base):
             self.assertEqual((cl.server, cl._token), ("http://from-config", "cfg"))
             with self.assertRaises(AuthenticationError):
                 Coreline.from_env(config_path=os.path.join(folder, "missing.json"))
-        with mock.patch.dict(os.environ, {"CORELINE_SERVER": self.srv.url, "CORELINE_TOKEN": "env"}):
+        with mock.patch.dict(os.environ, {"CORELINE_SERVER": self.srv.url, "CORELINE_TOKEN": "env", "CUETRACK_TOKEN": "old"}):
             cl = Coreline.from_env(config_path=config)
             self.assertEqual((cl.server, cl._token), (self.srv.url, "env"))
+        # The CLI's own rules: CORELINE_CONFIG, and the names from before the rename (ADR-0035).
+        clean = {k: v for k, v in os.environ.items() if not k.startswith(("CORELINE_", "CUETRACK_"))}
+        with mock.patch.dict(os.environ, dict(clean, CORELINE_CONFIG=config), clear=True):
+            self.assertEqual(Coreline.from_env()._token, "cfg")
+        with mock.patch.dict(os.environ, dict(clean, CUETRACK_SERVER="http://old", CUETRACK_TOKEN="old", HOME=folder, USERPROFILE=folder), clear=True):
+            self.assertEqual((Coreline.from_env().server, Coreline.from_env()._token), ("http://old", "old"))
+        os.makedirs(os.path.join(folder, ".cuetrack"))
+        with open(os.path.join(folder, ".cuetrack", "cli.json"), "w") as fh:
+            json.dump({"server": "http://legacy", "token": "legacy"}, fh)
+        with mock.patch.dict(os.environ, dict(clean, HOME=folder, USERPROFILE=folder), clear=True):
+            self.assertEqual(Coreline.from_env()._token, "legacy", "a CLI that has not moved ~/.cuetrack yet")
 
     def test_login(self):
         self.route({("POST", "/api/auth/login"): lambda req: (200, {"user": {}, "token": "sess_1"}, {}) if req.json == {"login": "ann", "password": "pw", "returnToken": True} else (401, {"error": {"code": "unauthorized", "message": "wrong"}}, {})})

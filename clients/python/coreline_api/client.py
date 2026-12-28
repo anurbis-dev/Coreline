@@ -10,10 +10,12 @@ permissions of the API key's user. Records are returned as the server sends them
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import mimetypes
 import os
 import ssl
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -61,6 +63,23 @@ def _seg(value: Any) -> str:
     return urllib.parse.quote(str(value), safe="")
 
 
+def _env(name: str) -> Optional[str]:
+    """``CORELINE_<name>``, else the deprecated ``CUETRACK_<name>`` (ADR-0035), as the CLI reads them; empty is unset."""
+    return os.environ.get("CORELINE_" + name) or os.environ.get("CUETRACK_" + name) or None
+
+
+def _cli_config_path() -> str:
+    """Where the CLI keeps its sign-in: ``CORELINE_CONFIG``, else ``~/.coreline/cli.json``, else the
+    ``~/.cuetrack/cli.json`` of a CLI from before the rename that has not moved its folder yet."""
+    explicit = _env("CONFIG")
+    if explicit:
+        return explicit
+    home = os.path.expanduser("~")
+    path = os.path.join(home, ".coreline", "cli.json")
+    legacy = os.path.join(home, ".cuetrack", "cli.json")
+    return legacy if not os.path.exists(os.path.join(home, ".coreline")) and os.path.exists(legacy) else path
+
+
 class Coreline:
     """A connection to one Coreline server as one user.
 
@@ -99,10 +118,11 @@ class Coreline:
 
     @classmethod
     def from_env(cls, config_path: Optional[str] = None, **kwargs: Any) -> "Coreline":
-        """Credentials as the CLI finds them: ``CORELINE_SERVER`` and ``CORELINE_TOKEN``, else
-        ``~/.coreline/cli.json`` written by ``coreline login``. Raises `AuthenticationError` when neither is set."""
+        """Credentials as the CLI finds them: ``CORELINE_SERVER`` and ``CORELINE_TOKEN``, else the file
+        ``coreline login`` wrote (``CORELINE_CONFIG``, or ``~/.coreline/cli.json``); the deprecated ``CUETRACK_*``
+        names and ``~/.cuetrack`` are read too. Raises `AuthenticationError` when no credential is found."""
         config: Dict[str, Any] = {}
-        path = config_path or os.path.join(os.path.expanduser("~"), ".coreline", "cli.json")
+        path = config_path or _cli_config_path()
         try:
             with open(path, encoding="utf-8") as fh:
                 loaded = json.load(fh)
@@ -110,8 +130,8 @@ class Coreline:
                 config = loaded
         except (OSError, ValueError):
             pass
-        server = os.environ.get("CORELINE_SERVER") or config.get("server")
-        token = os.environ.get("CORELINE_TOKEN") or config.get("token")
+        server = _env("SERVER") or config.get("server")
+        token = _env("TOKEN") or config.get("token")
         if not isinstance(server, str) or not server or not isinstance(token, str) or not token:
             raise AuthenticationError('not signed in: set CORELINE_SERVER and CORELINE_TOKEN, or run "coreline login"')
         return cls(server, token, **kwargs)
@@ -175,8 +195,15 @@ class Coreline:
             raise error_for(e.code, decoded, e.headers.get("Retry-After") if e.headers else None) from None
         except urllib.error.URLError as e:
             raise TransportError("cannot reach %s: %s" % (self.server, e.reason)) from None
-        except (OSError, ssl.SSLError) as e:
-            raise TransportError("cannot reach %s: %s" % (self.server, e)) from None
+        except (OSError, http.client.HTTPException) as e:
+            raise TransportError("cannot reach %s: %s" % (self.server, e or type(e).__name__)) from None
+
+    def _read(self, res: Any, amount: Optional[int] = None) -> bytes:
+        """Reads an answer's body; a connection lost meanwhile is a `TransportError`."""
+        try:
+            return res.read() if amount is None else res.read(amount)
+        except (OSError, http.client.HTTPException) as e:
+            raise TransportError("connection to %s lost: %s" % (self.server, e or type(e).__name__)) from None
 
     def _call(self, method: str, path: str, body: Any = None, query: Optional[Dict[str, Any]] = None, auth: bool = True) -> Any:
         data = None if body is None else json.dumps(body).encode("utf-8")
@@ -185,9 +212,7 @@ class Coreline:
             headers["Content-Type"] = "application/json"
         res = self._open(method, self._url(path, query), data, headers, auth=auth)
         try:
-            raw = res.read()
-        except OSError as e:
-            raise TransportError("connection to %s lost: %s" % (self.server, e)) from None
+            raw = self._read(res)
         finally:
             res.close()
         if not raw:
@@ -432,15 +457,25 @@ class Coreline:
 
     # --- Files --------------------------------------------------------------------------------------------------
 
-    def upload(self, path: str, mime: Optional[str] = None, name: Optional[str] = None, wait: bool = False, poll: float = 1.0, chunk_size: int = UPLOAD_CHUNK) -> Dict[str, Any]:
+    def upload(
+        self,
+        path: str,
+        mime: Optional[str] = None,
+        name: Optional[str] = None,
+        wait: bool = False,
+        poll: float = 1.0,
+        wait_timeout: float = 900.0,
+        chunk_size: int = UPLOAD_CHUNK,
+        chunk_retries: int = 3,
+    ) -> Dict[str, Any]:
         """Uploads a file in resumable chunks and returns the file (``{id, status, urls, ...}``).
 
-        The server checks the SHA-256 of what it received. After a dropped chunk the upload continues from what
-        the server has. With ``wait``, returns once media processing finished (``status`` ``ready`` or
-        ``failed``). Attach the file to a record with ``{"id": file["id"]}`` in a file field, or use `upload_to`.
+        The server checks the SHA-256 of what it received. When a chunk fails, the client asks the server how
+        much it has and carries on from there, sending a chunk again up to ``chunk_retries`` times. With ``wait``,
+        returns once media processing finished (``status`` ``ready`` or ``failed``), and raises `CorelineError`
+        (code ``processing_timeout``) after ``wait_timeout`` seconds. Attach the file to a record with
+        ``{"id": file["id"]}`` in a file field, or use `upload_to`.
         """
-        import time
-
         size = os.path.getsize(path)
         mime = mime or mimetypes.guess_type(path)[0] or "application/octet-stream"
         created = self._call("POST", "/api/uploads", {"name": name or os.path.basename(path), "size": size, "mime": mime})
@@ -448,6 +483,7 @@ class Coreline:
         chunk = max(1, min(chunk_size, int(created.get("chunkSize") or chunk_size)))
         digest = hashlib.sha256()
         offset = 0
+        failures = 0
         with open(path, "rb") as fh:
             while offset < size:
                 fh.seek(offset)
@@ -457,32 +493,40 @@ class Coreline:
                 end = offset + len(buf)
                 try:
                     res = self._open("PUT", self._url("/api/uploads/%s" % _seg(upload_id)), buf, {"Content-Type": "application/octet-stream", "Content-Range": "bytes %d-%d/%d" % (offset, end - 1, size)})
-                    res.read()
-                    res.close()
-                    digest.update(buf)
-                    offset = end
+                    try:
+                        self._read(res)
+                    finally:
+                        res.close()
                 except CorelineError as e:
-                    # Ask the server what it has: it may have kept the chunk, or be elsewhere after a retry.
+                    # Ask the server what it has: it may have kept the chunk (only the answer was lost) or dropped it.
                     status = self._call("GET", "/api/uploads/%s" % _seg(upload_id))
                     received = int(status.get("received", -1))
-                    if received == offset:
-                        raise e
+                    if received == offset and failures < chunk_retries:
+                        failures += 1
+                        continue
                     if received != end:
+                        if received == offset:
+                            raise e
                         raise CorelineError("upload out of step: the server has %d bytes, the client sent %d" % (received, offset)) from None
-                    digest.update(buf)
-                    offset = end
+                digest.update(buf)
+                offset = end
+                failures = 0
         file = self._call("POST", "/api/uploads/%s/complete" % _seg(upload_id), {"sha256": digest.hexdigest()})
+        deadline = time.monotonic() + wait_timeout
         while wait and file.get("status") == "processing":
+            if time.monotonic() >= deadline:
+                raise CorelineError("file %s is still processing after %g seconds" % (file.get("id"), wait_timeout), code="processing_timeout", body={"file": file})
             time.sleep(poll)
             file = self.file_info(file["id"])
         return file
 
-    def upload_to(self, type: str, id: int, field: str, path: str, version: Optional[int] = None, mime: Optional[str] = None, wait: bool = False) -> Record:
+    def upload_to(self, type: str, id: int, field: str, path: str, version: Optional[int] = None, mime: Optional[str] = None, wait: bool = False, wait_timeout: float = 900.0) -> Record:
         """Uploads a file and puts it in a record's file or image field; returns the updated record.
 
-        The equivalent of ``shotgun_api3.upload(entity_type, id, path, field_name)``. ``version`` as in `update`.
+        The equivalent of ``shotgun_api3.upload(entity_type, id, path, field_name)``. ``version`` as in `update`,
+        ``wait`` as in `upload`.
         """
-        file = self.upload(path, mime=mime, wait=wait)
+        file = self.upload(path, mime=mime, wait=wait, wait_timeout=wait_timeout)
         return self.update(type, id, {field: {"id": file["id"]}}, version=version)
 
     def file_info(self, file_id: int) -> Dict[str, Any]:
@@ -515,19 +559,32 @@ class Coreline:
                 base = "%s.%s" % (base, rendition)
             dest = os.path.join(dest, base)
         res = self._open("GET", self._url(url), None, {})
+        length = res.headers.get("Content-Length") if res.headers else None
+        expected = int(length) if length and length.isdigit() else None
         tmp = dest + ".part"
+        written = 0
         try:
-            with open(tmp, "wb") as out:
-                while True:
-                    block = res.read(_READ_BLOCK)
-                    if not block:
-                        break
-                    out.write(block)
-            os.replace(tmp, dest)
-        except OSError as e:
+            try:
+                with open(tmp, "wb") as out:
+                    while True:
+                        block = self._read(res, _READ_BLOCK)
+                        if not block:
+                            break
+                        out.write(block)
+                        written += len(block)
+            except OSError as e:
+                raise TransportError("cannot write %s: %s" % (tmp, e)) from None
+            # A connection closed early ends the body without an error: check that every byte came.
+            if expected is not None and written != expected:
+                raise TransportError("download of %s was cut off: %d of %d bytes" % (info.get("name"), written, expected))
+            try:
+                os.replace(tmp, dest)
+            except OSError as e:
+                raise TransportError("cannot write %s: %s" % (dest, e)) from None
+        except BaseException:
             if os.path.exists(tmp):
                 os.remove(tmp)
-            raise TransportError("download of %s failed: %s" % (info.get("name"), e)) from None
+            raise
         finally:
             res.close()
         return dest
