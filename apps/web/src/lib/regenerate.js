@@ -3,6 +3,7 @@
 
 import { t } from "../i18n/index.js";
 import { api } from "./api.js";
+import { extOf, MODEL3D_EXT } from "./review-store.js";
 
 /**
  * @typedef {import("./schema.js").Field} Field
@@ -27,13 +28,16 @@ import { api } from "./api.js";
 export const MAX_REGENERATE_RECORDS = 5000;
 
 /**
- * Whether a file field's value is media the worker makes previews of (a video or an image).
+ * Whether a file field's value is media the worker makes previews of: a video, an image, or a 3D file (its poster,
+ * ADR-0112).
  * @param {unknown} value
  */
 export function isMediaValue(value) {
   if (!value || typeof value !== "object") return false;
-  const v = /** @type {{ id?: unknown, mime?: unknown }} */ (value);
-  return Number.isInteger(v.id) && typeof v.mime === "string" && (v.mime.startsWith("video/") || v.mime.startsWith("image/"));
+  const v = /** @type {{ id?: unknown, mime?: unknown, name?: unknown }} */ (value);
+  if (!Number.isInteger(v.id)) return false;
+  if (typeof v.name === "string" && MODEL3D_EXT.has(extOf(v.name))) return true;
+  return typeof v.mime === "string" && (v.mime.startsWith("video/") || v.mime.startsWith("image/"));
 }
 
 /**

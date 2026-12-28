@@ -10,6 +10,7 @@ import { PROJECT_TYPE, type EntityTypeMeta, type LoadedSchema } from "../meta/me
 import { compileFilter } from "../filter/compile.ts";
 import { appendEvents, inTransaction, notifyEvents } from "../journal.ts";
 import { COLOR_SPACES, isColorSpace } from "./color.ts";
+import { isModelFile } from "./model3d.ts";
 import { FileError, type MediaQueue } from "./files.ts";
 import { MEDIA_QUEUE } from "./queue.ts";
 
@@ -151,12 +152,12 @@ export async function regenerate(
     if (candidates.length > MAX_REGENERATE) throw new FileError(413, `more than ${MAX_REGENERATE} files match; narrow it with a date or a project`);
   }
 
-  // What can be made again: a video or an image whose original is kept, and that is not being processed right now.
+  // What can be made again: a video, an image or a 3D file whose original is kept, and that is not being processed right now.
   // A file with an open regenerate item is still in the queue (between retries it shows "failed"): not queued twice.
   const rows = candidates.length
     ? (
         await pool.query(
-          `SELECT f.id, f.status, f.kind, f.original_deleted_at, EXISTS (SELECT 1 FROM file_job_items i WHERE i.file_id = f.id AND i.state = 'queued') AS queued
+          `SELECT f.id, f.status, f.kind, f.name, f.original_deleted_at, EXISTS (SELECT 1 FROM file_job_items i WHERE i.file_id = f.id AND i.state = 'queued') AS queued
              FROM files f WHERE f.id = ANY($1::bigint[]) ORDER BY f.id`,
           [candidates],
         )
@@ -166,7 +167,8 @@ export async function regenerate(
   const ids: number[] = [];
   for (const r of rows) {
     if (r.status === "processing" || r.queued) skipped.processing++;
-    else if (r.kind !== "video" && r.kind !== "image") skipped.notMedia++;
+    // 3D files are drawn by the worker's 3D renderer (ADR-0112), whatever kind an earlier run recorded.
+    else if (r.kind !== "video" && r.kind !== "image" && !isModelFile(r)) skipped.notMedia++;
     else if (r.original_deleted_at) skipped.noOriginal++;
     else ids.push(Number(r.id));
   }
