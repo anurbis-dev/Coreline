@@ -1734,6 +1734,30 @@ ct-topbar {
   white-space: nowrap;
 }
 
+/* A list field on the record page (ADR-0113): every visible link, wrapping, scrolling past a few lines. */
+.ct-record__list-cell {
+  display: inline-grid;
+  justify-items: start;
+  min-width: 0;
+  max-width: 100%;
+  vertical-align: top;
+}
+
+.ct-record__list-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--ct-space-2);
+  max-width: 100%;
+  max-height: 6.5rem;
+  overflow-y: auto;
+  white-space: normal;
+  overscroll-behavior: contain;
+}
+
+.ct-record__list-more {
+  font-size: var(--ct-text-sm);
+}
+
 .ct-field__tags {
   display: flex;
   gap: 0.1875rem;
@@ -9583,21 +9607,82 @@ a.ct-chart__seg:focus-visible {
 
 .ct-dailies__head {
   display: flex;
-  gap: var(--ct-space-2);
-  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--ct-space-1) var(--ct-space-2);
+  align-items: center;
   min-width: 0;
   font-size: var(--ct-text-sm);
 }
 
+/* What the note is on (ADR-0113): picture, name, then type, parents, take and place in the list. */
+.ct-dailies__thumb {
+  display: inline-flex;
+  flex: none;
+  width: 64px;
+  height: 36px;
+  overflow: hidden;
+  border-radius: 4px;
+  background: var(--an-canvas-bg, #000);
+}
+
+.ct-dailies__thumb[hidden] {
+  display: none;
+}
+
+.ct-dailies__thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.ct-dailies__what {
+  display: grid;
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+
+.ct-dailies__line {
+  display: flex;
+  gap: var(--ct-space-1);
+  align-items: baseline;
+  min-width: 0;
+}
+
 .ct-dailies__label {
-  font-weight: 600;
+  flex: none;
+  color: var(--ct-text-muted);
 }
 
 .ct-dailies__item {
   overflow: hidden;
-  color: var(--ct-text-muted);
+  font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.ct-dailies__meta {
+  overflow: hidden;
+  font-size: var(--ct-text-xs, 0.75rem);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 40rem) {
+  .ct-dailies__meta {
+    white-space: normal;
+  }
+}
+
+.ct-dailies__frame {
+  flex: none;
+  padding: 0 var(--ct-space-1);
+  border: 1px solid var(--ct-border);
+  border-radius: 4px;
+  font-family: var(--ct-font-mono, monospace);
+}
+
+.ct-dailies__insert {
+  flex: none;
 }
 
 .ct-dailies__state {

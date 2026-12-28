@@ -1,19 +1,20 @@
 // "Add to…" on a grid (ADR-0043): the selected records, or every record the grid shows, go into an ordered list field
 // of another record (a playlist's versions), an existing one or a new one made with them. The grid's order is the
 // list's order. The append is computed on the server on the current list, so two people adding at once both land.
+// The lists offered are the 50 changed last; a search box finds any other by the server's search (ADR-0113).
 
 import { t } from "../../i18n/index.js";
 import { api } from "../../lib/api.js";
 import { h } from "../../lib/dom.js";
 import { FormError, formRow, openForm } from "../../lib/form.js";
-import { listFieldsFor, listUpdate, MAX_LIST_ITEMS, refsOf } from "../../lib/playlists.js";
+import { listChoicesQuery, listFieldsFor, listUpdate, MAX_LIST_ITEMS, refsOf } from "../../lib/playlists.js";
 import { recordHref } from "../../lib/record-paths.js";
 import { navigate } from "../../lib/router.js";
 import { showMessage, showUndo } from "../../ui/toast.js";
 
-/** How many existing lists are offered, newest first. */
-const RECENT = 50;
 const NEW = "@new";
+/** Typing pauses this long before the lists are searched. */
+const SEARCH_MS = 250;
 
 /**
  * @param {{ schema: import("../../lib/schema.js").Schema, typeKey: string, projectId: number | null,
@@ -31,22 +32,45 @@ export async function openAddToList(o) {
   const target = h("select", { class: "ct-input", id: "ct-form-target", "aria-label": t("addToList.target") });
   const name = h("input", { class: "ct-input", id: "ct-form-name", autocomplete: "off", placeholder: t("addToList.newName") });
   const nameRow = h("div", { class: "ct-form__field" }, h("label", { class: "ct-label", for: "ct-form-name" }, t("addToList.name")), name);
+  // A search over the list type's records: empty, the ones changed last.
+  const search = h("input", { class: "ct-input", id: "ct-form-find", type: "search", autocomplete: "off", placeholder: t("addToList.searchPlaceholder"), "aria-label": t("addToList.search") });
+  const found = h("p", { class: "ct-muted ct-form__hint ct-add-list__found", role: "status", "aria-live": "polite" });
   let filling = 0;
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let searchTimer;
   const fill = async (/** @type {number} */ index) => {
+    clearTimeout(searchTimer);
     const mine = ++filling;
     const { type } = /** @type {typeof choices[number]} */ (choices[index]);
-    target.replaceChildren(h("option", { value: NEW }, t("addToList.new", { type: type.label })));
-    nameRow.hidden = false;
+    const text = search.value.trim();
+    // The choice made stays picked while the lists are read again, if it is still among them.
+    const kept = target.value;
+    target.setAttribute("aria-busy", "true");
+    found.textContent = text ? t("addToList.searching") : "";
     try {
-      const filter = type.projectScoped ? { field: "project", op: "is", value: { type: "project", id: o.projectId } } : undefined;
-      const { records } = await api("POST", "/query", { type: type.key, ...(filter ? { filter } : {}), sort: [{ field: "updated_at", dir: "desc" }], limit: RECENT });
-      // Another list was picked meanwhile: its own call fills the choices.
+      const { records } = await api("POST", "/query", listChoicesQuery(type, o.projectId, text));
+      // Another list or search meanwhile: its own call fills the choices.
       if (mine !== filling) return;
       const display = type.displayField;
-      for (const r of /** @type {{ id: number, fields: Record<string, unknown> }[]} */ (records))
-        target.append(h("option", { value: String(r.id) }, String((display ? r.fields[display] : null) ?? `${type.label} ${r.id}`)));
+      const rows = /** @type {{ id: number, fields: Record<string, unknown> }[]} */ (records);
+      target.replaceChildren(
+        h("option", { value: NEW }, t("addToList.new", { type: type.label })),
+        ...rows.map((r) => h("option", { value: String(r.id) }, String((display ? r.fields[display] : null) ?? `${type.label} ${r.id}`))),
+      );
+      // A search picks its best match; without one, the choice made stays (else a new list).
+      const pick = text ? (rows[0] ? String(rows[0].id) : NEW) : rows.some((r) => String(r.id) === kept) ? kept : NEW;
+      target.value = pick;
+      found.textContent = text ? (rows.length ? t("addToList.found", { count: rows.length }) : t("addToList.noMatch", { type: type.labelPlural ?? type.label })) : "";
     } catch {
-      // No list to offer: a new one can still be made.
+      if (mine !== filling) return;
+      // Nothing read: a new list can still be made, and the box says the lists could not be read (rule 10).
+      target.replaceChildren(h("option", { value: NEW }, t("addToList.new", { type: type.label })));
+      found.textContent = t("addToList.searchFailed");
+    } finally {
+      if (mine === filling) {
+        target.removeAttribute("aria-busy");
+        nameRow.hidden = target.value !== NEW;
+      }
     }
   };
   target.addEventListener("change", () => (nameRow.hidden = target.value !== NEW));
@@ -55,6 +79,17 @@ export async function openAddToList(o) {
     { class: "ct-input", id: "ct-form-list", onchange: () => void fill(Number(list.value)) },
     choices.map((c, i) => h("option", { value: String(i) }, `${c.type.label} · ${c.field.label}`)),
   );
+  const current = () => Number(choices.length > 1 ? list.value : 0);
+  search.addEventListener("input", () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => void fill(current()), SEARCH_MS);
+  });
+  // Enter searches at once; it does not send the form with a half-read list.
+  search.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    void fill(current());
+  });
   await fill(0);
 
   await openForm({
@@ -63,9 +98,17 @@ export async function openAddToList(o) {
     fields: [
       { key: "which", label: t("addToList.which"), type: "select", options: which, value: which[0]?.value ?? "shown" },
       ...(choices.length > 1 ? [{ key: "list", label: t("addToList.list"), type: /** @type {const} */ ("custom"), element: list, read: () => list.value }] : []),
-      { key: "target", label: t("addToList.target"), type: "rows", element: h("div", { class: "ct-form__rows" }, formRow(t("addToList.target"), target, { id: "ct-form-target" }), nameRow), read: () => target.value },
+      {
+        key: "target",
+        label: t("addToList.target"),
+        type: "rows",
+        element: h("div", { class: "ct-form__rows" }, formRow(t("addToList.search"), search, { id: "ct-form-find" }), formRow(t("addToList.target"), target, { id: "ct-form-target" }), found, nameRow),
+        read: () => target.value,
+      },
     ],
     submit: async (v) => {
+      // A search still being read: the list picked may not be the one meant.
+      if (target.hasAttribute("aria-busy")) throw new FormError(t("addToList.wait"));
       const choice = /** @type {typeof choices[number]} */ (choices[Number(v.list ?? 0)]);
       const refs = refsOf(o.typeKey, v.which === "selected" ? o.selected : o.shown);
       if (!refs) throw new FormError(t("addToList.tooMany", { max: MAX_LIST_ITEMS }));
