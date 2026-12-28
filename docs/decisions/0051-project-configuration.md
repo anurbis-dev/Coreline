@@ -3,6 +3,7 @@
 - Status: accepted
 - Date: 2026-12-03
 - Extends: ADR-0016 (pipeline configuration), ADR-0018 (project software), ADR-0049 (Coreline Deck), ADR-0050 (web to Deck)
+- Extended by: ADR-0108 (template tokens from the schema, schema checks while typing, publish-use warnings)
 
 ## Context
 
