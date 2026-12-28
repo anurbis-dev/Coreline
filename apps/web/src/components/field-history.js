@@ -1,7 +1,7 @@
 // A field's history on the record page (ADR-0068): who changed it, when, from what to what, newest first, from the
 // activity feed (limited on the server to what the reader may see). Opened from the field's label.
 
-import { t } from "../i18n/index.js";
+import { locale, t } from "../i18n/index.js";
 import { api, errorMessageKey } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
 import { fieldHistory } from "../lib/field-history.js";
@@ -59,7 +59,7 @@ export function openFieldHistory(anchor, schema, record, field) {
   const list = h("ol", { class: "ct-history__list" });
   const status = h("p", { class: "ct-muted ct-history__state", role: "status" }, t("app.loading"));
   const more = h("button", { type: "button", class: "ct-button ct-button--quiet", hidden: true }, t("history.more"));
-  const when = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+  const when = new Intl.DateTimeFormat(locale(), { dateStyle: "medium", timeStyle: "short" });
   /** @type {any[]} */
   let events = [];
   /** @type {number | null} */

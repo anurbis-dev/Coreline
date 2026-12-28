@@ -577,8 +577,14 @@
   "config.tokenEnum": "choice",
   "config.tokenStatus": "status",
   "config.tokenDate": "date",
-  "config.publishUseProject": {"one": "{count} publish in this project was made with {templates}. Its recorded path will no longer read back with the new configuration. Folders on disk are not checked.", "other": "{count} publishes in this project were made with {templates}. Their recorded paths will no longer read back with the new configuration. Folders on disk are not checked."},
-  "config.publishUseStudio": {"one": "{count} publish was made with {templates} (in any project, including pinned projects and projects with their own entry, which this change does not reach). Its recorded path may no longer read back. Folders on disk are not checked.", "other": "{count} publishes were made with {templates} (in any project, including pinned projects and projects with their own entry, which this change does not reach). Their recorded paths may no longer read back. Folders on disk are not checked."},
+  "config.publishUseProject": {
+    "one": "{count} publish in this project was made with {templates}. Its recorded path will no longer read back with the new configuration. Folders on disk are not checked.",
+    "other": "{count} publishes in this project were made with {templates}. Their recorded paths will no longer read back with the new configuration. Folders on disk are not checked."
+  },
+  "config.publishUseStudio": {
+    "one": "{count} publish was made with {templates} (in any project, including pinned projects and projects with their own entry, which this change does not reach). Its recorded path may no longer read back. Folders on disk are not checked.",
+    "other": "{count} publishes were made with {templates} (in any project, including pinned projects and projects with their own entry, which this change does not reach). Their recorded paths may no longer read back. Folders on disk are not checked."
+  },
   "config.conflict": "Someone saved this configuration meanwhile (now version {version}). Nothing was saved. Close this dialog: the list shows the current configuration; open the entry again to edit it.",
   "config.check": "Check",
   "config.noProblems": "No problems found.",
@@ -4084,5 +4090,15 @@
   "drill.showMore": {
     "one": "Show {count} more",
     "other": "Show {count} more"
-  }
+  },
+  "language.title": "Language",
+  "language.label": "Interface language",
+  "language.hint": "Dates, numbers and times follow the language too. Names of entity types, fields and statuses are studio data and stay as the studio set them.",
+  "language.current": "Language: {language}",
+  "language.browser": "Browser language ({language})",
+  "language.switching": "Switching the language…",
+  "language.saved": "Language saved.",
+  "language.failed": "The language could not be saved. Try again.",
+  "language.name.en": "English",
+  "language.name.ru": "Русский"
 }

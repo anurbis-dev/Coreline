@@ -7,7 +7,7 @@
 // A client note on a 3D version carries the view the client was looking at (ADR-0102): "Open at this view" opens the
 // review screen with the model there.
 
-import { t } from "../i18n/index.js";
+import { locale, t } from "../i18n/index.js";
 import { api, errorMessageKey } from "../lib/api.js";
 import { viewToParam } from "../lib/model-view.js";
 import { threads } from "../lib/client-site.js";
@@ -47,7 +47,7 @@ export function frameHref(item, frame) {
 }
 
 /** @param {string} iso */
-const when = (iso) => new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(iso));
+const when = (iso) => new Intl.DateTimeFormat(locale(), { dateStyle: "medium", timeStyle: "short" }).format(new Date(iso));
 
 export class CtClientFeedbackPanel extends HTMLElement {
   /** @type {{ type: string, id: number } | null} */

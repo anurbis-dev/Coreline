@@ -1112,6 +1112,11 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
 
     await ok("carol2", ["login", "--server", server, "--login", "carol", "--password-stdin"], { stdin: "carol-password-3" });
     assert.equal((await ok("carol", ["me", "sessions"])).sessions.length, 2);
+    assert.deepEqual(await ok("carol", ["me", "language"]), { language: null });
+    assert.equal((await ok("carol", ["me", "language", "ru"])).user.language, "ru");
+    assert.deepEqual(await ok("carol", ["me", "language"]), { language: "ru" });
+    assert.equal((await ok("carol", ["me", "language", "auto"])).user.language, null);
+    assert.equal((await cli("carol", ["me", "language", "xx"])).code, EXIT.usage);
     assert.equal((await ok("carol", ["me", "revoke-sessions"])).revoked, 1);
     assert.equal((await cli("carol2", ["whoami"])).code, EXIT.auth);
     assert.equal((await ok("admin", ["users", "revoke-sessions", "carol"])).revoked, 1);

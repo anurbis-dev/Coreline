@@ -18,7 +18,7 @@
 // A baseline (ADR-0082), a saved copy of the plan's dates, is drawn as a thin bar under each live bar, with the
 // variance in the tooltip; the "Baseline" menu picks, saves and deletes them.
 
-import { t } from "../../i18n/index.js";
+import { locale, t } from "../../i18n/index.js";
 import { api, ApiError } from "../../lib/api.js";
 import { h, render } from "../../lib/dom.js";
 import { canCreateHere, formFields } from "../../lib/create-form.js";
@@ -480,7 +480,7 @@ export class GanttPane {
     // A loop, not a spread: a long plan can have more critical tasks than a call takes arguments.
     let late = 0;
     for (const v of cp.slack.values()) if (v < late) late = v;
-    const fmt = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", timeZone: cp.unit === "workdays" ? "UTC" : undefined });
+    const fmt = new Intl.DateTimeFormat(locale(), { month: "short", day: "numeric", timeZone: cp.unit === "workdays" ? "UTC" : undefined });
     const finish = cp.finish ? fmt.format(new Date(cp.unit === "workdays" ? `${cp.finish}T00:00:00Z` : cp.finish)) : "";
     // Separate phrases, each with its own plural: how many, how late (when a link on the path does not hold), the finish.
     const parts = [t("gantt.criticalCount", { count: cp.slack.size })];
@@ -707,7 +707,7 @@ export class GanttPane {
     }
     const current = this.chosenBaseline();
     const shown = list.find((b) => b.id === current) ?? null;
-    const fmt = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
+    const fmt = new Intl.DateTimeFormat(locale(), { dateStyle: "medium" });
     const edit = this.canBaseline();
     // The button was drawn again: anchor the menu to the new one.
     const button = this.bar.querySelector(".ct-gantt__baseline-menu") ?? anchor;
@@ -730,7 +730,7 @@ export class GanttPane {
    * @param {number | null | undefined} project
    */
   async saveBaseline(project) {
-    const fmt = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
+    const fmt = new Intl.DateTimeFormat(locale(), { dateStyle: "medium" });
     await openForm({
       title: t("gantt.baselineSaveTitle"),
       columns: false,
@@ -839,7 +839,7 @@ export class GanttPane {
     const step = w >= 16 ? 1 : 7;
     /** @type {Node[]} */
     const marks = [];
-    const fmtMonth = new Intl.DateTimeFormat(undefined, { month: "short", year: "numeric", timeZone: "UTC" });
+    const fmtMonth = new Intl.DateTimeFormat(locale(), { month: "short", year: "numeric", timeZone: "UTC" });
     for (let d = this.range.from; d < this.range.to; d++) {
       const date = new Date(d * 86_400_000);
       if (date.getUTCDate() === 1 || d === this.range.from) marks.push(h("span", { class: "ct-gantt__month", style: `left:${this.x(d)}px` }, fmtMonth.format(date)));
@@ -1489,7 +1489,7 @@ export class GanttPane {
       return { name: this.taskName(link.id), bar: up ? barOf({ ...up.fields, ...this.pendingFields(up) }, gm) : null, kind: link.kind, lag: link.lag };
     });
     const tip = ganttTip({ name: this.taskName(record.id), bar, day, status, assignees, upstream, wholeDays: workdaysOn(gm, true), holidays: this.holidays() });
-    const fmt = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
+    const fmt = new Intl.DateTimeFormat(locale(), { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
     const span = (/** @type {{ from: number, to: number }} */ s) => (s.to - s.from <= 1 ? fmt.format(new Date(s.from * 86_400_000)) : fmt.formatRange(new Date(s.from * 86_400_000), new Date((s.to - 1) * 86_400_000)));
     const text = (/** @type {import("../../lib/schema.js").Field} */ f) => fieldText(page.schema, f, fields[f.key]);
     const workdays = (/** @type {number} */ n) => t("gantt.tipWorkdays", { count: n });
@@ -2314,7 +2314,7 @@ export class GanttPane {
     if (!rowEl || !this.canDrawMilestone()) return;
     e.preventDefault();
     const day = this.dayAt(e.clientX);
-    const fmt = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
+    const fmt = new Intl.DateTimeFormat(locale(), { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
     void openMenu({
       point: { x: e.clientX, y: e.clientY },
       items: [{ label: t("gantt.newMilestone", { date: fmt.format(new Date(day * 86_400_000)) }), onSelect: () => this.newMilestone(rowEl, day) }],

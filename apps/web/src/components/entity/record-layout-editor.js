@@ -3,7 +3,7 @@
 // also takes the header fields and tabs of the page as the person has arranged them. Saving replaces the slot; Clear
 // empties it.
 
-import { t } from "../../i18n/index.js";
+import { locale, t } from "../../i18n/index.js";
 import { api } from "../../lib/api.js";
 import { h, render } from "../../lib/dom.js";
 import { errorText, formRow } from "../../lib/form.js";
@@ -191,7 +191,7 @@ export async function openSharedLayout(o) {
     sections = (row?.layout.sections ?? []).map((s) => ({ ...s, fields: s.fields.filter((k) => fields.has(k)) }));
     headerRow.hidden = kind !== "page";
     withHeader.checked = !row || row.layout.headerFields !== undefined || row.layout.tabs !== undefined;
-    status.textContent = row ? t("sharedLayout.slotSet", { at: new Date(row.setAt).toLocaleString() }) : t("sharedLayout.slotEmpty");
+    status.textContent = row ? t("sharedLayout.slotSet", { at: new Date(row.setAt).toLocaleString(locale()) }) : t("sharedLayout.slotEmpty");
     hint.textContent = kind === "page" ? t("sharedLayout.otherHint") : t("sharedLayout.moreHint");
     clearButton.hidden = !row;
     error.textContent = "";

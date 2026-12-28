@@ -2,6 +2,7 @@
 // points an aggregate answer gives, and the condition one bar, slice or
 // point adds to the grid it opens.
 
+import { locale } from "../i18n/index.js";
 import { widgetReadBody } from "/shared/widgets.ts";
 
 /**
@@ -344,7 +345,7 @@ export function arrange(points, op, opts = {}) {
   else if (sort === "label") {
     // By the text a reader sees (a choice's label, a record's name); date buckets and plain values by themselves.
     const text = opts.label ?? ((/** @type {unknown} */ v) => valueKey(v));
-    kept = [...kept].sort((a, b) => text(a.value).localeCompare(text(b.value), undefined, { numeric: true }));
+    kept = [...kept].sort((a, b) => text(a.value).localeCompare(text(b.value), locale(), { numeric: true }));
   }
   else if (sort === "order" && opts.order) {
     const at = opts.order;

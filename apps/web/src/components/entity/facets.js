@@ -9,7 +9,7 @@
 // range), numbers (bands with counts when the section has a bucket, a range), text ("contains") and trees (ADR-0094:
 // Episode > Sequence > Shot, each node ticked like a value, children counted when the node is opened).
 
-import { t } from "../../i18n/index.js";
+import { locale, t } from "../../i18n/index.js";
 import { api, errorMessageKey } from "../../lib/api.js";
 import { h, render } from "../../lib/dom.js";
 import { PATH_SEPARATOR, pathChoices, resolvePath } from "../../lib/field-paths.js";
@@ -838,7 +838,7 @@ export function createFacets(o) {
     if (bucket === "week") return t("filter.weekOf", { date: formatValue(date, value) });
     if (bucket === "month" || bucket === "year") {
       const d = new Date(`${String(value).slice(0, 10)}T00:00:00Z`);
-      return new Intl.DateTimeFormat(undefined, bucket === "month" ? { month: "short", year: "numeric", timeZone: "UTC" } : { year: "numeric", timeZone: "UTC" }).format(d);
+      return new Intl.DateTimeFormat(locale(), bucket === "month" ? { month: "short", year: "numeric", timeZone: "UTC" } : { year: "numeric", timeZone: "UTC" }).format(d);
     }
     return formatValue(date, value);
   };

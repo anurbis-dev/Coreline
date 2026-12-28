@@ -2,7 +2,7 @@
 // the list with its status now, its status changes during the session's day, and the notes made on it that day (the
 // dailies notes and any other topic), to read, copy as text, or download. Nothing is sent by email.
 
-import { t } from "../i18n/index.js";
+import { locale, t } from "../i18n/index.js";
 import { api, errorMessageKey } from "../lib/api.js";
 import { sessionDate, sessionRange } from "../lib/dailies.js";
 import { h, render } from "../lib/dom.js";
@@ -208,7 +208,7 @@ export class CtScreenSummary extends HTMLElement {
       // The earliest event read, when the cap stopped before the day's start: changes before it were not read.
       const events = eventsBy.get(key) ?? [];
       const oldest = events[events.length - 1]?.at;
-      const time = new Intl.DateTimeFormat(undefined, { timeStyle: "short" });
+      const time = new Intl.DateTimeFormat(locale(), { timeStyle: "short" });
       return {
         name,
         status: rec && status ? label(rec.fields?.[status.key]) : "",
@@ -261,7 +261,7 @@ export class CtScreenSummary extends HTMLElement {
   /** The summary as text, with the notes' authors as they are known now. */
   text() {
     if (!this.data) return "";
-    const time = new Intl.DateTimeFormat(undefined, { timeStyle: "short" });
+    const time = new Intl.DateTimeFormat(locale(), { timeStyle: "short" });
     return summaryText(
       { title: this.data.title, items: this.data.items },
       {
@@ -295,7 +295,7 @@ export class CtScreenSummary extends HTMLElement {
   draw() {
     const data = this.data;
     if (!data) return;
-    const time = new Intl.DateTimeFormat(undefined, { timeStyle: "short" });
+    const time = new Intl.DateTimeFormat(locale(), { timeStyle: "short" });
     const when = (/** @type {string} */ iso) => (Number.isNaN(Date.parse(iso)) ? "" : time.format(new Date(iso)));
     render(
       this,

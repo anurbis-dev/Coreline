@@ -47,3 +47,24 @@ test("optional lookups give null for unknown keys and report nothing", async () 
   assert.equal(t.optional("sight.none"), null);
   assert.deepEqual(missing, []);
 });
+
+test("the user's choice wins over the browser's languages when it has a file (ADR-0115)", async () => {
+  const { resolveLanguage } = await import("./i18n.js");
+  assert.equal(resolveLanguage("ru", ["en-US"], ["en", "ru"]), "ru");
+  assert.equal(resolveLanguage(null, ["ru-RU", "en"], ["en", "ru"]), "ru");
+  assert.equal(resolveLanguage("", ["de-DE"], ["en", "ru"]), "en");
+  assert.equal(resolveLanguage("de", ["ru"], ["en", "ru"]), "ru");
+});
+
+test("formats follow the interface language, keeping the browser's region of it (ADR-0115)", async () => {
+  const { localeFor } = await import("./i18n.js");
+  assert.equal(localeFor("en", ["en-GB", "ru-RU"]), "en-GB");
+  assert.equal(localeFor("ru", ["en-GB", "ru-RU"]), "ru-RU");
+  assert.equal(localeFor("ru", ["en-US"]), "ru");
+  assert.equal(localeFor("en", []), "en");
+});
+
+test("Russian picks one, few and many; fractions use other", () => {
+  const t = createTranslator("ru", { n: { one: "{count} шот", few: "{count} шота", many: "{count} шотов", other: "{count} шота" } });
+  assert.deepEqual([1, 2, 5, 11, 21, 22, 25, 101, 1.5].map((count) => t("n", { count })), ["1 шот", "2 шота", "5 шотов", "11 шотов", "21 шот", "22 шота", "25 шотов", "101 шот", "1.5 шота"]);
+});

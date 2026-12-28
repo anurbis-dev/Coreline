@@ -26,10 +26,22 @@ import { finishApplySmoke, runApplySmoke, runUpdateSmoke } from "./update-smoke.
 import { installAppImage, installNow, macBundle, macReadOnly, relaunchArgs, Updates, updateMode } from "./updater.js";
 import { MacZipUpdater, relocate } from "./mac-updater.js";
 import { isUxpHost, Panels, UXP_HOSTS } from "./uxp-panels.js";
-import { createTranslator } from "./ui/i18n.js";
+import { createTranslator, messagesFor } from "./ui/i18n.js";
 import en from "./locales/en.json" with { type: "json" };
+import ru from "./locales/ru.json" with { type: "json" };
 
-const t = createTranslator(/** @type {Record<string, string>} */ (en));
+/** The system's languages, most wanted first; Intl's default locale when Electron cannot say (ADR-0115). */
+function systemLanguages() {
+  try {
+    const languages = app.getPreferredSystemLanguages();
+    if (languages.length) return languages;
+  } catch {
+    // Fall through to Intl.
+  }
+  return [Intl.DateTimeFormat().resolvedOptions().locale];
+}
+
+const t = createTranslator(messagesFor(systemLanguages(), { en, ru }));
 const uiRoot = fileURLToPath(new URL(".", import.meta.url));
 
 // The window is a small plain page: software rendering draws it fine, and without a hardware GPU process an idle Deck

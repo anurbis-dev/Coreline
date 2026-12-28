@@ -39,6 +39,7 @@ const ICONS = {
   palette: "palette",
   sun: "sun",
   moon: "moon",
+  languages: "languages",
   sum: "sigma",
   bookmark: "bookmark",
   pencil: "pencil",

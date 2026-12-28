@@ -26,7 +26,8 @@ import { loadTheme, saveTheme, schemeOf, switchScheme } from "../lib/theme.js";
 import { loadUiSettings, projectNavOf, uiSettings, workloadModelOf } from "../lib/ui-settings.js";
 import { loadNav, onNavChange } from "../lib/dashboard-nav.js";
 import { holdsFinance, moneyModelOf } from "../lib/money.js";
-import { currentUser, onSessionChange, signOut } from "../lib/session.js";
+import { changeLanguage, currentUser, onSessionChange, signOut } from "../lib/session.js";
+import { languageMenuItems, languageMenuLabel } from "../lib/language-menu.js";
 import { iconButton } from "../ui/controls.js";
 import { icon } from "../ui/icons.js";
 import { openMenu, openPopover } from "../ui/popover.js";
@@ -453,6 +454,8 @@ export class CtTopbar extends HTMLElement {
         // Records moved to the Trash that the reader may see (ADR-0077); restoring needs the delete right.
         { label: t("trash.title"), icon: "trash", onSelect: () => navigate("/trash") },
         { label: t("nav.theme"), icon: "palette", onSelect: () => navigate("/settings/theme") },
+        // The interface language (ADR-0115): stored on the server, so it follows the person to every device.
+        { label: languageMenuLabel(), icon: "languages", submenu: () => languageMenuItems(changeLanguage) },
         { label: t("nav.downloadDeck"), icon: "download", onSelect: () => navigate("/deck") },
         ...(user?.isAdmin ? [{ label: t("admin.title"), icon: "shield", onSelect: () => navigate("/admin") }] : []),
         // Finance holders who are not administrators reach the rate editor from here (ADR-0088).

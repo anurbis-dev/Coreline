@@ -2,8 +2,9 @@
 // studio app's lib/session.js on purpose: the client site keeps no browser store (IndexedDB) and loads no studio state.
 
 import { ApiError, api } from "../../lib/api.js";
+import { adoptLanguage } from "../../i18n/index.js";
 
-/** @typedef {{ id: number, login: string, name: string, kind?: string }} ClientUser */
+/** @typedef {{ id: number, login: string, name: string, kind?: string, language?: string | null }} ClientUser */
 
 /** @type {ClientUser | null} */
 let current = null;
@@ -31,7 +32,20 @@ function adopt(body) {
   current = body.user ?? null;
   if (changed) for (const fn of resets) fn();
   mustChange = Boolean(current && body.passwordChangeRequired);
+  // A client account's language follows it too (ADR-0115); another one than the page's reloads once.
+  if (current) adoptLanguage(current.language);
   return current;
+}
+
+/**
+ * Stores the client's interface language (ADR-0115): a language code, or null for the browser's. Resolves to whether
+ * the page reloads to show it.
+ * @param {string | null} language
+ */
+export async function changeClientLanguage(language) {
+  const { user } = await api("PUT", "/auth/language", { language });
+  if (current && user) current = { ...current, language: user.language };
+  return adoptLanguage(user?.language ?? null);
 }
 
 /** Asks the server who is signed in; null when nobody is. Other failures are thrown (the shell offers Retry). */

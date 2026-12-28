@@ -1,7 +1,7 @@
 // A project's notes (ADR-0027): topics newest first with their status, live; "New note"; a status filter
 // that shows open, in progress and done by default. /projects/:project/notes
 
-import { t } from "../i18n/index.js";
+import { locale, t } from "../i18n/index.js";
 import { api } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
 import { errorText, openForm } from "../lib/form.js";
@@ -45,7 +45,7 @@ export function statusChip(statuses, value) {
 export function byline(note) {
   const author = note.fields[NOTE.author];
   const who = author ? links.name(author) ?? "…" : t("notes.unknownAuthor");
-  const when = note.createdAt ? new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(note.createdAt)) : "";
+  const when = note.createdAt ? new Intl.DateTimeFormat(locale(), { dateStyle: "medium", timeStyle: "short" }).format(new Date(note.createdAt)) : "";
   return `${who} · ${when}`;
 }
 

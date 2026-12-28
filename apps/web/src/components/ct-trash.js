@@ -3,7 +3,7 @@
 // along; filtered by type and project; selected with checkboxes; restored with Undo. Not a live view: it loads on
 // open, after its own actions, and with Refresh.
 
-import { t } from "../i18n/index.js";
+import { locale, t } from "../i18n/index.js";
 import { api, errorMessageKey } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
 import { links, NAMES_EVENT } from "../lib/links.js";
@@ -339,7 +339,7 @@ export class CtTrash extends HTMLElement {
       render(this.list);
       return;
     }
-    const when = new Intl.DateTimeFormat(undefined, {
+    const when = new Intl.DateTimeFormat(locale(), {
       dateStyle: "medium",
       timeStyle: "short",
     });

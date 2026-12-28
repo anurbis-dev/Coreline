@@ -3,7 +3,7 @@
 
 import { createHash, randomBytes, randomInt } from "node:crypto";
 import type pg from "pg";
-import { LOGIN_PATTERN, normalizeLogin, passwordProblem } from "@coreline/shared";
+import { LOGIN_PATTERN, normalizeLogin, passwordProblem, uiLanguageOf, type UiLanguage } from "@coreline/shared";
 import { appendEvents, inTransaction, notifyEvents, type EventOp } from "../journal.ts";
 import { DUMMY_HASH_PROMISE, hashPassword, MIN_PASSWORD_LENGTH, verifyPassword } from "./password.ts";
 
@@ -20,6 +20,8 @@ export interface User {
   mustChangePassword: boolean;
   /** A studio account, or a client account that sees only what is shared with its client groups (ADR-0098). */
   kind: UserKind;
+  /** The interface language the user chose (ADR-0115), or null to follow the browser. */
+  language: UiLanguage | null;
 }
 
 export const USER_KINDS = ["studio", "client"] as const;
@@ -128,6 +130,7 @@ export function rowToUser(r: Record<string, unknown>): User {
     person: r.person_type ? { type: r.person_type as string, id: Number(r.person_id) } : null,
     mustChangePassword: Boolean(r.must_change_password),
     kind,
+    language: uiLanguageOf(r.language),
   };
 }
 
@@ -252,6 +255,23 @@ export class AuthService {
     const password = temporaryPassword();
     const { sessionsRevoked } = await this.setPassword(userId, password, { ...options, mustChange: true, kind: "reset", expiresInHours: TEMPORARY_PASSWORD_HOURS });
     return { temporaryPassword: password, sessionsRevoked };
+  }
+
+  /**
+   * The user's interface language (ADR-0115): one the web client has a translation for, or null for the browser's.
+   * Journaled like other account changes; a repeat of the stored value writes nothing.
+   */
+  async setLanguage(userId: number, language: UiLanguage | null, actorId: number | null = userId): Promise<User> {
+    return inTransaction(this.pool, async (c) => {
+      const before = await c.query("SELECT language FROM users WHERE id = $1 FOR UPDATE", [userId]);
+      if (!before.rowCount) throw new AuthError(`user ${userId} does not exist`);
+      const was = (before.rows[0].language as string | null) ?? null;
+      if (was !== language) {
+        await c.query("UPDATE users SET language = $2, updated_at = now() WHERE id = $1", [userId, language]);
+        await journalUser(c, actorId, userId, "update", { language: [was, language] });
+      }
+      return rowToUser((await c.query(`SELECT ${USER_COLUMNS} FROM users u WHERE u.id = $1`, [userId])).rows[0]);
+    });
   }
 
   /** Sets or clears "must change the password at next sign-in" without touching the password. */

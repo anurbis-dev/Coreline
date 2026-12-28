@@ -3,6 +3,7 @@
 // view's figures. Nothing here names an entity type: the model says which types and fields are money.
 
 import { minorUnits, rateUnits } from "/shared/money.ts";
+import { locale as uiLocale } from "../i18n/index.js";
 
 /**
  * @typedef {import("./schema.js").Field} Field
@@ -224,7 +225,7 @@ export function formatMoney(amount, currency, opts = {}) {
   if (amount === null || amount === undefined || amount === "") return "";
   const min = minorUnits(currency);
   try {
-    return new Intl.NumberFormat(opts.locale, { style: "currency", currency, minimumFractionDigits: min, maximumFractionDigits: Math.max(min, opts.maxDecimals ?? min) }).format(Number(amount));
+    return new Intl.NumberFormat(opts.locale ?? uiLocale(), { style: "currency", currency, minimumFractionDigits: min, maximumFractionDigits: Math.max(min, opts.maxDecimals ?? min) }).format(Number(amount));
   } catch {
     return String(amount);
   }
@@ -235,7 +236,7 @@ export function formatMoney(amount, currency, opts = {}) {
  * @param {number} seconds
  * @param {string} [locale]
  */
-export function hoursText(seconds, locale) {
+export function hoursText(seconds, locale = uiLocale()) {
   return new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }).format(seconds / 3600);
 }
 

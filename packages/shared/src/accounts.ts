@@ -20,3 +20,15 @@ export function passwordProblem(password: string, login: string | null): Passwor
 export function normalizeLogin(login: string): string {
   return login.trim().toLowerCase();
 }
+
+/**
+ * Languages the web client has a translation for (ADR-0115), English first: the primary language and the fallback.
+ * A user's stored preference is one of these, or null for "the browser's language".
+ */
+export const UI_LANGUAGES = ["en", "ru"] as const;
+export type UiLanguage = (typeof UI_LANGUAGES)[number];
+
+/** The value as a known UI language, or null. */
+export function uiLanguageOf(value: unknown): UiLanguage | null {
+  return typeof value === "string" && (UI_LANGUAGES as readonly string[]).includes(value) ? (value as UiLanguage) : null;
+}

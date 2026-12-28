@@ -4,7 +4,7 @@
 // e marks the open item read and moves on. Opening one marks it read. The list follows the unread count from the
 // socket: when it changes, the newest page is merged in by id.
 
-import { t } from "../i18n/index.js";
+import { locale, t } from "../i18n/index.js";
 import { api, errorMessageKey } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
 import { excerpt, firstUnread, inboxPath, REASONS, step } from "../lib/inbox.js";
@@ -268,7 +268,7 @@ export class CtInbox extends HTMLElement {
           "div",
           { class: "ct-record-row__top" },
           h("span", { class: "ct-inbox__who" }, t("inbox.webhookWho")),
-          h("time", { class: "ct-muted ct-num", datetime: item.at }, new Date(item.at).toLocaleString(undefined, { dateStyle: "short", timeStyle: "short" })),
+          h("time", { class: "ct-muted ct-num", datetime: item.at }, new Date(item.at).toLocaleString(locale(), { dateStyle: "short", timeStyle: "short" })),
         ),
         h("p", { class: "ct-inbox__text" }, t("inbox.webhookDisabled", { name: item.display ?? `#${item.recordId}` })),
         h("p", { class: "ct-inbox__excerpt" }, t(reason && known.includes(reason) ? `inbox.webhookReason.${reason}` : "inbox.webhookReason.other")),
@@ -499,7 +499,7 @@ export class CtInbox extends HTMLElement {
           "div",
           { class: "ct-record-row__top" },
           h("span", { class: "ct-inbox__who" }, item.actor?.name ?? item.actor?.login ?? t("record.unknownAuthor")),
-          h("time", { class: "ct-muted ct-num", datetime: item.at }, new Date(item.at).toLocaleString(undefined, { dateStyle: "short", timeStyle: "short" })),
+          h("time", { class: "ct-muted ct-num", datetime: item.at }, new Date(item.at).toLocaleString(locale(), { dateStyle: "short", timeStyle: "short" })),
         ),
         h(
           "p",

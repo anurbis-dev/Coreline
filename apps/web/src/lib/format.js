@@ -1,6 +1,7 @@
 // Turns field values into the text a cell shows. Pure, so it is tested without a browser.
 
 import { durationText } from "./duration.js";
+import { locale as uiLocale } from "../i18n/index.js";
 
 /**
  * @typedef {import("./schema.js").Field} Field
@@ -16,7 +17,7 @@ import { durationText } from "./duration.js";
  */
 export function formatValue(field, value, ctx = {}) {
   if (value === null || value === undefined || value === "") return "";
-  const locale = ctx.locale;
+  const locale = ctx.locale ?? uiLocale();
   switch (field.type) {
     case "number": {
       const decimals = field.settings?.decimals;
@@ -91,7 +92,7 @@ export function linkTermLabel(kind, lag) {
  * @param {unknown} value
  * @param {string} [locale]
  */
-export function formatDateRanges(value, locale) {
+export function formatDateRanges(value, locale = uiLocale()) {
   const fmt = new Intl.DateTimeFormat(locale, { month: "short", day: "numeric", timeZone: "UTC" });
   const day = (/** @type {unknown} */ s) => new Date(`${String(s)}T00:00:00Z`);
   return asList(value)
@@ -104,9 +105,9 @@ export function formatDateRanges(value, locale) {
 /**
  * A moment in time in the reader's locale and time zone, for example "Nov 17, 2026, 3:04 PM".
  * @param {string} iso
- * @param {string} [locale] the browser's when omitted
+ * @param {string} [locale] the interface's when omitted
  */
-export function formatDateTime(iso, locale) {
+export function formatDateTime(iso, locale = uiLocale()) {
   return new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(new Date(iso));
 }
 

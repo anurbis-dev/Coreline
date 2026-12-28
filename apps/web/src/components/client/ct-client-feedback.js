@@ -6,7 +6,7 @@
 // With a drawing on the frame (slice 4b), a note or reply carries the flattened picture and the frame: the player
 // (ct-client-review.js) makes the picture, it is stored through …/pictures, then the note attaches it.
 
-import { t } from "../../i18n/index.js";
+import { locale, t } from "../../i18n/index.js";
 import { api, errorMessageKey } from "../../lib/api.js";
 import { threads } from "../../lib/client-site.js";
 import { h, render } from "../../lib/dom.js";
@@ -20,7 +20,7 @@ const MAX_TEXT = 10_000;
 
 /** @param {string} iso */
 function when(iso) {
-  return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(iso));
+  return new Intl.DateTimeFormat(locale(), { dateStyle: "medium", timeStyle: "short" }).format(new Date(iso));
 }
 
 /**

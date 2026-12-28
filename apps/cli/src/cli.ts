@@ -6,7 +6,7 @@ import { dirname } from "node:path";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { WebSocket } from "ws";
-import { parseTree, treeNodeCondition, addDays, addWorkdaysTo, dayNumber, LINK_KINDS, linkHolds, PLAIN_TERM, termsById, type Span, withTerm, type LinkKind, availablePlugins, holidaySet, edlRows, enabledPlugins, joinAll, joinPause, parseCsv, parseEdl, PathError, pauseAt, shiftWorkdays, splitAt, type DayRange, type SoftwareDef, type SplitDates, widgetReadBody, linkedReadBody, webPageState, fillEmbedUrl, embedTokens, isFieldToken, hostAllowed, type RecordRef, typesLookup, type LinkWidget, type FieldInfo, parseDuration as parseDurationText, openTab, tabsOf, addTab, renameTab, removeTab, moveTab, moveWidgetToTab, TabEditError, type TabbedDefinition } from "@coreline/shared";
+import { parseTree, treeNodeCondition, addDays, addWorkdaysTo, dayNumber, LINK_KINDS, linkHolds, PLAIN_TERM, termsById, type Span, withTerm, type LinkKind, availablePlugins, holidaySet, edlRows, enabledPlugins, joinAll, joinPause, parseCsv, parseEdl, PathError, pauseAt, shiftWorkdays, splitAt, type DayRange, type SoftwareDef, type SplitDates, widgetReadBody, linkedReadBody, webPageState, fillEmbedUrl, embedTokens, isFieldToken, hostAllowed, type RecordRef, typesLookup, type LinkWidget, type FieldInfo, parseDuration as parseDurationText, openTab, tabsOf, addTab, renameTab, removeTab, moveTab, moveWidgetToTab, TabEditError, type TabbedDefinition, UI_LANGUAGES } from "@coreline/shared";
 import { envVar, makeFolders, nextWorkFile, publishFile, TargetExistsError, type ApiCall } from "@coreline/shared/node";
 
 export const EXIT = { ok: 0, usage: 1, auth: 2, notFound: 3, conflict: 4, invalid: 5, server: 6 } as const;
@@ -43,6 +43,7 @@ export const USAGE = `coreline <command> [options]   (all output is JSON; add --
 Session      login --server URL --login NAME [--password-stdin] | login --server URL --local | logout | whoami
 My account   me [account] | me sessions | me revoke-sessions [--session ID]   (ADR-0054)
              me password [--keep-sessions]   (stdin: the current password, then the new one, one per line; just the new one if there is none)
+             me language [en|ru|auto]   (ADR-0115: the web client's language for you; auto follows the browser; no argument prints it)
 API keys     keys list | keys create NAME [--expires ISO] | keys revoke ID
 Schema       schema show | schema export [--out FILE] | schema import FILE [--dry-run]
              schema add-status-list KEY --label L --statuses wtg:Waiting,ip:In progress
@@ -3417,7 +3418,17 @@ async function me(rest: string[], io: Io): Promise<unknown> {
     if (!newPassword) throw new CliError(EXIT.usage, "the new password is empty");
     return api.call("POST", "/api/auth/password", { ...(currentPassword !== undefined ? { currentPassword } : {}), newPassword, ...(values["keep-sessions"] ? { signOutOthers: false } : {}) });
   }
-  throw new CliError(EXIT.usage, "me [account] | me sessions | me revoke-sessions [--session ID] | me password [--keep-sessions] (stdin: current, then new)");
+  if (sub === "language") {
+    // ADR-0115: no argument prints the stored choice; "auto" goes back to the browser's language.
+    const [language] = more;
+    if (language === undefined) {
+      const { account } = (await api.call("GET", "/api/auth/account")) as { account: { user: { language: string | null } } };
+      return { language: account.user.language };
+    }
+    if (language !== "auto" && !(UI_LANGUAGES as readonly string[]).includes(language)) throw new CliError(EXIT.usage, `language must be one of ${UI_LANGUAGES.join(", ")} or auto`);
+    return api.call("PUT", "/api/auth/language", { language: language === "auto" ? null : language });
+  }
+  throw new CliError(EXIT.usage, `me [account] | me sessions | me revoke-sessions [--session ID] | me password [--keep-sessions] (stdin: current, then new) | me language [${UI_LANGUAGES.join("|")}|auto]`);
 }
 
 async function groups(rest: string[], io: Io): Promise<unknown> {

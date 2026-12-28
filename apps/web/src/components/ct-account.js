@@ -4,7 +4,8 @@ import { t } from "../i18n/index.js";
 import { api, ApiError } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
 import { errorText, FormError } from "../lib/form.js";
-import { changePassword } from "../lib/session.js";
+import { changeLanguage, changePassword } from "../lib/session.js";
+import { chooseLanguage, languageChoices } from "../lib/language-menu.js";
 import { showMessage } from "../ui/toast.js";
 import { accountFacts, keyList, newPasswordInputs, sessionList } from "./account-view.js";
 
@@ -30,6 +31,33 @@ export class CtAccount extends HTMLElement {
     }
   }
 
+  /**
+   * The interface language (ADR-0115): saved on the server at once; the page reloads when the language shown changes.
+   * @param {Account} account
+   */
+  languageField(account) {
+    const chosen = /** @type {{ language?: string | null }} */ (account.user).language ?? null;
+    const select = /** @type {HTMLSelectElement} */ (
+      h(
+        "select",
+        { class: "ct-input", id: "ct-account-language" },
+        ...languageChoices().map(({ value, label }) => h("option", { value: value ?? "", selected: value === chosen }, label)),
+      )
+    );
+    select.addEventListener("change", async () => {
+      select.disabled = true;
+      if (!(await chooseLanguage(select.value || null, changeLanguage))) select.value = chosen ?? "";
+      select.disabled = false;
+    });
+    return h(
+      "div",
+      { class: "ct-form__field" },
+      h("label", { class: "ct-label", for: select.id }, t("language.label")),
+      select,
+      h("p", { class: "ct-muted" }, t("language.hint")),
+    );
+  }
+
   /** @param {Account} account */
   sections(account) {
     const redraw = () => void this.draw();
@@ -37,6 +65,7 @@ export class CtAccount extends HTMLElement {
     return [
       h("section", { class: "ct-account__section" }, h("h2", { class: "ct-section-title" }, t("account.details")), accountFacts(account)),
       h("section", { class: "ct-account__section" }, h("h2", { class: "ct-section-title" }, t("account.changePassword")), this.passwordForm(account, redraw)),
+      h("section", { class: "ct-account__section" }, h("h2", { class: "ct-section-title" }, t("language.title")), this.languageField(account)),
       h(
         "section",
         { class: "ct-account__section" },

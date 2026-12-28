@@ -1,6 +1,7 @@
 // The board view of an entity page (ADR-0073), the pure part: which fields can make its columns, the columns of a
 // field in order, where each record goes, and the writes that move cards from one column to another.
 
+import { collator } from "../i18n/index.js";
 import { groupKey } from "./summaries.js";
 
 /**
@@ -32,8 +33,6 @@ const BOARD_TYPES = new Set(["status", "enum", "entity", "multi_entity", "multi_
 /** Of those, the ones that hold several values: a card shows in each of its values' columns. */
 const MULTI_TYPES = new Set(["multi_entity", "multi_enum"]);
 const CHOICE_TYPES = new Set(["status", "enum", "multi_enum"]);
-
-const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 
 /** @param {Field} field */
 export const isBoardField = (field) => BOARD_TYPES.has(field.type) && !field.computed;
@@ -132,7 +131,7 @@ export function boardColumns(field, records, o) {
     }
   }
   const rest = [...held].map(([key, value]) => ({ key, label: o.label(value) || key, value }));
-  rest.sort((a, b) => collator.compare(a.label, b.label) || (a.key < b.key ? -1 : 1));
+  rest.sort((a, b) => collator().compare(a.label, b.label) || (a.key < b.key ? -1 : 1));
   out.push(...rest);
   return out;
 }
