@@ -23,6 +23,7 @@ apps/web        web client
 apps/agent      desktop agent (local mini-server), Deck's background service
 apps/deck       Coreline Deck, the tray app: sign in, connected programs, projects, launch software (ADR-0049)
 apps/cli        coreline command-line tool (manages everything through the API)
+clients/python  coreline_api, the Python client library for pipeline scripts (ADR-0105)
 integrations/   plugins for integrated software (Blender add-on)
 packages/shared schema types, filter language, protocol, validators
 deploy/         Docker Compose and install scripts
@@ -61,6 +62,7 @@ In the repository on GitHub: **Code -> Codespaces -> Create codespace on main**.
 - [docs/decisions/](docs/decisions/): architecture decision records
 - [deploy/README.md](deploy/README.md): install on a server, backup, restore, move
 - [apps/cli/README.md](apps/cli/README.md): the `coreline` command-line tool
+- [clients/python/README.md](clients/python/README.md): `coreline_api`, the Python client library
 
 ## License
 
