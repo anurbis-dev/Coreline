@@ -11,8 +11,14 @@ import { h, render } from "../lib/dom.js";
 import { formatDateTime } from "../lib/format.js";
 import { confirmAction, errorText, formRow, FormError, openForm } from "../lib/form.js";
 import {
+  changesPaths,
   configDiff,
   ENTRY_NAME,
+  insertToken,
+  pathSchema,
+  publishUse,
+  templateTokens,
+  touchedTemplates,
   KEY_FIELDS,
   keyFormOf,
   keyOf,
@@ -57,9 +63,14 @@ import { button } from "./admin-schema.js";
  *   effective: Config,
  *   real: Record<string, string | number | null>,
  *   history: StudioVersion[],
+ *   schema: import("../lib/schema.js").Schema | null,
+ *   pathSchema: Record<string, { key: string, fields: Array<{ key: string, type: string }> }> | undefined,
+ *   publishCounts: Record<string, number> | null,
  * }} Scope
  *   One scope as shown: for the studio, `doc` is the studio document and `studio`/`effective` are the same; for a
  *   project, `doc` is its override, `studio` the studio version it builds on, and `effective` the two merged.
+ *   `schema` (the project's, or the studio's) gives the tokens a template can insert and lets dialogs check fields
+ *   while typing; `publishCounts` are the publishes per template (ADR-0108). Both are null when they cannot be read.
  */
 
 /** @typedef {(done: Promise<boolean>) => void} After */
@@ -105,7 +116,12 @@ const SECTION_LABELS = { roots: "config.roots", keys: "config.keys", templates: 
 export async function loadScope(project, name) {
   /** @type {{ version: number | null, config: Record<string, any> }} */
   const latest = await api("GET", "/pipeline");
-  if (project === null) return { project, name, version: latest.version, doc: latest.config, studio: latest.config, studioVersion: latest.version, latest, pinned: false, effective: /** @type {Config} */ (latest.config), real: {}, history: [] };
+  // Help, not a gate: a schema or counts that cannot be read leave the screen working without them.
+  const schema = loadSchema(project).catch(() => null);
+  if (project === null) {
+    const [s, counts] = await Promise.all([schema, publishCounts(latest.config, null)]);
+    return { project, name, version: latest.version, doc: latest.config, studio: latest.config, studioVersion: latest.version, latest, pinned: false, effective: /** @type {Config} */ (latest.config), real: {}, history: [], ...helpOf(s, counts) };
+  }
   /** @type {[{ version: number | null, override: Record<string, any> }, { versions: { studio: number | null }, pinned: boolean, config: Config }, { versions: StudioVersion[] }, { values?: Record<string, string | number | null> } | null]} */
   const [own, effective, history, resolved] = await Promise.all([
     api("GET", `/pipeline/projects/${project}`),
@@ -116,6 +132,7 @@ export async function loadScope(project, name) {
   ]);
   const studioVersion = effective.versions.studio;
   const studio = studioVersion === null ? {} : studioVersion === latest.version ? latest.config : (await api("GET", `/pipeline?version=${studioVersion}`)).config;
+  const [s, counts] = await Promise.all([schema, publishCounts(effective.config, project)]);
   return {
     project,
     name,
@@ -128,7 +145,59 @@ export async function loadScope(project, name) {
     effective: effective.config,
     real: resolved?.values ?? {},
     history: history.versions,
+    ...helpOf(s, counts),
   };
+}
+
+/**
+ * @param {import("../lib/schema.js").Schema | null} schema
+ * @param {Record<string, number> | null} counts
+ */
+function helpOf(schema, counts) {
+  return { schema, pathSchema: schema ? pathSchema(schema) : undefined, publishCounts: counts };
+}
+
+/**
+ * Publishes per template, from group counts on the configuration's publish type (ADR-0108): a project's, or every
+ * project's for the studio. Null when there is no publish type or the counts cannot be read.
+ * @param {Record<string, any>} config
+ * @param {number | null} project
+ * @returns {Promise<Record<string, number> | null>}
+ */
+async function publishCounts(config, project) {
+  const type = config?.publish?.entityType;
+  if (typeof type !== "string") return null;
+  try {
+    /** @type {{ groups: Array<{ value: unknown, count: number }> }} */
+    const r = await api("POST", "/group-counts", {
+      type,
+      field: "template",
+      ...(project === null ? {} : { filter: { field: "project", op: "is", value: { type: PROJECT_TYPE, id: project } } }),
+    });
+    /** @type {Record<string, number>} */
+    const out = {};
+    for (const g of r.groups) if (typeof g.value === "string" && g.value) out[g.value] = g.count;
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The warning a change gives when publishes were made with the templates it touches (ADR-0108), or null.
+ * @param {Scope} scope
+ * @param {string[]} templates the touched templates
+ * @returns {string | null}
+ */
+function useWarning(scope, templates) {
+  const use = publishUse(scope.publishCounts, templates);
+  if (!use.count) return null;
+  return t(scope.project === null ? "config.publishUseStudio" : "config.publishUseProject", { count: use.count, templates: use.templates.join(", ") });
+}
+
+/** @param {string | null} text */
+function warningNode(text) {
+  return text ? h("p", { class: "ct-config__warning", role: "note" }, text) : null;
 }
 
 /**
@@ -171,6 +240,9 @@ export async function saveDoc(scope, doc) {
     const problems = e instanceof ApiError ? e.details?.problems : null;
     if (Array.isArray(issues) && issues.length) throw new FormError(`${errorText(e)} ${issues.map(problemText).join(" ")}`);
     if (Array.isArray(problems) && problems.length) throw new FormError(`${errorText(e)} ${problems.join("; ")}`);
+    // Saved elsewhere meanwhile (another admin, the CLI): the list behind the dialog redraws from the realtime message,
+    // so the way out is to close and edit the current version, not to retry this stale one.
+    if (e instanceof ApiError && e.status === 409 && typeof e.details?.version === "number") throw new FormError(t("config.conflict", { version: e.details.version }));
     throw e;
   }
 }
@@ -214,16 +286,24 @@ function changedText(changed) {
  */
 function resetRemove(scope, section, row, label, after) {
   const inProject = scope.project !== null;
+  const touched = touchedTemplates(scope.effective, section === "roots" ? { root: row.key } : section === "keys" ? { key: row.key } : { template: row.key });
+  const warn = (/** @type {string} */ text, /** @type {boolean} */ paths) => {
+    const w = paths ? useWarning(scope, touched) : null;
+    return w ? `${text} ${w}` : text;
+  };
+  const resetPaths = section === "templates" ? changesPaths(/** @type {any} */ (row.entry), /** @type {any} */ (row.studio)) : true;
   return [
     row.source === "changed" || row.source === "removed"
-      ? button(t("config.reset"), () => after(confirmAction(t("config.resetTitle", { name: label }), t("config.resetEntryText"), t("config.reset"), () => saveEntry(scope, section, row.key, undefined))))
+      ? button(t("config.reset"), () =>
+          after(confirmAction(t("config.resetTitle", { name: label }), warn(t("config.resetEntryText"), row.source === "changed" && resetPaths), t("config.reset"), () => saveEntry(scope, section, row.key, undefined))),
+        )
       : null,
     row.entry
       ? button(
           t("form.remove"),
           () =>
             after(
-              confirmAction(t("config.removeTitle", { name: label }), inProject ? t("config.removeEntryProject") : t("config.removeEntryStudio"), t("form.remove"), () =>
+              confirmAction(t("config.removeTitle", { name: label }), warn(inProject ? t("config.removeEntryProject") : t("config.removeEntryStudio"), true), t("form.remove"), () =>
                 saveEntry(scope, section, row.key, inProject && row.studio ? null : undefined),
               ),
             ),
@@ -300,7 +380,7 @@ function selectInput(id, value, options) {
  * A dialog that checks the edit while the administrator types: `check` returns the problems the change brings and an
  * optional preview, shown under the fields; a submit with problems is refused before calling the server.
  * @param {{ title: string, submitLabel: string, fields: import("../lib/form.js").FormField[],
- *   check: (values: Record<string, any>) => { problems: string[], preview?: Node | null },
+ *   check: (values: Record<string, any>) => { problems: string[], preview?: Node | null, warning?: string | null },
  *   submit: (values: Record<string, any>) => Promise<unknown> }} options
  */
 function liveForm({ title, submitLabel, fields, check, submit }) {
@@ -316,6 +396,7 @@ function liveForm({ title, submitLabel, fields, check, submit }) {
     render(
       report,
       r.problems.length ? h("ul", { class: "ct-config__problems ct-form__error" }, r.problems.map((p) => h("li", {}, p))) : h("p", { class: "ct-muted" }, t("config.noProblems")),
+      warningNode(r.warning ?? null),
       r.preview ?? null,
     );
     return r.problems;
@@ -334,11 +415,13 @@ function liveForm({ title, submitLabel, fields, check, submit }) {
 }
 
 /**
- * Every problem of a configuration, as the shared validator reports it (without the schema: the server checks fields).
+ * Every problem of a configuration, as the shared validator reports it, with the scope's schema when it was read, so
+ * unknown types and fields show while typing (ADR-0108). The server checks again on save.
+ * @param {Scope} scope
  * @param {Config} config
  */
-function problemsOf(config) {
-  return configProblems(/** @type {any} */ (config));
+function problemsOf(scope, config) {
+  return configProblems(/** @type {any} */ (config), /** @type {any} */ (scope.pathSchema));
 }
 
 /**
@@ -414,7 +497,7 @@ function editRoot(scope, row, used) {
     ...(row ? [] : [/** @type {import("../lib/form.js").FormField} */ ({ key: "rootName", label: t("config.name"), type: "custom", element: name, read: () => name.value, hint: t("config.nameHint") })]),
     ...OSES.map((os) => /** @type {import("../lib/form.js").FormField} */ ({ key: `root-${os}`, label: t(OS_NAMES[os]), type: "custom", element: paths[os], read: () => paths[os].value, hint: studio ? t("config.studioValue", { value: studio[os] ?? t("config.empty") }) : t("config.rootPathHint") })),
   ];
-  const before = problemsOf(scope.effective);
+  const before = problemsOf(scope, scope.effective);
   return liveForm({
     title: row ? t("config.editTitle", { name: row.key }) : t("config.addRoot"),
     submitLabel: row ? t("form.save") : t("admin.add"),
@@ -423,7 +506,12 @@ function editRoot(scope, row, used) {
       const key = keyOf();
       const naming = row ? [] : nameProblems(key, ENTRY_NAME, used);
       if (naming.length) return { problems: naming };
-      return { problems: newProblems(before, problemsOf(candidate(scope, "roots", sectionWith(scope, "roots", key, entryFrom())).config)).map(problemText) };
+      const entry = entryFrom();
+      const changed = row?.entry && JSON.stringify(rootOf(/** @type {any} */ (row.entry))) !== JSON.stringify(entry);
+      return {
+        problems: newProblems(before, problemsOf(scope, candidate(scope, "roots", sectionWith(scope, "roots", key, entry)).config)).map(problemText),
+        warning: changed ? useWarning(scope, touchedTemplates(scope.effective, { root: key })) : null,
+      };
     },
     submit: () => saveEntry(scope, "roots", keyOf(), entryFrom()),
   });
@@ -519,7 +607,7 @@ function editKey(scope, row, used) {
     { key: "keyType", label: t("config.keyType"), type: "custom", element: type, read: () => type.value, ...(studio ? { hint: t("config.studioValue", { value: keyDetails(studio) }) } : {}) },
     { key: "options", label: t("config.keyOptions"), type: "custom", section: true, element: options, read: () => null },
   ];
-  const before = problemsOf(scope.effective);
+  const before = problemsOf(scope, scope.effective);
   return liveForm({
     title: row ? t("config.editTitle", { name: `{${row.key}}` }) : t("config.addKey"),
     submitLabel: row ? t("form.save") : t("admin.add"),
@@ -530,7 +618,11 @@ function editKey(scope, row, used) {
       if (naming.length) return { problems: naming };
       const r = entryFrom();
       if (r.problem) return { problems: [t("config.badPad", { value: r.problem.value })] };
-      return { problems: newProblems(before, problemsOf(candidate(scope, "keys", sectionWith(scope, "keys", key, r.entry)).config)).map(problemText) };
+      const changed = row?.entry && JSON.stringify(keyOf(keyFormOf(row.entry)).entry) !== JSON.stringify(r.entry);
+      return {
+        problems: newProblems(before, problemsOf(scope, candidate(scope, "keys", sectionWith(scope, "keys", key, r.entry)).config)).map(problemText),
+        warning: changed ? useWarning(scope, touchedTemplates(scope.effective, { key })) : null,
+      };
     },
     submit: async () => {
       const r = entryFrom();
@@ -649,9 +741,11 @@ function editTemplate(scope, row, used) {
     { key: "templatePublishType", label: t("config.templatePublishType"), type: "custom", element: publishType, read: () => publishType.value, hint: hint("publishType", t("config.templatePublishTypeHint")) },
     { key: "templateDescription", label: t("config.templateDescription"), type: "custom", element: description, read: () => description.value, ...(studio ? { hint: hint("description", "") } : {}) },
   ];
+  const insert = tokenPicker(scope, path, root, row?.key ?? null);
+  fields.splice(row ? 1 : 2, 0, { key: "_insert", label: t("config.insert"), type: "custom", element: insert, read: () => null, hint: t("config.insertHint") });
   const record = recordPicker(scope);
   fields.push({ key: "_previewRecord", label: t("config.previewOn"), type: "custom", element: record.element, read: () => null, hint: t(scope.project === null ? "config.previewRecordProjectOnly" : "config.previewRecordHint") });
-  const before = problemsOf(scope.effective);
+  const before = problemsOf(scope, scope.effective);
   return liveForm({
     title: row ? t("config.editTitle", { name: row.key }) : t("config.addTemplate"),
     submitLabel: row ? t("form.save") : t("admin.add"),
@@ -661,12 +755,75 @@ function editTemplate(scope, row, used) {
       const naming = row ? [] : nameProblems(key, ENTRY_NAME, used);
       if (naming.length) return { problems: naming };
       const { config } = candidate(scope, "templates", sectionWith(scope, "templates", key, entryFrom()));
-      const problems = newProblems(before, problemsOf(config)).map(problemText);
+      const problems = newProblems(before, problemsOf(scope, config)).map(problemText);
       const chosen = record.chosen();
-      return { problems, preview: problems.length ? null : previewNode(preview(config, key, previewValues(config, scope.real, chosen?.values ?? null)), chosen?.label ?? null) };
+      const warning = row && changesPaths(e, entryFrom()) ? useWarning(scope, touchedTemplates(scope.effective, { template: key })) : null;
+      return { problems, warning, preview: problems.length ? null : previewNode(preview(config, key, previewValues(config, scope.real, chosen?.values ?? null)), chosen?.label ?? null) };
     },
     submit: () => saveEntry(scope, "templates", keyName(), entryFrom()),
   });
+}
+
+/** @type {Record<string, string>} */
+const FIELD_TYPE_LABELS = { text: "config.tokenText", number: "config.tokenNumber", enum: "config.tokenEnum", status: "config.tokenStatus", date: "config.tokenDate", id: "config.tokenId" };
+
+/**
+ * The "Insert" control of the template dialog (ADR-0108): one list of the configuration's keys, each entity type's
+ * fields that can be in a path (from the schema), and `@` references to templates of the chosen root. Picking one puts
+ * it into the path at the cursor (a reference at the start) and runs the checks again. A native select with groups,
+ * so it works the same with a mouse, a keyboard, and on a phone.
+ * @param {Scope} scope
+ * @param {HTMLInputElement} path
+ * @param {HTMLSelectElement} root
+ * @param {string | null} editing
+ */
+function tokenPicker(scope, path, root, editing) {
+  const select = /** @type {HTMLSelectElement} */ (h("select", { class: "ct-input", id: "ct-form-_insert" }));
+  // The cursor is lost when the select takes focus, so it is kept as the path is edited.
+  let caret = { start: path.value.length, end: path.value.length };
+  const keep = () => (caret = { start: path.selectionStart ?? path.value.length, end: path.selectionEnd ?? path.value.length });
+  for (const ev of ["keyup", "mouseup", "select", "input", "blur"]) path.addEventListener(ev, keep);
+  const fill = () => {
+    const tokens = templateTokens(scope.effective, scope.schema ?? { entityTypes: [] }, { editing, root: root.value });
+    /** @param {string} label @param {{ token: string, label: string }[]} items */
+    const group = (label, items) => (items.length ? h("optgroup", { label }, items.map((i) => h("option", { value: i.token }, i.label))) : null);
+    render(
+      select,
+      h("option", { value: "" }, t("config.insertChoose")),
+      group(
+        t("config.insertKeys"),
+        tokens.keys.map((k) => ({ token: k.token, label: `${k.token} · ${KEY_TYPES[k.type] ? t(/** @type {string} */ (KEY_TYPES[k.type])) : k.type}` })),
+      ),
+      tokens.types.map((et) =>
+        group(
+          t("config.insertFieldsOf", { type: et.label }),
+          et.fields.map((f) => ({ token: f.token, label: `${f.label || t("config.tokenIdLabel")} · ${f.token} · ${(FIELD_TYPE_LABELS[f.type] ? t(/** @type {string} */ (FIELD_TYPE_LABELS[f.type])) : f.type)}` })),
+        ),
+      ),
+      group(
+        t("config.insertTemplates"),
+        tokens.templates.map((x) => ({ token: x.token, label: x.token })),
+      ),
+    );
+    if (!scope.schema) select.append(h("option", { value: "", disabled: true }, t("config.insertNoSchema")));
+  };
+  fill();
+  root.addEventListener("change", fill);
+  // Keep the select's own events from the dialog's watcher: only the path's change re-runs the checks.
+  select.addEventListener("input", (e) => e.stopPropagation());
+  select.addEventListener("change", (e) => {
+    e.stopPropagation();
+    const token = select.value;
+    if (!token) return;
+    const r = insertToken(path.value, caret.start, caret.end, token);
+    path.value = r.value;
+    select.value = "";
+    path.focus();
+    path.setSelectionRange(r.caret, r.caret);
+    keep();
+    path.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  return select;
 }
 
 /** The project entity type's stable key (a built-in type, ADR-0031). */

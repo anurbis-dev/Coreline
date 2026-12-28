@@ -24,7 +24,7 @@ export const CONFIG_FORMAT = "cuetrack-pipeline";
 export const OSES: readonly Os[] = ["windows", "mac", "linux"];
 const NAME = /^[a-z][a-z0-9_]{0,59}$/;
 /** Entity fields that hold a single plain value and so can appear in a path. */
-const PATH_FIELD_TYPES = new Set(["text", "number", "enum", "status", "date"]);
+export const PATH_FIELD_TYPES: ReadonlySet<string> = new Set(["text", "number", "enum", "status", "date"]);
 
 /** A project's changes to the studio configuration: entries replace, `null` removes. */
 export interface PipelineOverride {

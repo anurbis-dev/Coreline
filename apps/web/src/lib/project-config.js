@@ -1,6 +1,9 @@
 // The project configuration screen (ADR-0051) without the DOM: which entries (programs, roots, keys, templates) a scope
 // shows and where each comes from, the edit forms' text to and from an entry, the document a save sends, sample values
-// for template previews, and what differs between two studio versions. No i18n: problems are codes.
+// for template previews, and what differs between two studio versions, the tokens a template can insert and the
+// templates a change touches (ADR-0108). No i18n: problems are codes.
+
+import { PATH_FIELD_TYPES } from "/shared/paths/config.ts";
 
 /**
  * @typedef {"windows" | "mac" | "linux"} Os
@@ -445,4 +448,164 @@ export function templateOf(form, before = null) {
   if (form.publishType.trim()) out.publishType = form.publishType.trim();
   if (form.description.trim()) out.description = form.description.trim();
   return out;
+}
+
+// ------------------------------------------------------------------------------------------ editor help (ADR-0108)
+
+/**
+ * The web schema in the shared validator's shape (`{ [type]: { key, fields: [{ key, type }] } }`), so dialogs check
+ * template fields and the publish type while typing, as the server does on save.
+ * @param {{ entityTypes: Array<{ key: string, fields: Array<{ key: string, type: string }> }> }} schema
+ * @returns {Record<string, { key: string, fields: Array<{ key: string, type: string }> }>}
+ */
+export function pathSchema(schema) {
+  /** @type {Record<string, { key: string, fields: Array<{ key: string, type: string }> }>} */
+  const out = {};
+  for (const et of schema.entityTypes) out[et.key] = { key: et.key, fields: et.fields.map((f) => ({ key: f.key, type: f.type })) };
+  return out;
+}
+
+const REF_RE = /^@([a-z][a-z0-9_]{0,59})(?=\/|$)/;
+
+/**
+ * The template a template's path builds on with `@other/...`, or null.
+ * @param {string | undefined} path
+ */
+export function referenceOf(path) {
+  return REF_RE.exec(String(path ?? ""))?.[1] ?? null;
+}
+
+/**
+ * Templates that build on `key` through `@` references, directly or through others (not `key` itself).
+ * @param {Record<string, { path: string } | null | undefined>} templates
+ * @param {string} key
+ * @returns {string[]}
+ */
+export function dependentTemplates(templates, key) {
+  const out = new Set();
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const [name, def] of Object.entries(templates)) {
+      if (name === key || out.has(name) || !def) continue;
+      const ref = referenceOf(def.path);
+      if (ref === key || (ref && out.has(ref))) {
+        out.add(name);
+        grew = true;
+      }
+    }
+  }
+  return [...out].sort();
+}
+
+/**
+ * What a template can insert while it is edited (ADR-0108): free keys, the fields of each entity type that can be in a
+ * path (from the schema, rule 1; `id` always; computed fields and types or fields switched off for the project left
+ * out), and `@` references to templates of the same root that would not loop back to the edited one.
+ * @param {{ keys?: Record<string, { type: string } | null>, templates?: Record<string, { path: string, root: string } | null> }} config
+ * @param {{ entityTypes: Array<{ key: string, label: string, enabled?: boolean,
+ *   fields: Array<{ key: string, label: string, type: string, computed?: boolean, enabled?: boolean }> }> }} schema
+ * @param {{ editing?: string | null, root?: string }} [options] the edited template's key (null for a new one) and root
+ * @returns {{ keys: { token: string, name: string, type: string }[],
+ *   types: { key: string, label: string, fields: { token: string, label: string, type: string }[] }[],
+ *   templates: { token: string, name: string }[] }}
+ */
+export function templateTokens(config, schema, { editing = null, root } = {}) {
+  const keys = Object.entries(config.keys ?? {})
+    .filter(([, def]) => def)
+    .map(([name, def]) => ({ token: `{${name}}`, name, type: /** @type {{ type: string }} */ (def).type }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const types = schema.entityTypes
+    .filter((et) => et.enabled !== false)
+    .map((et) => ({
+      key: et.key,
+      label: et.label,
+      fields: [
+        { token: `{${et.key}.id}`, label: "", type: "id" },
+        ...et.fields
+          .filter((f) => PATH_FIELD_TYPES.has(f.type) && !f.computed && f.enabled !== false && f.key !== "id")
+          .map((f) => ({ token: `{${et.key}.${f.key}}`, label: f.label, type: f.type }))
+          .sort((a, b) => a.label.localeCompare(b.label)),
+      ],
+    }))
+    .sort((a, b) => a.label.localeCompare(b.label));
+  const all = config.templates ?? {};
+  const loops = new Set(editing ? [editing, ...dependentTemplates(all, editing)] : []);
+  const templates = Object.entries(all)
+    .filter(([name, def]) => def && !loops.has(name) && (root === undefined || def.root === root))
+    .map(([name]) => ({ token: `@${name}/`, name }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  return { keys, types, templates };
+}
+
+/**
+ * A path with a token inserted: a `{token}` at the cursor (replacing the selection); an `@other/` reference at the
+ * start, replacing the reference already there. Returns the new text and where the cursor goes.
+ * @param {string} path
+ * @param {number} start
+ * @param {number} end
+ * @param {string} token
+ * @returns {{ value: string, caret: number }}
+ */
+export function insertToken(path, start, end, token) {
+  if (token.startsWith("@")) {
+    const ref = REF_RE.exec(path);
+    const rest = ref ? path.slice(ref[0].length).replace(/^\//, "") : path.replace(/^\//, "");
+    return { value: token + rest, caret: token.length };
+  }
+  const a = Math.max(0, Math.min(start, path.length));
+  const b = Math.max(a, Math.min(end, path.length));
+  return { value: path.slice(0, a) + token + path.slice(b), caret: a + token.length };
+}
+
+const PATH_TOKEN_RE = /\{([a-z][a-z0-9_]*)(?::(?:upper|lower))?\}/g;
+
+/**
+ * The templates a change touches (ADR-0108): a template with every template built on it; a root's templates; the
+ * templates whose path, with references inlined, uses a key. Read from the configuration before the change.
+ * @param {{ templates?: Record<string, { path: string, root: string } | null> }} config
+ * @param {{ template: string } | { root: string } | { key: string }} change
+ * @returns {string[]}
+ */
+export function touchedTemplates(config, change) {
+  const all = config.templates ?? {};
+  if ("template" in change) return [change.template, ...dependentTemplates(all, change.template)];
+  if ("root" in change)
+    return Object.entries(all)
+      .filter(([, def]) => def?.root === change.root)
+      .map(([name]) => name)
+      .sort();
+  /** @type {(name: string, seen: string[]) => boolean} */
+  const usesKey = (name, seen) => {
+    const def = all[name];
+    if (!def || seen.includes(name)) return false;
+    for (const m of String(def.path).matchAll(PATH_TOKEN_RE)) if (m[1] === change.key) return true;
+    const ref = referenceOf(def.path);
+    return ref ? usesKey(ref, [...seen, name]) : false;
+  };
+  return Object.keys(all)
+    .filter((name) => usesKey(name, []))
+    .sort();
+}
+
+/**
+ * How many publishes were made with the touched templates, from the publish counts per template (group counts).
+ * @param {Record<string, number> | null} counts null when unknown
+ * @param {string[]} templates
+ * @returns {{ count: number, templates: string[] }} the total and the templates that have publishes
+ */
+export function publishUse(counts, templates) {
+  if (!counts) return { count: 0, templates: [] };
+  const used = templates.filter((name) => (counts[name] ?? 0) > 0);
+  return { count: used.reduce((n, name) => n + (counts[name] ?? 0), 0), templates: used };
+}
+
+/**
+ * Whether a template edit changes paths (its path or root); a new description or publish type does not.
+ * @param {{ path: string, root: string } | null | undefined} before
+ * @param {{ path: string, root: string } | null | undefined} after null or undefined: removed
+ */
+export function changesPaths(before, after) {
+  if (!before) return false;
+  return !after || before.path !== after.path || before.root !== after.root;
 }
