@@ -71,3 +71,15 @@ test("records become links, at most a list's worth", () => {
   assert.deepEqual(refsOf("version", [3, 1, 3]), V(3, 1));
   assert.equal(refsOf("version", Array.from({ length: MAX_LIST_ITEMS + 1 }, (_, i) => i + 1)), null);
 });
+
+test("the lists offered: the newest changed, or the newest matching a search, in the project (ADR-0113)", async () => {
+  const { listChoicesQuery, LIST_CHOICES } = await import("./playlists.js");
+  const scoped = /** @type {any} */ ({ key: "playlist", projectScoped: true });
+  const studio = /** @type {any} */ ({ key: "cut", projectScoped: false });
+  const sort = [{ field: "updated_at", dir: "desc" }];
+  const project = { field: "project", op: "is", value: { type: "project", id: 3 } };
+  assert.deepEqual(listChoicesQuery(scoped, 3), { type: "playlist", filter: project, sort, limit: LIST_CHOICES });
+  assert.deepEqual(listChoicesQuery(scoped, 3, "  dailies 12 "), { type: "playlist", filter: { and: [project, { search: "dailies 12" }] }, sort, limit: LIST_CHOICES });
+  assert.deepEqual(listChoicesQuery(studio, 3, "lookdev"), { type: "cut", filter: { search: "lookdev" }, sort, limit: LIST_CHOICES });
+  assert.deepEqual(listChoicesQuery(studio, null, "   "), { type: "cut", sort, limit: LIST_CHOICES });
+});

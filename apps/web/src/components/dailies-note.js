@@ -1,6 +1,8 @@
 // The dailies note box of a screening (ADR-0066): under the player, one note per author, item and session, linked to
 // the item and the playlist, saved as the user types and before the screening moves to another item. Text that could
 // not be saved is never dropped: it stays with its item and comes back, marked unsaved, when the item is shown again.
+// Its head says which item the text goes on (ADR-0113): picture, name, type, the records it belongs to, take, place in
+// the list and the frame on screen, which "Insert frame" quotes in the text (notes have no frame field).
 
 import { t } from "../i18n/index.js";
 import { ApiError, api } from "../lib/api.js";
@@ -9,12 +11,17 @@ import { h, render } from "../lib/dom.js";
 import { NOTE, noteAnchor, notesOf } from "../lib/notes.js";
 import { realtime } from "../lib/realtime.js";
 import { loadSchema } from "../lib/schema.js";
+import { insertAt } from "../lib/screen-context.js";
 import { currentUser } from "../lib/session.js";
 
 /**
  * @typedef {{ type: string, id: number }} Ref
  * @typedef {import("../lib/dailies.js").DailiesFields} DailiesFields
  * @typedef {{ id: number, version: number }} Held
+ * @typedef {{ name: string, href?: string | null, typeLabel?: string, thumb?: string, parents?: { field: string, name: string, href?: string | null }[],
+ *   take?: number | null, position?: string }} ItemContext what the head shows about the item
+ * @typedef {{ api: typeof api, subscribe: typeof realtime.subscribe, loadSchema: typeof loadSchema, author: () => Ref | null }} Deps
+ *   the server, live views, schema and signed-in person the box uses (replaced in tests)
  */
 
 /** Typing pauses this long before the note is saved. */
@@ -25,9 +32,17 @@ const keyOf = (r) => `${r.type}:${r.id}`;
 
 export class DailiesNote {
   /**
-   * @param {{ list: Ref, listName: string, projectId: number | null, session: string }} o
+   * @param {{ list: Ref, listName: string, projectId: number | null, session: string, deps?: Partial<Deps> }} o
    */
   constructor(o) {
+    /** @type {Deps} */
+    this.deps = {
+      api,
+      subscribe: (q, on) => realtime.subscribe(q, on),
+      loadSchema,
+      author: () => /** @type {Ref | null} */ (currentUser()?.person ?? null),
+      ...(o.deps ?? {}),
+    };
     this.list = o.list;
     this.listProject = o.projectId;
     this.session = o.session;
@@ -54,7 +69,15 @@ export class DailiesNote {
     this.fields = null;
     /** @type {(() => void) | null} the note's live subscription */
     this.unwatch = null;
+    /** What the head shows about each item, by item: set as the item's record is read. @type {Map<string, ItemContext>} */
+    this.contexts = new Map();
+    /** The frame on screen and the item it is on. @type {{ key: string, tag: string } | null} */
+    this.frame = null;
+    this.thumb = h("span", { class: "ct-dailies__thumb", "aria-hidden": "true" });
     this.title = h("span", { class: "ct-dailies__item" });
+    this.meta = h("span", { class: "ct-dailies__meta ct-muted" });
+    this.frameTag = h("span", { class: "ct-dailies__frame ct-num", hidden: true });
+    this.frameBtn = h("button", { type: "button", class: "ct-button ct-button--quiet ct-dailies__insert", hidden: true, title: t("dailies.insertFrameTitle"), onclick: () => this.insertFrame() }, t("dailies.insertFrame"));
     this.state = h("span", { class: "ct-dailies__state ct-muted", role: "status", "aria-live": "polite" });
     this.area = /** @type {HTMLTextAreaElement} */ (h("textarea", { class: "ct-input ct-dailies__text", rows: 3, placeholder: t("dailies.placeholder"), "aria-label": t("dailies.label"), disabled: true }));
     this.area.addEventListener("input", () => {
@@ -70,7 +93,16 @@ export class DailiesNote {
     this.element = h(
       "section",
       { class: "ct-dailies", "aria-label": t("dailies.label") },
-      h("header", { class: "ct-dailies__head" }, h("span", { class: "ct-dailies__label" }, t("dailies.label")), this.title, h("span", { class: "ct-review__spacer" }), this.state),
+      h(
+        "header",
+        { class: "ct-dailies__head" },
+        this.thumb,
+        h("span", { class: "ct-dailies__what" }, h("span", { class: "ct-dailies__line" }, h("span", { class: "ct-dailies__label" }, t("dailies.on")), this.title), this.meta),
+        h("span", { class: "ct-review__spacer" }),
+        this.frameTag,
+        this.frameBtn,
+        this.state,
+      ),
       this.area,
     );
   }
@@ -78,7 +110,7 @@ export class DailiesNote {
   /** The note fields this project has: the item link, the author, the playlist link. */
   async noteFields() {
     if (this.fields) return this.fields;
-    const schema = await loadSchema(this.listProject ?? undefined);
+    const schema = await this.deps.loadSchema(this.listProject ?? undefined);
     const notes = notesOf(schema);
     if (!notes) return (this.fields = { about: null, author: null, playlist: null });
     const anchor = noteAnchor(notes, this.list.type);
@@ -88,7 +120,7 @@ export class DailiesNote {
 
   /** @returns {Ref | null} */
   author() {
-    return /** @type {Ref | null} */ (currentUser()?.person ?? null);
+    return this.deps.author();
   }
 
   /**
@@ -102,6 +134,7 @@ export class DailiesNote {
     clearTimeout(this.timer);
     // Nothing typed while the leaving item's text is being saved: it would land on neither item.
     this.area.disabled = true;
+    this.drawFrame();
     const leaving = this.item;
     const ok = await this.flush({ force: true });
     if (leaving && !ok && this.area.value !== this.saved) this.unsaved.set(keyOf(leaving), this.area.value);
@@ -112,7 +145,7 @@ export class DailiesNote {
     this.note = null;
     this.saved = "";
     this.conflict = false;
-    this.title.textContent = name;
+    this.drawContext();
     this.area.value = "";
     this.setState(t("app.loading"));
     try {
@@ -123,12 +156,13 @@ export class DailiesNote {
       if (!f.author) return this.unavailable(t("dailies.noAuthorField"));
       if (!author) return this.unavailable(t("dailies.noPerson"));
       // A list outside any project: the note goes in the item's project.
-      if (this.listProject === null) this.projectId = (await api("GET", `/records/${item.type}/${item.id}`))?.projectId ?? null;
+      if (this.listProject === null) this.projectId = (await this.deps.api("GET", `/records/${item.type}/${item.id}`))?.projectId ?? null;
       const found = await this.find(item, f, author);
       if (token !== this.token) return;
       if (found) this.hold(found);
       const pending = this.unsaved.get(keyOf(item));
       this.area.disabled = false;
+      this.drawFrame();
       if (pending !== undefined) {
         this.area.value = pending;
         this.setState(t("dailies.notSaved"), "retry");
@@ -151,7 +185,7 @@ export class DailiesNote {
     const q = dailiesQuery(f, { item, list: this.list, author, subject: this.subject, session: this.session });
     if (!q) return null;
     /** @type {{ id: number, version: number, fields?: Record<string, unknown> }[]} */
-    const records = (await api("POST", "/query", q)).records ?? [];
+    const records = (await this.deps.api("POST", "/query", q)).records ?? [];
     return pickNote(records, this.subject);
   }
 
@@ -170,7 +204,7 @@ export class DailiesNote {
   watch(id) {
     if (this.unwatch) return;
     const item = this.item;
-    this.unwatch = realtime.subscribe({ type: NOTE.type, filter: { field: "id", op: "is", value: id } }, (msg) => {
+    this.unwatch = this.deps.subscribe({ type: NOTE.type, filter: { field: "id", op: "is", value: id } }, (msg) => {
       if (msg.t !== "delta" || this.item !== item) return;
       for (const c of msg.changes) {
         if (c.op === "remove" || c.record?.deleted) {
@@ -203,6 +237,7 @@ export class DailiesNote {
   /** @param {string} text */
   unavailable(text) {
     this.area.disabled = true;
+    this.drawFrame();
     this.setState(text);
   }
 
@@ -229,8 +264,81 @@ export class DailiesNote {
   rename(item, name) {
     if (name && this.item && this.item.type === item.type && this.item.id === item.id) {
       this.itemName = name;
-      this.title.textContent = name;
+      this.drawContext();
     }
+  }
+
+  /**
+   * What the head shows about an item: kept by item, drawn when that item is the one the text goes on. Context that
+   * arrives for an item the box has already left is kept for when it comes back, never shown on another.
+   * @param {Ref} item
+   * @param {ItemContext} ctx
+   */
+  setContext(item, ctx) {
+    this.contexts.set(keyOf(item), ctx);
+    if (this.item && keyOf(this.item) === keyOf(item)) {
+      if (ctx.name) this.itemName = ctx.name;
+      this.drawContext();
+    }
+  }
+
+  /** The head for the item the text goes on. */
+  drawContext() {
+    const ctx = this.item ? this.contexts.get(keyOf(this.item)) : undefined;
+    const name = ctx?.name || this.itemName;
+    render(this.title, ctx?.href ? h("a", { class: "ct-link", href: ctx.href }, name) : name);
+    this.title.title = name;
+    render(this.thumb, ctx?.thumb ? h("img", { src: ctx.thumb, alt: "", loading: "lazy", decoding: "async" }) : null);
+    this.thumb.hidden = !ctx?.thumb;
+    /** @type {(Node | string)[]} */
+    const parts = [];
+    const sep = () => (parts.length ? parts.push(" · ") : 0);
+    if (ctx?.typeLabel) parts.push(ctx.typeLabel);
+    for (const p of ctx?.parents ?? []) {
+      sep();
+      parts.push(`${p.field} `, p.href ? h("a", { class: "ct-link", href: p.href }, p.name) : p.name);
+    }
+    if (ctx?.take) {
+      sep();
+      parts.push(t("dailies.take", { n: ctx.take }));
+    }
+    if (ctx?.position) {
+      sep();
+      parts.push(ctx.position);
+    }
+    render(this.meta, parts);
+    this.meta.hidden = !parts.length;
+    this.drawFrame();
+  }
+
+  /**
+   * The frame on screen for an item (null: none, a picture or a video not loaded). Only the item the text goes on
+   * shows it, so "Insert frame" never quotes another item's frame.
+   * @param {Ref} item
+   * @param {{ tag: string } | null} frame
+   */
+  setFrame(item, frame) {
+    this.frame = frame ? { key: keyOf(item), tag: frame.tag } : null;
+    this.drawFrame();
+  }
+
+  drawFrame() {
+    const f = this.frame && this.item && this.frame.key === keyOf(this.item) ? this.frame : null;
+    this.frameTag.hidden = !f;
+    this.frameTag.textContent = f ? f.tag : "";
+    this.frameBtn.hidden = !f;
+    this.frameBtn.disabled = !f || this.area.disabled;
+  }
+
+  /** Quotes the frame on screen in the text at the caret, then saves as typing does. */
+  insertFrame() {
+    const f = this.frame && this.item && this.frame.key === keyOf(this.item) ? this.frame : null;
+    if (!f || this.area.disabled) return;
+    const { value, caret } = insertAt(this.area.value, this.area.selectionStart ?? this.area.value.length, this.area.selectionEnd ?? this.area.value.length, f.tag);
+    this.area.value = value;
+    this.area.focus();
+    this.area.setSelectionRange(caret, caret);
+    this.area.dispatchEvent(new Event("input"));
   }
 
   /**
@@ -260,7 +368,7 @@ export class DailiesNote {
   async write(item, f, body) {
     this.setState(t("dailies.saving"));
     const author = this.author();
-    const send = () => api("POST", "/batch", { ops: [dailiesOp(f, { item, list: this.list, author, subject: this.subject, projectId: this.projectId, body, note: this.note })] });
+    const send = () => this.deps.api("POST", "/batch", { ops: [dailiesOp(f, { item, list: this.list, author, subject: this.subject, projectId: this.projectId, body, note: this.note })] });
     try {
       // No note held yet: one made meanwhile (another tab, or a save whose answer was lost) is used, not doubled.
       if (!this.note && author) {
@@ -276,7 +384,7 @@ export class DailiesNote {
       } catch (e) {
         if (!(e instanceof ApiError && e.status === 409 && this.note)) throw e;
         // The note changed or went away: deleted, a new note; another text, the author decides (unless they did).
-        const current = await api("GET", `/records/${NOTE.type}/${this.note.id}`).catch(() => null);
+        const current = await this.deps.api("GET", `/records/${NOTE.type}/${this.note.id}`).catch(() => null);
         if (!current || current.deleted) {
           this.note = null;
           this.stopWatching();
