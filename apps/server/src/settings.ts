@@ -13,6 +13,7 @@ import { EMPTY_OVERVIEW, isOverview, MAX_WIDGETS, type OverviewSetting } from ".
 import { CHANNEL_RE, SEMVER_RE } from "./deck/release-files.ts";
 import { holidaySet, isEmbedHostList, isHolidayList, MAX_EMBED_HOSTS, MAX_HOLIDAYS, type Holiday, type HolidaySet } from "@coreline/shared";
 import { isVideoPreset, isVideoSize, VIDEO_PRESETS, VIDEO_SIZES } from "./files/media-settings.ts";
+import { COLOR_DISPLAYS, COLOR_SPACES, COLOR_VIEWS, isColorDisplay, isColorSpace, isColorView, isProjectColor, type ProjectColor } from "./files/color.ts";
 
 const GiB = 1024 ** 3;
 
@@ -111,6 +112,13 @@ export const SETTINGS = {
   "media.posterWidth": { default: 1280, ...int(160, 3840) },
   "media.filmstripFrames": { default: 60, ...int(1, 200) },
   "media.filmstripTileWidth": { default: 240, ...int(80, 480) },
+  // Colour management of review renditions (ADR-0106): the space scene-linear files (EXR, HDR) are in, the view that
+  // turns scene light into display light, and the display the pictures are encoded for; per-project overrides on top.
+  // A file can name its own space (files.color_space). "srgb" as the linear space shows linear files unconverted.
+  "media.linearColorSpace": { default: "lin_rec709", check: isColorSpace, hint: Object.keys(COLOR_SPACES).map((k) => `"${k}"`).join(", ") },
+  "media.colorView": { default: "standard", check: isColorView, hint: COLOR_VIEWS.map((k) => `"${k}"`).join(", ") },
+  "media.colorDisplay": { default: "srgb", check: isColorDisplay, hint: COLOR_DISPLAYS.map((k) => `"${k}"`).join(", ") },
+  "media.projectColor": { default: {} as ProjectColor, check: isProjectColor, hint: '{ "<project id>": { "linearColorSpace"?, "colorView"?, "colorDisplay"? } }' },
   // Review notes mirrored into note records (ADR-0042); checked against the schema by the settings route too.
   "review.noteMirror": { default: DEFAULT_NOTE_MIRROR, check: (v) => checkMirrorShape(v) === null, hint: "a note mirror configuration (ADR-0042)" },
   // What client accounts see (ADR-0098): shareable containers, their items and the fields clients read. Resolved

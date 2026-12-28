@@ -8,7 +8,8 @@ import { FILE_TYPES } from "@coreline/shared";
 import type { Access } from "../auth/permissions.ts";
 import { PROJECT_TYPE, type EntityTypeMeta, type LoadedSchema } from "../meta/meta.ts";
 import { compileFilter } from "../filter/compile.ts";
-import { appendEvents, notifyEvents } from "../journal.ts";
+import { appendEvents, inTransaction, notifyEvents } from "../journal.ts";
+import { COLOR_SPACES, isColorSpace } from "./color.ts";
 import { FileError, type MediaQueue } from "./files.ts";
 import { MEDIA_QUEUE } from "./queue.ts";
 
@@ -520,4 +521,55 @@ export async function heldFiles(
     }
   }
   return out;
+}
+
+/**
+ * Sets a file's own input colour space (ADR-0106), or clears it with null so the settings decide, then makes its
+ * renditions again. Who may: whoever may regenerate the file. The change and its journal event (`_file` / `update`)
+ * share one transaction; the regenerate that follows is its own (ADR-0072 amendment), and its skips are returned.
+ */
+export async function setFileColorSpace(
+  pool: pg.Pool,
+  schema: LoadedSchema,
+  access: Access,
+  queue: MediaQueue | null,
+  fileId: number,
+  colorSpace: string | null,
+): Promise<{ id: number; colorSpace: string | null; changed: boolean; regenerate: RegenerateResult | null }> {
+  if (colorSpace !== null && !isColorSpace(colorSpace)) throw new FileError(400, `colorSpace must be null or one of ${Object.keys(COLOR_SPACES).join(", ")}`);
+  // The same check as a regenerate of this file: 404 for an unknown file, 403 without edit rights on a holding record.
+  await regenerate(pool, schema, access, null, { files: [fileId], dryRun: true });
+  const last = await inTransaction(pool, async (c) => {
+    const f = (await c.query("SELECT color_space FROM files WHERE id = $1 FOR UPDATE", [fileId])).rows[0];
+    if (!f) throw new FileError(404, `no file ${fileId}`);
+    if (f.color_space === colorSpace) return null;
+    await c.query("UPDATE files SET color_space = $2, updated_at = now() WHERE id = $1", [fileId, colorSpace]);
+    const events = await appendEvents(c, access.user.id, [
+      // No project: a file belongs to records, and the upload's project is only an unchecked hint.
+      { entityType: "_file", entityId: fileId, op: "update", projectId: null, changes: { colorSpace: [f.color_space, colorSpace] } },
+    ]);
+    // pg_notify is delivered at commit.
+    await notifyEvents(c, events.last);
+    return events.last;
+  });
+  const changed = last !== null;
+  // Without a media worker (tests, tools) the change waits for the next processing of the file. A file being
+  // processed right now is skipped here; the worker sees the new space when it finishes and makes the previews again.
+  const again = changed && queue ? await regenerate(pool, schema, access, queue, { files: [fileId] }) : null;
+  return { id: fileId, colorSpace, changed, regenerate: again };
+}
+
+/** The project of a live record that holds a file, or null when no project-scoped record holds it (ADR-0106). */
+export async function projectOfFile(pool: pg.Pool, schema: LoadedSchema, fileId: number): Promise<number | null> {
+  for (const type of schema.types.values()) {
+    if (!type.projectScoped) continue;
+    const params: unknown[] = [String(fileId)];
+    const refs = fileFields(type).flatMap((f) =>
+      f.storage.kind === "column" ? [`(t."${f.storage.column}"->>'id')`] : f.storage.kind === "json" ? [`(t.data->$${params.push(f.storage.key)}::text->>'id')`] : [],
+    );
+    if (!refs.length) continue;
+    const r = await pool.query(`SELECT t.project_id FROM "${type.table}" t WHERE t.deleted_at IS NULL AND $1 IN (${refs.join(", ")}) ORDER BY t.id LIMIT 1`, params);
+    if (r.rows[0]?.project_id != null) return Number(r.rows[0].project_id);
+  }
+  return null;
 }
