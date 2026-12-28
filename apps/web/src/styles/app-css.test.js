@@ -95,6 +95,12 @@ test("app.css: on a narrow frame the drawing toolbars dock above the picture in 
   for (const part of [".an-num", ".an-tg", ".an-psel select", ".an-seg button"]) {
     assert.match(rulesOf(`${top} :is(.an-num, .an-tg, .an-psel select, .an-seg button)`), /min-height:\s*var\(--ct-an-tool\)/, `${part} is a finger tall`);
   }
+  // The version compare's annotator (ADR-0111): every docking rule holds there too, under the compare's own bar.
+  const cmpTop = ".ct-compare > .cmp.an-host.an-narrow > .an-top";
+  for (const r of rules) {
+    for (const s of r.selectors) if (s.startsWith(top)) assert.ok(r.selectors.includes(cmpTop + s.slice(top.length)), `${s} also docks the compare's toolbars`);
+  }
+  assert.match(rulesOf(".ct-compare > .cmp.an-narrow > .cmp-bar"), /order:\s*-2/, "the compare's bar stays on top");
 });
 
 test("client.css: the client's phone frame grows by the docked toolbars while drawing", () => {

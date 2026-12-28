@@ -674,6 +674,19 @@ export function createCorelineStore(options) {
       else if (!r.fetchedAt || now() - r.fetchedAt > FRESH_MS) await refresh(aid);
       return liveRows(aid);
     },
+    /**
+     * Coreline addition: loadRows without making the review the open one (`current`, where shots and imports go).
+     * The version compare reads every layer's rows for its timeline marks through this (ADR-0111), so a note's
+     * picture drawn on one layer is never stored with another layer's review.
+     * @param {"asset" | "board"} scope @param {string} aid
+     */
+    async peekRows(scope, aid) {
+      if (scope !== "asset") return [];
+      const r = reviewOf(aid);
+      if (r.loading) await r.loading;
+      else if (!r.fetchedAt || now() - r.fetchedAt > FRESH_MS) await refresh(aid);
+      return liveRows(aid);
+    },
     writeRow,
     setReviewState,
     /** @param {{ id: string }} asset */
