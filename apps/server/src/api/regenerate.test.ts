@@ -10,7 +10,7 @@ import { AuthService } from "../auth/auth.ts";
 import { PermissionService } from "../auth/permissions.ts";
 import { DiskStorage, StorageRegistry } from "../files/storage.ts";
 import { FileService, renditionVersion, type MediaQueue } from "../files/files.ts";
-import { finishJobItem, itemCancelled, sweepDroppedItems } from "../files/regenerate.ts";
+import { finishJobItem, itemCancelled, projectOfFile, sweepDroppedItems } from "../files/regenerate.ts";
 import { MEDIA_QUEUE, PgBossMediaQueue } from "../files/queue.ts";
 import { createTestDb, skipWithoutDb, type TestDb } from "../db/testing.ts";
 
@@ -36,7 +36,7 @@ describe("regenerating renditions", { skip: skipWithoutDb }, () => {
   /** Version record ids by code. */
   const v: Record<string, number> = {};
 
-  const call = async (who: string, method: "GET" | "POST", url: string, json?: unknown) => {
+  const call = async (who: string, method: "GET" | "POST" | "PUT", url: string, json?: unknown) => {
     const res = await app.inject({ method, url, headers: { authorization: `Bearer ${tokens[who]}` }, ...(json !== undefined ? { payload: json as object } : {}) });
     return { status: res.statusCode, body: res.json() as Record<string, any> };
   };
@@ -159,6 +159,30 @@ describe("regenerating renditions", { skip: skipWithoutDb }, () => {
     assert.equal((await call("ann", "POST", "/api/files/regenerate", { project: 1, dryRun: true })).status, 403);
     assert.equal((await call("ann", "POST", "/api/files/regenerate", { before: "2026-03-01", dryRun: true })).status, 403);
     assert.equal((await status(f["a.mov"]!)).status, "ready");
+  });
+
+  test("a file's own colour space: set by whoever may regenerate it, journaled, then made again (ADR-0106)", async () => {
+    const url = `/api/files/${f["b.exr"]}/color-space`;
+    assert.equal((await call("bob", "PUT", url, { colorSpace: "acescg" })).status, 403);
+    assert.equal((await call("cat", "PUT", url, { colorSpace: "acescg" })).status, 403, "editing other fields is not enough");
+    assert.equal((await call("ann", "PUT", url, { colorSpace: "p3" })).status, 400);
+    assert.equal((await call("ann", "PUT", "/api/files/999999/color-space", { colorSpace: "acescg" })).status, 404);
+    const r = await call("ann", "PUT", url, { colorSpace: "acescg" });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.equal(r.body.changed, true);
+    assert.equal(r.body.regenerate.queued, 1);
+    assert.deepEqual(sent.at(-1)!.ids, [f["b.exr"]]);
+    const ev = await db.pool.query("SELECT actor_id, changes FROM events WHERE entity_type = '_file' AND entity_id = $1", [f["b.exr"]]);
+    assert.deepEqual(ev.rows.map((x) => [Number(x.actor_id), x.changes]), [[2, { colorSpace: [null, "acescg"] }]]);
+    assert.equal((await db.pool.query("SELECT color_space FROM files WHERE id = $1", [f["b.exr"]])).rows[0].color_space, "acescg");
+    // The same value again changes nothing and queues nothing.
+    const same = await call("ann", "PUT", url, { colorSpace: "acescg" });
+    assert.deepEqual([same.body.changed, same.body.regenerate], [false, null]);
+    // The worker finds the project of a file held by a record, for the project's colour settings.
+    assert.equal(await projectOfFile(db.pool, await new MetaService(db.pool).load(), f["b.exr"]!), 1);
+    assert.equal(await projectOfFile(db.pool, await new MetaService(db.pool).load(), 999999), null);
+    await finishJobItem(db.pool, r.body.regenerate.job, f["b.exr"]!, null);
+    await setReady([f["b.exr"]!]);
   });
 
   test("administrators regenerate a project, or every file processed before a date", async () => {

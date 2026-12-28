@@ -271,7 +271,8 @@ How Deck uses this (ADR-0056): after sign-in it asks `GET /api/deck/channel` (a 
 | `POST /api/uploads` | `{ name, size, mime? }` | `{ id, received, size, chunkSize }`; 413 above the file size limit, 429 (`limit_exceeded`) past the daily volume or the number of unfinished uploads |
 | `PUT /api/uploads/:id` | raw bytes, `Content-Type: application/octet-stream`, `Content-Range: bytes A-B/TOTAL` | `{ received }`; 409 with `details.received` when the chunk does not start where the server is |
 | `GET /api/uploads/:id` | | `{ received, size }` (resume after a dropped connection) |
-| `POST /api/uploads/:id/complete` | `{ sha256? }` | file with signed URLs; processing starts |
+| `POST /api/uploads/:id/complete` | `{ sha256?, colorSpace?, project? }` | file with signed URLs; processing starts. `colorSpace`: the file's input colour space, `project`: the project it is for (ADR-0106) |
+| `PUT /api/files/:id/color-space` | `{ colorSpace: SPACE \| null }` | ADR-0106: the file's own input colour space (null: the settings decide), for whoever may regenerate it; journaled as `_file` / `update`, then regenerated: `{ id, colorSpace, changed, regenerate }`. SPACE: `lin_rec709`, `acescg`, `aces2065`, `lin_rec2020`, `acescct`, `logc3`, `srgb`, `rec709` |
 | `GET /api/files/:id` | | file (uploader or admin): `status` (`processing`, `ready`, `failed`), `kind`, size, duration, `skipped` (`too_large` when no previews were made on purpose), `originalDeleted`, `urls` (no `original` once it is deleted), `renditions` |
 | `POST /api/files/regenerate` | `{ files } \| { records: { type, ids, field? } } \| { project?, before? }`, `dryRun?` | ADR-0072 amendment: `{ job, queued, skipped: { processing, noOriginal, notMedia, notAllowed }, failed?, error? }`; 202 when a job was queued |
 | `GET /api/files/jobs`, `GET /api/files/jobs/:id` | | regenerate jobs (administrators: everyone's; others: their own): `{ id, scope, total, done, failed, queued, cancelled, cancelledAt, finishedAt, errors }` |
@@ -296,6 +297,8 @@ Studio holidays (ADR-0071 amendment "holidays"): the setting `calendar.holidays`
 Server settings (ADR-0015, administrators only): `GET /api/settings` returns `{ settings, defaults }`; `PATCH /api/settings` with `{ "key": value }` changes them (`null` resets to the default) and returns `{ settings }`. Keys: `uploads.maxFileSize`, `uploads.dailyBytesPerUser` (0 = no limit), `uploads.maxActivePerUser`, `media.maxProcessSize` and `media.maxProcessDuration` (0 = no limit; larger files are kept without previews), `media.originals` (`keep` or `delete`), `media.deleteOriginalsAfterHours`, `ui.projectNav`, `ui.filterSections`, `tasks.model` (ADR-0058), `calendar.holidays` (ADR-0071).
 
 Renditions made by the media worker: video — `web` (H.264 MP4 with fast start, up to 1920 px), `poster` (JPEG), `scrub` (JPEG sprite; `renditions.scrub` has `frames`, `columns`, `rows`, `tileWidth`, `tileHeight`, `interval`: for hover scrubbing show frame `floor(x / width * frames)`); image — `web` (WebP up to 2048 px), `thumb` (WebP up to 480 px).
+
+Colour management (ADR-0106): scene-linear sources (EXR, Radiance HDR, anything tagged linear) are converted from their input colour space to the display (`media.linearColorSpace`, `media.colorView`, `media.colorDisplay`, per-project `media.projectColor`, per-file `colorSpace`); other sources are shown as they are. A file's description carries `colorSpace` (its own, or null) and `color` (what its renditions were made with: `{ space, view, display }`, plus `warning` when the worker could not convert and made them unconverted; null when nothing was converted).
 
 ## Review (ADR-0037)
 

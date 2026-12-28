@@ -14,6 +14,8 @@
  * @typedef {{ key: string, params?: Record<string, string | number> }} Text
  */
 
+import { COLOR_DISPLAY_OPTIONS, COLOR_SPACE_OPTIONS, COLOR_VIEW_OPTIONS } from "./color-settings.js";
+
 const KiB = 1024;
 const MiB = KiB * 1024;
 const GiB = MiB * 1024;
@@ -109,6 +111,10 @@ export const SETTING_SPECS = [
   { key: 'media.posterWidth', group: "settings.stills", label: "settings.posterWidth", kind: "amount", units: PIXEL_UNITS, min: 160, max: 3840 },
   { key: 'media.filmstripFrames', group: "settings.stills", label: "settings.filmstripFrames", hint: "settings.filmstripFramesHint", kind: "amount", units: FRAME_UNITS, min: 1, max: 200 },
   { key: 'media.filmstripTileWidth', group: "settings.stills", label: "settings.filmstripTileWidth", kind: "amount", units: PIXEL_UNITS, min: 80, max: 480 },
+  // Colour management of previews (ADR-0106); a project can override these in its own settings.
+  { key: 'media.linearColorSpace', group: "settings.color", label: "color.linearSpace", hint: "color.linearSpaceHint", kind: "choice", options: COLOR_SPACE_OPTIONS },
+  { key: 'media.colorView', group: "settings.color", label: "color.view", hint: "color.viewHint", kind: "choice", options: COLOR_VIEW_OPTIONS },
+  { key: 'media.colorDisplay', group: "settings.color", label: "color.display", hint: "color.displayHint", kind: "choice", options: COLOR_DISPLAY_OPTIONS },
   {
     key: ORIGINALS,
     group: "settings.originals",

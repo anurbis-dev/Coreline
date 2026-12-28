@@ -75,6 +75,9 @@ test("every server setting is described, with the server's limits", () => {
       "media.posterWidth",
       "media.filmstripFrames",
       "media.filmstripTileWidth",
+      "media.linearColorSpace",
+      "media.colorView",
+      "media.colorDisplay",
       "media.originals",
       "media.deleteOriginalsAfterHours",
       "trash.retentionDays",
@@ -97,6 +100,9 @@ test("every server setting is described, with the server's limits", () => {
   assert.equal(settingProblem(byKey["media.videoQuality"], 36)?.key, "settings.outOfRange");
   assert.equal(settingProblem(byKey["media.videoMaxBitrate"], 0), null, "0 takes the size's cap");
   assert.equal(settingProblem(byKey["media.filmstripFrames"], 201)?.key, "settings.outOfRange");
+  assert.equal(settingProblem(byKey["media.linearColorSpace"], "acescg"), null);
+  assert.equal(settingProblem(byKey["media.linearColorSpace"], "lin_p3")?.key, "settings.badChoice");
+  assert.equal(settingProblem(byKey["media.colorView"], "filmic"), null);
 });
 
 test("the patch has only changed settings, and switching to delete asks first", () => {
