@@ -120,7 +120,7 @@ The owner asked for textures with .gltf, FBX and OBJ: "they often carry textures
 ### Open
 
 - Several models in one archive: a picker on the review screen, if the automatic choice is not enough in practice.
-- A thumbnail for 3D files and archives (the agent's Blender or a browser render).
+- A thumbnail for 3D files and archives (the agent's Blender or a browser render). Done in ADR-0112: the media worker draws a poster and a thumbnail with the vendored loaders and a software rasteriser.
 
 ## Consequences
 

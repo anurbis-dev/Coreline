@@ -7,10 +7,13 @@ import { confirmText, FileStates, isMediaValue, jobProgress, jobTitle, regenerab
 /** @param {Partial<import("./regenerate.js").FileJob>} o @returns {import("./regenerate.js").FileJob} */
 const job = (o) => ({ id: 1, scope: {}, projectId: null, createdBy: 1, createdAt: "2026-12-22T10:00:00.000Z", finishedAt: null, total: 4, done: 0, failed: 0, queued: 4, errors: [], ...o });
 
-test("only videos and images have previews to make again", () => {
+test("videos, images and 3D files have previews to make again", () => {
   assert.equal(isMediaValue({ id: 3, name: "a.mov", size: 1, mime: "video/quicktime" }), true);
   assert.equal(isMediaValue({ id: 3, name: "a.exr", size: 1, mime: "image/x-exr" }), true);
   assert.equal(isMediaValue({ id: 3, name: "a.pdf", size: 1, mime: "application/pdf" }), false);
+  // 3D files get a poster from the worker (ADR-0112): their previews are regenerated too.
+  assert.equal(isMediaValue({ id: 3, name: "chair.glb", size: 1, mime: "model/gltf-binary" }), true);
+  assert.equal(isMediaValue({ id: 3, name: "Scene.ZIP", size: 1, mime: "application/zip" }), true);
   assert.equal(isMediaValue({ id: "3", mime: "video/mp4" }), false);
   assert.equal(isMediaValue(null), false);
 });
