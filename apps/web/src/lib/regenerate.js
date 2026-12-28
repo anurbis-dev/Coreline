@@ -16,10 +16,11 @@ import { api } from "./api.js";
  *   cancelledAt?: string | null, errors: { file: number, error: string | null }[] }} FileJob `cancelled`: items cancelled
  *   before the worker took them; `cancelledAt`: when a cancel was asked for (items being processed then still finish)
  * @typedef {{ status: "loading" | "processing" | "ready" | "failed" | "unknown", error: string | null, done?: true,
- *   processedAt?: string | null | undefined }} FileState
+ *   processedAt?: string | null | undefined, colorWarning?: string | null }} FileState
  * `done`: seen processing on this page, now ready with new previews: the page says the previews were made (a cancelled
  * regenerate leaves the file ready with its old previews, and says nothing); `processedAt`: when its previews were made
- * (undefined when not read yet).
+ * (undefined when not read yet); `colorWarning`: why the previews were made without the colour conversion the file
+ * needed (ADR-0106).
  */
 
 /** The grid's bulk limit, which the server keeps too. */
@@ -158,7 +159,8 @@ export class FileStates {
   stopped = false;
 
   /**
-   * @param {{ load?: (type: string, id: number, field: string) => Promise<{ id: number, status: string, error: string | null, processedAt?: string | null }>,
+   * @param {{ load?: (type: string, id: number, field: string) => Promise<{ id: number, status: string, error: string | null, processedAt?: string | null,
+   *   color?: { warning?: string } | null }>,
    *   onChange: () => void, pollMs?: number, events?: EventTarget }} o `events`: where queued regenerates are announced
    *   (`regenerateQueued`)
    */
@@ -239,7 +241,7 @@ export class FileStates {
       const f = await this.load(type, id, field);
       // The field may hold another file by now: that one gets its own key when it is drawn.
       if (f.id !== fileId) return;
-      next = { status: f.status === "processing" || f.status === "failed" || f.status === "ready" ? f.status : "unknown", error: f.error ?? null, processedAt: f.processedAt };
+      next = { status: f.status === "processing" || f.status === "failed" || f.status === "ready" ? f.status : "unknown", error: f.error ?? null, processedAt: f.processedAt, colorWarning: f.color?.warning ?? null };
     } catch {
       // Not knowing is not a failure of the file: nothing is shown for it, and the next draw does not ask again.
       next = { status: "unknown", error: null };
@@ -252,7 +254,7 @@ export class FileStates {
     // The time the old previews were made is kept while the file is processed, to tell a cancel from a new encode.
     if (next.status === "processing" && was?.processedAt !== undefined) next.processedAt = was.processedAt;
     this.states.set(key, next);
-    if (!was || was.status !== next.status || was.error !== next.error || Boolean(was.done) !== Boolean(next.done)) this.onChange();
+    if (!was || was.status !== next.status || was.error !== next.error || (was.colorWarning ?? null) !== (next.colorWarning ?? null) || Boolean(was.done) !== Boolean(next.done)) this.onChange();
     if (next.status === "processing") this.follow(key, type, id, field, fileId);
   }
 

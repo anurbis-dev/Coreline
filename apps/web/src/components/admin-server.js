@@ -124,6 +124,7 @@ export async function renderSettings(el, message = "") {
       t(group),
       [
         group === "settings.video" ? h("p", { class: "ct-form__note" }, t("settings.mediaApplies")) : null,
+        group === "settings.color" ? h("p", { class: "ct-form__note" }, t("color.intro")) : null,
         ...SETTING_SPECS.filter((s) => s.group === group).flatMap((spec) => {
           const input = settingInput(spec, settings[spec.key], defaults[spec.key], markWarning);
           readers.set(spec.key, input.read);

@@ -1243,6 +1243,9 @@ export class CtRecordView extends HTMLElement {
     else if (state.done) out.push(" ", h("span", { class: "ct-record__file-state", role: "status" }, t("regenerate.done")));
     else if (state.status === "failed")
       out.push(" ", h("span", { class: "ct-record__file-state ct-record__file-state--failed", role: "status", title: state.error ?? "" }, t("regenerate.failed", { reason: (state.error ?? t("regenerate.noReason")).slice(0, 160) })));
+    // Previews made without the colour conversion the file needed (ADR-0106): said, not hidden.
+    if (state.status === "ready" && state.colorWarning)
+      out.push(" ", h("span", { class: "ct-record__file-state ct-record__file-state--failed", role: "status", title: state.colorWarning }, t("regenerate.colorUnconverted")));
     if (editable && state.status !== "processing" && state.status !== "loading") {
       out.push(
         " ",

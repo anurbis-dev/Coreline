@@ -3,7 +3,7 @@
 import { spawn } from "node:child_process";
 import { setPriority } from "node:os";
 import { createReadStream } from "node:fs";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type pg from "pg";
@@ -11,6 +11,9 @@ import type { StorageRegistry } from "../../server/src/files/storage.ts";
 import { loadSettings } from "../../server/src/settings.ts";
 import { mediaOptions, type MediaOptions } from "../../server/src/files/media-settings.ts";
 import { trashLater } from "../../server/src/files/files.ts";
+import { cinespaceLut, describePlan, isProjectColor, resolveColor, type ColorPlan } from "../../server/src/files/color.ts";
+import { projectOfFile } from "../../server/src/files/regenerate.ts";
+import { MetaService } from "../../server/src/meta/meta.ts";
 
 export const IMAGE_WEB_MAX = 2048;
 export const IMAGE_THUMB_MAX = 480;
@@ -30,6 +33,8 @@ export interface Probe {
   colorTransfer?: string | null;
   /** The picture's own length, when the stream says; audio can run longer than the container's duration shows. */
   videoDuration?: number | null;
+  /** The video stream's codec as ffprobe names it (`exr`, `h264`, ...). */
+  codec?: string | null;
 }
 
 export interface Rendition {
@@ -99,8 +104,62 @@ export async function probe(path: string): Promise<Probe> {
     colorPrimaries: tag(video.color_primaries),
     colorTransfer: tag(video.color_transfer),
     videoDuration: isImage ? null : videoDuration,
+    codec: typeof video.codec_name === "string" ? video.codec_name : null,
   };
 }
+
+/** Whether a source holds scene-linear light (ADR-0106): EXR and Radiance HDR, or anything tagged linear. */
+export function isSceneLinear(p: Pick<Probe, "codec" | "colorTransfer">): boolean {
+  return p.codec === "exr" || p.codec === "hdr" || p.colorTransfer === "linear";
+}
+
+/**
+ * A converted source in the filter graph (ADR-0106): the LUT file and the filter that applies it. Pixels go through it
+ * as 32-bit float RGB, so scene-linear values above 1 reach the view instead of being clipped first.
+ */
+export interface ColorStep {
+  plan: ColorPlan;
+  lut: string;
+}
+
+/**
+ * A path as a filter option value inside `-vf`: escaped once for the option parser (`\` `'` `:`), then once more for
+ * the graph parser (`\` `'` `[` `]` `,` `;`). Windows backslashes become slashes first.
+ */
+export function filterPath(path: string): string {
+  const option = path.replace(/\\/g, "/").replace(/[\\':]/g, "\\$&");
+  return option.replace(/[\\'[\],;]/g, "\\$&");
+}
+
+const lutFilter = (c: ColorStep) => `format=gbrpf32le,lut3d=file=${filterPath(c.lut)}:interp=tetrahedral`;
+
+let colorSupport: Promise<string | null> | null = null;
+
+/** Replaces the cached support check (tests: a worker whose ffmpeg cannot convert). Null checks again. */
+export function setColorSupport(result: string | null | undefined): void {
+  colorSupport = result === undefined ? null : Promise.resolve(result);
+}
+
+/**
+ * Whether this ffmpeg converts colours: `lut3d` with a cinespace shaper on float pixels (FFmpeg 4.4 and later).
+ * Resolves with null when it does, else the reason. Checked once per worker process.
+ */
+export function checkColorSupport(dir = tmpdir()): Promise<string | null> {
+  colorSupport ??= (async () => {
+    const lut = join(dir, `coreline-color-check-${process.pid}.csp`);
+    try {
+      await writeFile(lut, cinespaceLut({ space: "lin_rec709", view: "standard", display: "srgb" }, 2));
+      await runTool("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "color=c=gray:s=2x2:d=0.04", "-frames:v", "1", "-vf", lutFilter({ plan: { space: "lin_rec709", view: "standard", display: "srgb" }, lut }), "-f", "null", "-"], 60_000);
+      return null;
+    } catch (e) {
+      return `this ffmpeg cannot apply a colour LUT to float pixels (lut3d, FFmpeg 4.4 or later): ${(e as Error).message}`.slice(0, 500);
+    } finally {
+      await rm(lut, { force: true });
+    }
+  })();
+  return colorSupport;
+}
+
 
 const even = (n: number) => Math.max(2, Math.round(n / 2) * 2);
 
@@ -137,11 +196,12 @@ export function sourceMatrix(p: Pick<Probe, "colorSpace" | "width" | "height">):
 }
 
 /** ffmpeg arguments for the web version: H.264 High, capped CRF, keyframes every N seconds, BT.709 tagged (ADR-0072). */
-export function webVideoArgs(input: string, output: string, p: Probe, o: MediaOptions): { args: string[]; width: number; height: number } {
+export function webVideoArgs(input: string, output: string, p: Probe, o: MediaOptions, color: ColorStep | null = null): { args: string[]; width: number; height: number } {
   const web = fitBox(p.width ?? 1920, p.height ?? 1080, o.long, o.short);
   const gop = Math.max(1, Math.round((p.fps && p.fps > 0 ? p.fps : 25) * o.keyframeSeconds));
   const matrix = sourceMatrix(p);
-  const wide = isWideColour(p);
+  // A converted source is Rec.709 display RGB after its LUT, whatever it was tagged.
+  const wide = !color && isWideColour(p);
   // Wide-colour sources keep the tags they came with (only the ones they have); everything else becomes BT.709.
   const colourTags = wide
     ? [
@@ -159,7 +219,9 @@ export function webVideoArgs(input: string, output: string, p: Probe, o: MediaOp
   const args = [
     "-v", "error", "-y", "-i", input,
     "-map", "0:v:0", "-map", "0:a:0?",
-    "-vf", `scale=${web.width}:${web.height}:flags=lanczos:in_color_matrix=${matrix}:out_color_matrix=${wide ? matrix : "bt709"}:out_range=tv,format=yuv420p,${frameTags}`,
+    "-vf", color
+      ? `scale=${web.width}:${web.height}:flags=lanczos:in_color_matrix=${matrix},${lutFilter(color)},scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,${frameTags}`
+      : `scale=${web.width}:${web.height}:flags=lanczos:in_color_matrix=${matrix}:out_color_matrix=${wide ? matrix : "bt709"}:out_range=tv,format=yuv420p,${frameTags}`,
     "-c:v", "libx264", "-preset", o.preset, "-crf", String(o.crf), "-profile:v", "high",
     "-maxrate", `${o.maxrate}k`, "-bufsize", `${o.maxrate * 2}k`,
     "-g", String(gop), "-keyint_min", String(gop),
@@ -171,15 +233,18 @@ export function webVideoArgs(input: string, output: string, p: Probe, o: MediaOp
   return { args, width: web.width, height: web.height };
 }
 
-/** The scale filter for a JPEG (poster, filmstrip): JPEG viewers read BT.601 full range. */
-const jpegScale = (width: number, height: number, p: Probe) => `scale=${width}:${height}:in_color_matrix=${sourceMatrix(p)}:out_color_matrix=bt601:out_range=pc`;
+/** The scale filter for a JPEG (poster, filmstrip): JPEG viewers read BT.601 full range. A converted source goes through its LUT first. */
+const jpegScale = (width: number, height: number, p: Probe, color: ColorStep | null = null) =>
+  color
+    ? `scale=${width}:${height}:in_color_matrix=${sourceMatrix(p)},${lutFilter(color)},scale=out_color_matrix=bt601:out_range=pc`
+    : `scale=${width}:${height}:in_color_matrix=${sourceMatrix(p)}:out_color_matrix=bt601:out_range=pc`;
 
-export async function makeVideoRenditions(input: string, dir: string, p: Probe, o: MediaOptions): Promise<Rendition[]> {
+export async function makeVideoRenditions(input: string, dir: string, p: Probe, o: MediaOptions, color: ColorStep | null = null): Promise<Rendition[]> {
   const w = p.width ?? 1920;
   const h = p.height ?? 1080;
   const out: Rendition[] = [];
 
-  const web = webVideoArgs(input, join(dir, "web.mp4"), p, o);
+  const web = webVideoArgs(input, join(dir, "web.mp4"), p, o, color);
   await runTool("ffmpeg", web.args);
   out.push({ kind: "web", file: join(dir, "web.mp4"), mime: "video/mp4", width: web.width, height: web.height });
 
@@ -189,7 +254,7 @@ export async function makeVideoRenditions(input: string, dir: string, p: Probe, 
   const posterAt = duration > 0 ? Math.min(duration * (o.posterPosition / 100), Math.max(0, duration - 0.1)) : 0;
   const poster = fit(w, h, o.posterWidth);
   const posterFile = join(dir, "poster.jpg");
-  const grab = (at: number) => runTool("ffmpeg", ["-v", "error", "-y", "-ss", at.toFixed(3), "-i", input, "-frames:v", "1", "-vf", jpegScale(poster.width, poster.height, p), "-q:v", "3", posterFile]);
+  const grab = (at: number) => runTool("ffmpeg", ["-v", "error", "-y", "-ss", at.toFixed(3), "-i", input, "-frames:v", "1", "-vf", jpegScale(poster.width, poster.height, p, color), "-q:v", "3", posterFile]);
   // A seek past the last frame writes nothing: ffmpeg 6 still succeeds, ffmpeg 8 fails. Take the first frame then.
   let missed: unknown = null;
   await grab(posterAt).catch((e: unknown) => (missed = e));
@@ -208,7 +273,7 @@ export async function makeVideoRenditions(input: string, dir: string, p: Probe, 
   const rate = duration > 0 ? frames / duration : 1;
   await runTool("ffmpeg", [
     "-v", "error", "-y", "-i", input,
-    "-vf", `fps=${rate.toFixed(6)},${jpegScale(tile.width, tile.height, p)},tile=${columns}x${rows}`,
+    "-vf", `fps=${rate.toFixed(6)},${jpegScale(tile.width, tile.height, p, color)},tile=${columns}x${rows}`,
     "-frames:v", "1", "-q:v", "4",
     join(dir, "scrub.jpg"),
   ]);
@@ -223,14 +288,14 @@ export async function makeVideoRenditions(input: string, dir: string, p: Probe, 
   return out;
 }
 
-export async function makeImageRenditions(input: string, dir: string, p: Probe): Promise<Rendition[]> {
+export async function makeImageRenditions(input: string, dir: string, p: Probe, color: ColorStep | null = null): Promise<Rendition[]> {
   const w = p.width ?? IMAGE_WEB_MAX;
   const h = p.height ?? IMAGE_WEB_MAX;
   const out: Rendition[] = [];
   for (const [kind, max] of [["web", IMAGE_WEB_MAX], ["thumb", IMAGE_THUMB_MAX]] as const) {
     const size = fit(w, h, max, true);
     const file = join(dir, `${kind}.webp`);
-    await runTool("ffmpeg", ["-v", "error", "-y", "-i", input, "-frames:v", "1", "-vf", `scale=${size.width}:${size.height}:flags=lanczos`, "-quality", "85", file]);
+    await runTool("ffmpeg", ["-v", "error", "-y", "-i", input, "-frames:v", "1", "-vf", `scale=${size.width}:${size.height}:flags=lanczos${color ? `,${lutFilter(color)}` : ""}`, "-quality", "85", file]);
     out.push({ kind, file, mime: "image/webp", width: size.width, height: size.height, ...(kind === "thumb" ? await colorExtra(file, dir) : {}) });
   }
   return out;
@@ -325,7 +390,21 @@ export async function processFile(pool: pg.Pool, storages: StorageRegistry, file
       await announce(pool, fileId);
       return;
     }
-    const renditions = p.kind === "video" ? await makeVideoRenditions(input, dir, p, mediaOptions(s)) : p.kind === "image" ? await makeImageRenditions(input, dir, p) : [];
+    const { step, applied: planned } = await colorStep(pool, f, p, s, dir);
+    let applied = planned;
+    const make = (color: ColorStep | null) =>
+      p.kind === "video" ? makeVideoRenditions(input, dir, p, mediaOptions(s), color) : p.kind === "image" ? makeImageRenditions(input, dir, p, color) : Promise.resolve([]);
+    let renditions: Rendition[];
+    try {
+      renditions = await make(step);
+    } catch (e) {
+      if (!step) throw e;
+      // The conversion itself failed (an odd pixel format, a broken LUT): previews without it beat none, and the file
+      // says so. A failure without the LUT too is the file's own and goes the usual way.
+      console.warn(`file ${fileId}: colour conversion failed, making previews without it: ${(e as Error).message}`);
+      renditions = await make(null);
+      applied = { ...step.plan, warning: `the colour conversion failed: ${(e as Error).message}`.slice(0, 500) };
+    }
     // Renditions made again go under a new key, and the row moves to it once the bytes are there: a poster or a web
     // version being read meanwhile is never overwritten in place (ADR-0072 amendment). The old object goes later.
     const previous = new Map<string, string>((await pool.query("SELECT kind, key FROM renditions WHERE file_id = $1", [fileId])).rows.map((x) => [x.kind, x.key]));
@@ -345,11 +424,40 @@ export async function processFile(pool: pg.Pool, storages: StorageRegistry, file
       // The old object stays until every signed link to it has expired: a player may still be reading it.
       if (old && old !== key) await trashLater(pool, storage.name, old);
     }
-    await pool.query("UPDATE files SET status = 'ready', skipped = NULL, error = NULL, processed_at = now(), updated_at = now() WHERE id = $1", [fileId]);
+    await pool.query("UPDATE files SET status = 'ready', skipped = NULL, error = NULL, color = $2, processed_at = now(), updated_at = now() WHERE id = $1", [fileId, applied && JSON.stringify(applied)]);
     await announce(pool, fileId);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+}
+
+/**
+ * The colour conversion for a file (ADR-0106) and what to record about it. The project comes from the upload's hint,
+ * else from a record holding the file, and is looked up only when some project overrides the studio's settings.
+ * When this ffmpeg cannot convert, the renditions are made unconverted and the reason is recorded with the plan.
+ */
+async function colorStep(
+  pool: pg.Pool,
+  f: { id: unknown; color_space: string | null; project_id: unknown },
+  p: Probe,
+  s: Awaited<ReturnType<typeof loadSettings>>,
+  dir: string,
+): Promise<{ step: ColorStep | null; applied: Record<string, unknown> | null }> {
+  if (p.kind === "other") return { step: null, applied: null };
+  const overrides = isProjectColor(s["media.projectColor"]) && Object.keys(s["media.projectColor"]).length > 0;
+  let project = f.project_id === null || f.project_id === undefined ? null : Number(f.project_id);
+  const sourceLinear = isSceneLinear(p);
+  if (project === null && overrides && (sourceLinear || f.color_space)) project = await projectOfFile(pool, await new MetaService(pool).load(), Number(f.id));
+  const plan = resolveColor({ override: f.color_space, project, sourceLinear, settings: s });
+  if (!plan) return { step: null, applied: null };
+  const unsupported = await checkColorSupport(dir);
+  if (unsupported) {
+    console.warn(`file ${f.id}: colours not converted (${describePlan(plan)}): ${unsupported}`);
+    return { step: null, applied: { ...plan, warning: unsupported } };
+  }
+  const lut = join(dir, "color.csp");
+  await writeFile(lut, cinespaceLut(plan));
+  return { step: { plan, lut }, applied: { ...plan } };
 }
 
 export async function markFailed(pool: pg.Pool, fileId: number, error: string): Promise<void> {
