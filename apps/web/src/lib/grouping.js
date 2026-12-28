@@ -1,6 +1,8 @@
 // Nested grouping of a view's rows (ADR-0034). It needs every record's values, so the page loads the view first and
 // only offers it up to GROUP_LIMIT records. Rows inside a group keep the server's order.
 
+import { collator } from "../i18n/index.js";
+
 /** The most records a page groups. */
 export const GROUP_LIMIT = 5000;
 
@@ -11,8 +13,6 @@ export const GROUP_LIMIT = 5000;
  * @typedef {GroupRow | RecordRow} Row
  * @typedef {{ field: string, dir: "asc" | "desc" }} Rule
  */
-
-const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 
 /**
  * Flattens the view into the rows to draw.
@@ -47,7 +47,7 @@ export function groupRows(ids, rules, valueOf, collapsed) {
     }
     const sign = rule.dir === "desc" ? -1 : 1;
     // Records with no value come last in either direction.
-    const sorted = [...groups].sort(([ka, a], [kb, b]) => (ka === "" ? 1 : kb === "" ? -1 : sign * collator.compare(a.label, b.label)));
+    const sorted = [...groups].sort(([ka, a], [kb, b]) => (ka === "" ? 1 : kb === "" ? -1 : sign * collator().compare(a.label, b.label)));
     for (const [key, g] of sorted) {
       const path = `${parent}/${rule.field}=${key}`;
       const isCollapsed = Boolean(collapsed[path]);

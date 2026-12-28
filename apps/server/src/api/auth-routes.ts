@@ -1,7 +1,7 @@
 // Sign-in, API keys, and administration of users, groups, and roles (ADR-0009).
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { MAX_PASSWORD_LENGTH, normalizeLogin, passwordProblem } from "@coreline/shared";
+import { MAX_PASSWORD_LENGTH, normalizeLogin, passwordProblem, UI_LANGUAGES, type UiLanguage } from "@coreline/shared";
 import type { Authenticated, SignedIn, User } from "../auth/auth.ts";
 import type { LoadedSchema } from "../meta/meta.ts";
 import { schemaTypeVersions } from "../meta/meta.ts";
@@ -214,6 +214,26 @@ export function registerAuthRoutes(api: FastifyInstance, deps: ApiDeps, guards: 
     const a = guards.signedIn(req);
     return { account: await deps.auth.account(a.user.id, a.sessionId) };
   });
+
+  // The user's own interface language (ADR-0115): a language the web client has, or null for the browser's.
+  api.put(
+    "/auth/language",
+    {
+      schema: {
+        body: {
+          type: "object",
+          required: ["language"],
+          additionalProperties: false,
+          properties: { language: { anyOf: [{ type: "string", enum: [...UI_LANGUAGES] }, { type: "null" }] } },
+        },
+      },
+    },
+    async (req) => {
+      const a = guards.signedIn(req);
+      const { language } = req.body as { language: UiLanguage | null };
+      return { user: await deps.auth.setLanguage(a.user.id, language) };
+    },
+  );
 
   // The user's own new password: the current one is checked when the account has one and the user is not an
   // administrator (an administrator can set any password from the admin routes anyway). Wrong answers count like

@@ -6,7 +6,7 @@ import { hasHistory, historyButton } from "../field-history.js";
 import { isScreenable, itemsOf, screenHref } from "../../lib/playlists.js";
 import { openListOrder } from "./list-order.js";
 import { cellLinks, visibleCountQueries } from "../../lib/screen-context.js";
-import { t } from "../../i18n/index.js";
+import { locale, t } from "../../i18n/index.js";
 import { ApiError, api, errorMessageKey } from "../../lib/api.js";
 import { h, render } from "../../lib/dom.js";
 import { errorText } from "../../lib/form.js";
@@ -933,7 +933,7 @@ export class CtRecordView extends HTMLElement {
   drawPurged() {
     const { type, id } = /** @type {RecordProps} */ (this.props);
     const info = /** @type {{ at: string, name: unknown }} */ (this.purged);
-    const when = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(info.at));
+    const when = new Intl.DateTimeFormat(locale(), { dateStyle: "medium", timeStyle: "short" }).format(new Date(info.at));
     return h(
       "div",
       { class: "ct-record__trashed", role: "status" },
@@ -1389,7 +1389,7 @@ export class CtRecordView extends HTMLElement {
       "div",
       { class: "ct-record__pipeline", "data-pan": "", role: "group", "aria-label": t("record.pipeline") },
       rows
-        .sort((a, b) => name(a).localeCompare(name(b), undefined, { numeric: true }))
+        .sort((a, b) => name(a).localeCompare(name(b), locale(), { numeric: true }))
         .map((r) => {
           const choice = pipeline.statuses.find((c) => c.key === r.fields[pipeline.status.key]);
           /** @type {HTMLElement} */
@@ -1978,9 +1978,9 @@ function formatWhen(at) {
   const d = new Date(at);
   if (Number.isNaN(d.getTime())) return "";
   const minutes = Math.round((Date.now() - d.getTime()) / 60000);
-  const rtf = new Intl.RelativeTimeFormat(undefined, { numeric: "auto", style: "short" });
+  const rtf = new Intl.RelativeTimeFormat(locale(), { numeric: "auto", style: "short" });
   if (minutes < 60) return rtf.format(-minutes, "minute");
   if (minutes < 24 * 60) return rtf.format(-Math.round(minutes / 60), "hour");
   if (minutes < 7 * 24 * 60) return rtf.format(-Math.round(minutes / 1440), "day");
-  return new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(d);
+  return new Intl.DateTimeFormat(locale(), { dateStyle: "medium" }).format(d);
 }

@@ -3,6 +3,7 @@
 // files (attachments). The author and the reply link are shown elsewhere, the project is the page itself.
 
 import { NOTE } from "./notes.js";
+import { locale as uiLocale } from "../i18n/index.js";
 
 /**
  * @typedef {{ type: string, id: number }} Ref
@@ -61,7 +62,7 @@ export function isPicture(file) {
  * @param {number | undefined} bytes
  * @param {string} [locale]
  */
-export function fileSize(bytes, locale) {
+export function fileSize(bytes, locale = uiLocale()) {
   if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes < 0) return "";
   const units = ["byte", "kilobyte", "megabyte", "gigabyte", "terabyte"];
   let n = bytes;

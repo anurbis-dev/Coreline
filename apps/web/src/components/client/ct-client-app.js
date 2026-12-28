@@ -9,7 +9,10 @@ import { h, render } from "../../lib/dom.js";
 import { interceptLinks, navigate, onNavigate } from "../../lib/router.js";
 import { clientLive, LIVE_BRANDING_EVENT, LIVE_STATE_EVENT } from "../../lib/client-live.js";
 import { applyBranding, brandParts, loadBranding, setTitle } from "../../lib/client-branding.js";
-import { clientMustChangePassword, clientSignOut, currentClient, forgetClient, loadClientSession, onClientChange } from "./client-session.js";
+import { changeClientLanguage, clientMustChangePassword, clientSignOut, currentClient, forgetClient, loadClientSession, onClientChange } from "./client-session.js";
+import { languageMenuItems } from "../../lib/language-menu.js";
+import { icon } from "../../ui/icons.js";
+import { openMenu } from "../../ui/popover.js";
 
 // Nothing read for one account stays live for the next one in the same tab.
 onClientChange(() => clientLive.reset());
@@ -140,6 +143,9 @@ export class CtClientApp extends HTMLElement {
         signOut.title = t(errorMessageKey(e));
       }
     });
+    // The interface language (ADR-0115), stored on the client's account like a studio user's.
+    const language = h("button", { type: "button", class: "ct-button ct-button--quiet ct-client__language", title: t("language.title"), "aria-label": t("language.title"), "aria-haspopup": "menu" }, icon("languages"));
+    language.addEventListener("click", () => openMenu({ anchor: language, align: "end", items: languageMenuItems(changeClientLanguage) }));
     return h(
       "header",
       { class: "ct-client__header" },
@@ -149,6 +155,7 @@ export class CtClientApp extends HTMLElement {
       // Notifications (ADR-0100): versions added to a list, studio replies.
       document.createElement("ct-client-notices"),
       h("span", { class: "ct-client__who", title: user?.login ?? "" }, user?.name || user?.login || ""),
+      language,
       signOut,
     );
   }

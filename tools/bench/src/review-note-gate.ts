@@ -92,7 +92,7 @@ if (!REUSE) {
 
 const schema = await meta.load();
 const projectA = Number((await pool.query("SELECT id FROM e_project ORDER BY id LIMIT 1")).rows[0].id);
-const user = (id: number): User => ({ id, login: `u${id}`, name: `u${id}`, email: null, isAdmin: false, active: true, person: null, mustChangePassword: false, kind: "studio" });
+const user = (id: number): User => ({ id, login: `u${id}`, name: `u${id}`, email: null, isAdmin: false, active: true, person: null, mustChangePassword: false, kind: "studio", language: null });
 const all: RoleRule[] = [{ entityType: "*", ops: ["view", "create", "edit"] }];
 const readers: Array<[string, Access]> = [
   ["unrestricted (no condition)", compileAccess(user(1), schema, [{ rules: all, projectId: null }], [], { mirrorTypes: ["note"] })],

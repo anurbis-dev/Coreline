@@ -4,7 +4,7 @@
 // (admin-list-search.js). A change recomputes the costs of the logs it
 // touches in the background: the follower's progress stays visible here until it is done (docs/ui-states.md, rule 4).
 
-import { t } from "../i18n/index.js";
+import { locale, t } from "../i18n/index.js";
 import { api } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
 import { confirmAction, errorText, FormError, openForm } from "../lib/form.js";
@@ -30,7 +30,7 @@ function today() {
 }
 
 /** @param {string} day */
-const formatDay = (day) => new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeZone: "UTC" }).format(new Date(`${day}T00:00:00Z`));
+const formatDay = (day) => new Intl.DateTimeFormat(locale(), { dateStyle: "medium", timeZone: "UTC" }).format(new Date(`${day}T00:00:00Z`));
 
 /**
  * @param {HTMLElement} el

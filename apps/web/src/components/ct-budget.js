@@ -5,7 +5,7 @@
 // (ADR-0048 aggregates_stale), at most every few seconds: a rate change can recompute thousands of logs, each one an
 // event, and one read covers them all.
 
-import { t } from "../i18n/index.js";
+import { locale, t } from "../i18n/index.js";
 import { api, errorMessageKey } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
 import { linePath } from "../lib/charts.js";
@@ -28,7 +28,7 @@ const REREAD_MS = 3000;
 const QUIET_MS = 300;
 
 /** @param {string} day */
-const formatDay = (day) => new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }).format(new Date(`${day}T00:00:00Z`));
+const formatDay = (day) => new Intl.DateTimeFormat(locale(), { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }).format(new Date(`${day}T00:00:00Z`));
 
 export class CtBudget extends HTMLElement {
   /** @type {{ project?: string }} */

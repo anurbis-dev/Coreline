@@ -2,7 +2,7 @@
 // a second. Cards are windowed per cell; dragging cards to another cell, "Move to…" on a card, or a long press on a
 // phone writes the fields as one batch with one undo. People columns show their load from the aggregate engine.
 
-import { t } from "../../i18n/index.js";
+import { locale, t } from "../../i18n/index.js";
 import { errorMessageKey } from "../../lib/api.js";
 import { BOARD_LIMIT, BOARD_PAGE, boardColumns, boardFields, cellKey, cellKeys, columnLoads, defaultBoardField, isMultiField, loadQuery, moveOps, placeCards, shownLanes, valueKeys, weekLevel, weekLoads, weekQuery, weekUsed } from "../../lib/board.js";
 import { mondayOf, today } from "../../lib/workload.js";
@@ -446,7 +446,7 @@ export class BoardView {
       return;
     }
     if (view.ids.length > BOARD_LIMIT) {
-      say(t("board.tooMany", { max: BOARD_LIMIT.toLocaleString() }));
+      say(t("board.tooMany", { max: BOARD_LIMIT.toLocaleString(locale()) }));
       return clear();
     }
     // The board places every record: all of them are read first (as grouping does), then kept live by the deltas.
@@ -466,7 +466,7 @@ export class BoardView {
         this.draw();
       });
     if (missing) {
-      say(t("board.loadingCount", { done: (view.ids.length - missing).toLocaleString(), total: view.ids.length.toLocaleString() }));
+      say(t("board.loadingCount", { done: (view.ids.length - missing).toLocaleString(locale()), total: view.ids.length.toLocaleString(locale()) }));
       // Columns already drawn stay until every record is read, so a refresh does not blink.
       return;
     }
@@ -539,7 +539,7 @@ export class BoardView {
         const cell = this.cells.get(key) ?? this.makeCell(column.key, c.key, Boolean(laneField));
         cell.ids = byCell.get(key) ?? [];
         cell.el.classList.toggle("ct-board__cell--collapsed", collapsed.has(c.key));
-        cell.count.textContent = cell.ids.length ? cell.ids.length.toLocaleString() : "";
+        cell.count.textContent = cell.ids.length ? cell.ids.length.toLocaleString(locale()) : "";
         // Sized now even when its cards are not drawn (a lane far away), so drawing them later moves nothing.
         cell.win.spacer.style.height = `${cell.ids.length * rowHeight}px`;
         cells.set(key, cell);
@@ -681,7 +681,7 @@ export class BoardView {
       dot,
       h("span", { class: `ct-board__col-title${column.key === "" ? " ct-muted" : ""}`, title: `${field.label}: ${column.label}` }, column.label),
       load ? h("span", { class: "ct-board__load ct-num", title: load.title }, load.text) : null,
-      h("span", { class: "ct-board__count ct-num" }, col.ids.length.toLocaleString()),
+      h("span", { class: "ct-board__count ct-num" }, col.ids.length.toLocaleString(locale())),
       week ? h("span", { class: `ct-board__week ct-num ct-board__week--${week.level}`, title: week.title }, week.text) : null,
     );
   }
@@ -697,7 +697,7 @@ export class BoardView {
     const cells = this.week.field === field.key ? this.week.cells : null;
     const cell = cells?.get(key);
     if (!cell) return null;
-    const n = (/** @type {number} */ x) => x.toLocaleString(undefined, { maximumFractionDigits: 1 });
+    const n = (/** @type {number} */ x) => x.toLocaleString(locale(), { maximumFractionDigits: 1 });
     const used = n(weekUsed(cell));
     const capacity = n(cell.capacity);
     return {
@@ -718,7 +718,7 @@ export class BoardView {
     const loads = this.load.field === field.key ? this.load.loads : null;
     if (!loads) return null;
     const load = loads.get(key) ?? { count: 0, days: 0 };
-    const days = (load.days ?? 0).toLocaleString(undefined, { maximumFractionDigits: 1 });
+    const days = (load.days ?? 0).toLocaleString(locale(), { maximumFractionDigits: 1 });
     return { text: t("board.loadDays", { days }), title: t("board.loadTitle", { count: load.count, days }) };
   }
 
@@ -745,7 +745,7 @@ export class BoardView {
       ),
       dot,
       h("span", { class: `ct-board__lane-title${column.key === "" ? " ct-muted" : ""}` }, column.label),
-      h("span", { class: "ct-board__count ct-num" }, lane.ids.length.toLocaleString()),
+      h("span", { class: "ct-board__count ct-num" }, lane.ids.length.toLocaleString(locale())),
     );
   }
 
@@ -888,7 +888,7 @@ export class BoardView {
     const ops = moveOps(field, cards.map((c) => ({ ...c, record: this.withPending(c.record) })), to, lane);
     if (!ops.length) return;
     if (ops.length > MAX_MOVE) {
-      showMessage(t("board.tooManyToMove", { max: MAX_MOVE.toLocaleString() }));
+      showMessage(t("board.tooManyToMove", { max: MAX_MOVE.toLocaleString(locale()) }));
       return;
     }
     const fieldOf = (/** @type {string} */ key) => (key === field.key ? field : /** @type {Field} */ (lane?.field));

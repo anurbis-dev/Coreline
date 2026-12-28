@@ -3,7 +3,7 @@
 // pages. Administrators keep their full audit view in Admin, Journal.
 
 import { byLabel } from "../lib/automation.js";
-import { t } from "../i18n/index.js";
+import { locale, t } from "../i18n/index.js";
 import { api, errorMessageKey } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
 import { hasHistory } from "./field-history.js";
@@ -148,7 +148,7 @@ export class CtHistory extends HTMLElement {
   draw() {
     const schema = this.schema;
     if (!schema) return;
-    const when = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+    const when = new Intl.DateTimeFormat(locale(), { dateStyle: "medium", timeStyle: "short" });
     render(
       this.list,
       this.events.map((e) => {

@@ -18,3 +18,14 @@ test("logins", () => {
   assert.ok(!LOGIN_PATTERN.test("Ann"));
   assert.ok(!LOGIN_PATTERN.test("a".repeat(65)));
 });
+
+test("UI languages: English first, unknown values are null (ADR-0115)", async () => {
+  const { UI_LANGUAGES, uiLanguageOf } = await import("./accounts.ts");
+  assert.equal(UI_LANGUAGES[0], "en");
+  assert.equal(uiLanguageOf("ru"), "ru");
+  assert.equal(uiLanguageOf("en"), "en");
+  assert.equal(uiLanguageOf("de"), null);
+  assert.equal(uiLanguageOf("RU"), null);
+  assert.equal(uiLanguageOf(null), null);
+  assert.equal(uiLanguageOf(7), null);
+});

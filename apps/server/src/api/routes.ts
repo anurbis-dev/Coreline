@@ -136,6 +136,7 @@ export const PASSWORD_CHANGE_REQUIRED = "password_change_required";
 const PASSWORD_CHANGE_ROUTES = new Set([
   "GET /api/auth/me",
   "POST /api/auth/password",
+  "PUT /api/auth/language",
   "POST /api/auth/logout",
   "POST /api/auth/login",
   "POST /api/auth/login/2fa",
@@ -168,6 +169,7 @@ const CLIENT_ROUTES = new Set([
   "POST /api/auth/login",
   "POST /api/auth/logout",
   "POST /api/auth/password",
+  "PUT /api/auth/language",
   "GET /api/records/:type/:id/files/:field",
   "GET /api/media/:id/:kind",
   "HEAD /api/media/:id/:kind",

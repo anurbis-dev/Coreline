@@ -14,3 +14,20 @@ export function createTranslator(messages) {
     return message.replace(/\{(\w+)\}/g, (whole, name) => (name in params ? String(params[name]) : whole));
   };
 }
+
+/**
+ * The catalog for the first supported language in `preferred` (system languages, most wanted first), with English
+ * underneath for any key the other language lacks (ADR-0115). Deck has no account preference yet: it follows the system.
+ * @param {readonly string[]} preferred
+ * @param {{ en: Record<string, string> } & Record<string, Record<string, string>>} catalogs language code -> messages
+ * @returns {Record<string, string>}
+ */
+export function messagesFor(preferred, catalogs) {
+  for (const tag of preferred) {
+    const language = String(tag).toLowerCase().split(/[-_]/)[0] ?? "";
+    if (language === "en") break;
+    const messages = catalogs[language];
+    if (messages) return { ...catalogs.en, ...messages };
+  }
+  return catalogs.en;
+}

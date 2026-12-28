@@ -211,7 +211,10 @@ export function menuList(items, owner) {
         let handle = null;
         const content = Array.isArray(made) ? menuList(made, () => handle) : made;
         const parent = owner();
-        handle = openPopover({ anchor: row, side: "right", content, ...(parent ? { parent } : {}), className: "ct-pop--menu", focus });
+        const options = { anchor: row, side: /** @type {const} */ ("right"), content, ...(parent ? { parent } : {}), className: "ct-pop--menu", focus };
+        // Pressing the row closes the submenu that hovering opened, and openPopover then refuses to reopen it (a
+        // button's toggle). A row with a submenu always opens it: the refusal clears that state, so ask once more.
+        handle = openPopover(options) ?? openPopover(options);
         sub = handle;
       };
       const row = h(

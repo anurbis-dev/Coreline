@@ -2,7 +2,7 @@
 // The Gantt's working days, task moves by working days and the workload's capacity skip them. One holiday is added or
 // removed at a time on the server, so two administrators editing at once both keep their changes.
 
-import { t } from "../i18n/index.js";
+import { locale, t } from "../i18n/index.js";
 import { api } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
 import { errorText } from "../lib/form.js";
@@ -12,10 +12,10 @@ import { button } from "./admin-schema.js";
 /** @typedef {{ date: string, name: string, yearly?: boolean }} Holiday */
 
 /** @param {string} date "YYYY-MM-DD" */
-const formatDay = (date) => new Intl.DateTimeFormat(undefined, { weekday: "short", day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }).format(new Date(`${date}T00:00:00Z`));
+const formatDay = (date) => new Intl.DateTimeFormat(locale(), { weekday: "short", day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }).format(new Date(`${date}T00:00:00Z`));
 
 /** @param {string} date */
-const formatYearly = (date) => new Intl.DateTimeFormat(undefined, { day: "numeric", month: "long", timeZone: "UTC" }).format(new Date(`${date}T00:00:00Z`));
+const formatYearly = (date) => new Intl.DateTimeFormat(locale(), { day: "numeric", month: "long", timeZone: "UTC" }).format(new Date(`${date}T00:00:00Z`));
 
 /** @param {HTMLElement} el */
 export async function renderCalendar(el) {

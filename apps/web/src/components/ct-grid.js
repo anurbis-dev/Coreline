@@ -1,7 +1,7 @@
 // The page of an entity type, on a realtime view (ADR-0026, ADR-0034): /projects/:project/:type, /data/:type, and the
 // projects directory. It holds the state; the table, cards, list, inspector and bars are parts in components/entity.
 
-import { t } from "../i18n/index.js";
+import { locale, t } from "../i18n/index.js";
 import { ApiError, api, errorMessageKey } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
 import { refuseStrayDrop } from "../lib/file-drop.js";
@@ -1240,7 +1240,7 @@ export class CtGrid extends HTMLElement {
     if (!field || !op || value === undefined) return "";
     if (op === "breakdown" && Array.isArray(value)) return breakdownBar(this.schema, field, /** @type {{ value: unknown, count: number }[]} */ (value));
     if (value === null) return h("span", { class: "ct-muted" }, "—");
-    if (op === "count_value" || op === "count_empty" || op === "count_distinct") return h("span", { class: "ct-num" }, new Intl.NumberFormat().format(Number(value)));
+    if (op === "count_value" || op === "count_empty" || op === "count_distinct") return h("span", { class: "ct-num" }, new Intl.NumberFormat(locale()).format(Number(value)));
     return h("span", { class: "ct-num" }, fieldText(this.schema, field, value));
   }
 

@@ -4,7 +4,7 @@
 // reader's permissions, and are read again when tasks or bookings change (ADR-0048 aggregates_stale). The grid holds
 // sums only; a cell's tasks come from `POST /api/workload/cell` when it is opened (ADR-0064 amendment of 2026-12-22).
 
-import { t } from "../i18n/index.js";
+import { locale, t } from "../i18n/index.js";
 import { api, errorMessageKey } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
 import { recordHref } from "../lib/record-paths.js";
@@ -257,7 +257,7 @@ export class CtWorkload extends HTMLElement {
       render(this.body, h("p", { class: "ct-muted" }, t("workload.nobody")));
       return;
     }
-    const fmt = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", timeZone: "UTC" });
+    const fmt = new Intl.DateTimeFormat(locale(), { day: "numeric", month: "short", timeZone: "UTC" });
     const thisWeek = mondayOf(today());
     const cols = `minmax(10rem, 14rem) repeat(${grid.weeks.length}, minmax(4.5rem, 1fr)) minmax(5rem, 6rem)`;
     const head = h(

@@ -1,7 +1,7 @@
 // Admin panel, server sections: settings (ADR-0015: upload limits, media processing, original retention) and
 // storage (ADR-0024: what each storage holds, checking one, moving files between them).
 
-import { t } from "../i18n/index.js";
+import { locale, t } from "../i18n/index.js";
 import { api } from "../lib/api.js";
 import {
   BYTE_UNITS,
@@ -261,7 +261,7 @@ async function mountRegenerate(el) {
                 return h(
                   "li",
                   { class: "ct-regenerate__job" },
-                  h("span", {}, h("strong", {}, jobTitle(job, (id) => names.get(id) ?? `#${id}`)), " ", h("span", { class: "ct-muted ct-num" }, new Date(job.createdAt).toLocaleString())),
+                  h("span", {}, h("strong", {}, jobTitle(job, (id) => names.get(id) ?? `#${id}`)), " ", h("span", { class: "ct-muted ct-num" }, new Date(job.createdAt).toLocaleString(locale()))),
                   h("span", { class: "ct-regenerate__bar", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": String(job.total), "aria-valuenow": String(job.done + job.failed) }, fill),
                   h(
                     "span",

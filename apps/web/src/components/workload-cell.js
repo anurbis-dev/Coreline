@@ -2,7 +2,7 @@
 // behind the week and the person's bookings in it, read when the cell is opened. The workload page and a dashboard's
 // heatmap (ADR-0074) open the same popover.
 
-import { t } from "../i18n/index.js";
+import { locale, t } from "../i18n/index.js";
 import { api, errorMessageKey } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
 import { recordHref } from "../lib/record-paths.js";
@@ -25,7 +25,7 @@ import { openPopover } from "../ui/popover.js";
  *   `projectId`: the project the grid was read in, or null for the studio's
  */
 export function openWorkloadCell({ anchor, schema, model, tasks: tm, person, cell, week, projectId }) {
-  const fmt = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", timeZone: "UTC" });
+  const fmt = new Intl.DateTimeFormat(locale(), { day: "numeric", month: "short", timeZone: "UTC" });
   const title = h("h3", { class: "ct-workload__detail-title" }, t("workload.detailTitle", { person: person.name, week: fmt.format(new Date(`${week}T00:00:00Z`)) }));
   const box = h("div", { class: "ct-workload__detail", "aria-busy": "true" });
   // The sums are known from the grid; the lists below them are read now.

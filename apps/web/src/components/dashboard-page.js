@@ -5,7 +5,7 @@
 // Subclasses say where the widgets come from and how a changed list is saved.
 
 import { byLabel } from "../lib/automation.js";
-import { t, tOptional } from "../i18n/index.js";
+import { locale, t, tOptional } from "../i18n/index.js";
 import { api, errorMessageKey } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
 import { formatValue } from "../lib/format.js";
@@ -1757,7 +1757,7 @@ export class DashboardPage extends HTMLElement {
   activity(w, body) {
     const events = Array.isArray(body?.events) ? body.events : [];
     if (!events.length) return this.empty(w);
-    const when = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+    const when = new Intl.DateTimeFormat(locale(), { dateStyle: "medium", timeStyle: "short" });
     return [
       this.header(w),
       h(
@@ -2760,7 +2760,7 @@ export class DashboardPage extends HTMLElement {
     const people = /** @type {{ id: number, name: string, weeks: import("./workload-cell.js").Cell[] }[]} */ (Array.isArray(body?.people) ? body.people : []);
     if (!weeks.length || !people.length) return [this.header(w, 0), h("p", { class: "ct-muted ct-overview__state" }, t("heatWidget.empty"))];
     const shown = people.slice(0, HEAT_PEOPLE);
-    const fmt = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", timeZone: "UTC" });
+    const fmt = new Intl.DateTimeFormat(locale(), { day: "numeric", month: "short", timeZone: "UTC" });
     const open = workloadHref(this.projectId, readBodyOf(w));
     const preview = this.previewing;
     /** @param {{ id: number, name: string }} person @param {import("./workload-cell.js").Cell} cell @param {string} week */
@@ -2935,5 +2935,5 @@ function zoneOf(w) {
 
 /** @param {string} day `YYYY-MM-DD` */
 function formatDay(day) {
-  return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeZone: "UTC" }).format(new Date(`${day}T00:00:00Z`));
+  return new Intl.DateTimeFormat(locale(), { dateStyle: "medium", timeZone: "UTC" }).format(new Date(`${day}T00:00:00Z`));
 }

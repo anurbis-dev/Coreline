@@ -1,12 +1,14 @@
-// Deck's window (ADR-0047, ADR-0049). Talks only to the preload bridge. Strings come from locales/en.json.
+// Deck's window (ADR-0047, ADR-0049). Talks only to the preload bridge. Strings come from locales/en.json (ru.json on a Russian system).
 // Sections: the project picker, the chosen project's software as a grid (installed and allowed here, plugins, live
 // connection state), connected programs (live), and start with the system (ADR-0052).
 // The window is destroyed when closed, so every open starts here from the main process's state.
 
-import { createTranslator } from "./i18n.js";
+import { createTranslator, messagesFor } from "./i18n.js";
 import en from "../locales/en.json" with { type: "json" };
+import ru from "../locales/ru.json" with { type: "json" };
 
-const t = createTranslator(/** @type {Record<string, string>} */ (en));
+// Electron sets navigator.languages from the system, like the main process's catalog (ADR-0115).
+const t = createTranslator(messagesFor(navigator.languages, { en, ru }));
 
 /** @typedef {{ id: number, display: string | null }} Project */
 /** @typedef {{ version: string | null, path: string, allowed: boolean }} Install */

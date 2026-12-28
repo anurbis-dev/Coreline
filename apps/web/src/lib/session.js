@@ -3,10 +3,12 @@
 import { ApiError, api } from "./api.js";
 import { store, versionsOf } from "./local-store.js";
 import { setStorageOwner } from "./personal-storage.js";
+import { adoptLanguage } from "../i18n/index.js";
 
 /**
  * @typedef {{ id: number, login: string, name: string, email: string | null, isAdmin: boolean,
- *   person: { type: string, id: number } | null, mustChangePassword?: boolean, kind?: "studio" | "client" }} User
+ *   person: { type: string, id: number } | null, mustChangePassword?: boolean, kind?: "studio" | "client",
+ *   language?: string | null }} User
  */
 
 /** @type {User | null} */
@@ -59,6 +61,8 @@ function setUser(user, mustChange = false, cacheEpoch = null, mustEnrol = false)
   if (user) void store.adopt(user.id, cacheEpoch);
   else void store.forget();
   if (changed) for (const fn of resets) fn();
+  // The user's language follows them across devices (ADR-0115); another one than the page's reloads once.
+  if (user) adoptLanguage(user.language);
 }
 
 /** Forgets the user after the server said the session is gone. */
@@ -136,6 +140,17 @@ export async function changePassword(currentPassword, newPassword, signOutOthers
   const result = await api("POST", "/auth/password", { ...(currentPassword !== null ? { currentPassword } : {}), newPassword, signOutOthers });
   await loadSession();
   return /** @type {{ ok: true, sessionsRevoked: number }} */ (result);
+}
+
+/**
+ * Stores the signed-in user's interface language on the server (ADR-0115): a language code, or null for the browser's.
+ * The page reloads when the language shown changes; resolves to whether it does.
+ * @param {string | null} language
+ */
+export async function changeLanguage(language) {
+  const { user } = await api("PUT", "/auth/language", { language });
+  if (current && user) current = { ...current, language: user.language };
+  return adoptLanguage(user?.language ?? null);
 }
 
 /** Set in this tab after signing out. */

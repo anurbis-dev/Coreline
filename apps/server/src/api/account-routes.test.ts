@@ -31,7 +31,7 @@ test("temporary passwords are four groups of four unambiguous characters", () =>
 });
 
 test("the journal diff of an account names only what changed", () => {
-  const u = { id: 1, login: "ann", name: "Ann", email: null, isAdmin: false, active: true, person: null, mustChangePassword: false, kind: "studio" as const };
+  const u = { id: 1, login: "ann", name: "Ann", email: null, isAdmin: false, active: true, person: null, mustChangePassword: false, kind: "studio" as const, language: null };
   assert.deepEqual(userDiff(u, { ...u, login: "anna", email: "a@b.c", person: { type: "person", id: 2 } }), {
     login: ["ann", "anna"],
     email: [null, "a@b.c"],
@@ -150,6 +150,28 @@ describe("account management", { skip: skipWithoutDb }, () => {
         const body = method === "PUT" ? { password: "long-enough-password" } : method === "POST" ? {} : undefined;
         assert.equal((await call(tokens.ann!, method, url, body)).status, 403, `${method} ${url}`);
       }
+    });
+
+    test("a user picks their own interface language; it is journaled and follows the account (ADR-0115)", async () => {
+      assert.equal((await call(tokens.bob!, "GET", "/api/auth/me")).body.user.language, null);
+      const set = await call(tokens.bob!, "PUT", "/api/auth/language", { language: "ru" });
+      assert.equal(set.status, 200);
+      assert.equal(set.body.user.language, "ru");
+      assert.equal((await call(tokens.bob!, "GET", "/api/auth/me")).body.user.language, "ru");
+      // A language the client has no translation for, or a malformed body, is refused.
+      assert.equal((await call(tokens.bob!, "PUT", "/api/auth/language", { language: "de" })).status, 400);
+      assert.equal((await call(tokens.bob!, "PUT", "/api/auth/language", {})).status, 400);
+      // The same value again writes nothing; null goes back to the browser's language.
+      await call(tokens.bob!, "PUT", "/api/auth/language", { language: "ru" });
+      assert.equal((await call(tokens.bob!, "PUT", "/api/auth/language", { language: null })).body.user.language, null);
+      const events = (await userEvents(ids.bob)).filter((e) => "language" in e.changes);
+      assert.deepEqual(
+        events.map((e) => [Number(e.actor_id), e.changes.language]),
+        [
+          [ids.bob, [null, "ru"]],
+          [ids.bob, ["ru", null]],
+        ],
+      );
     });
 
     test("login, name and email are editable and validated; renames are journaled", async () => {

@@ -32,3 +32,11 @@ test("every translation key used in the source is in en.json", () => {
 test("every status has a label", () => {
   for (const status of ["online", "connecting", "offline", "signedOut"]) assert.equal(typeof en[`status.${status}`], "string", status);
 });
+
+test("Russian has exactly English's keys and the same placeholders (ADR-0115)", () => {
+  const ru = JSON.parse(readFileSync(join(src, "locales", "ru.json"), "utf8"));
+  assert.deepEqual(Object.keys(ru).sort(), Object.keys(en).sort());
+  /** @param {string} text */
+  const names = (text) => [...text.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort();
+  for (const key of Object.keys(en)) assert.deepEqual(names(ru[key]), names(en[key]), key);
+});

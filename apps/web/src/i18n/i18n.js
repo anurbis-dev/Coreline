@@ -5,8 +5,8 @@
 /** @typedef {{ [name: string]: string | number }} Params */
 
 export const DEFAULT_LANGUAGE = "en";
-/** Languages that have a translation file. */
-export const LANGUAGES = ["en"];
+/** Languages that have a translation file, English first (ADR-0115); the same list as `UI_LANGUAGES` in the shared package. */
+export const LANGUAGES = ["en", "ru"];
 
 /**
  * The first preferred language with a translation file, matching "en-GB" to "en".
@@ -21,6 +21,35 @@ export function pickLanguage(preferred, available = LANGUAGES) {
     if (available.includes(base)) return base;
   }
   return DEFAULT_LANGUAGE;
+}
+
+/**
+ * The language to show (ADR-0115): the user's stored choice when it has a file, otherwise the browser's.
+ * @param {string | null | undefined} chosen
+ * @param {readonly string[]} preferred
+ * @param {readonly string[]} [available]
+ */
+export function resolveLanguage(chosen, preferred, available = LANGUAGES) {
+  return chosen && available.includes(chosen) ? chosen : pickLanguage(preferred, available);
+}
+
+/**
+ * The locale for dates, numbers and relative times in `language` (ADR-0115): the first preferred browser tag of that
+ * language, so its regional formats are kept ("en-GB" dates for English in Britain, "ru-RU" for Russian), else the
+ * language itself.
+ * @param {string} language
+ * @param {readonly string[]} preferred
+ */
+export function localeFor(language, preferred) {
+  for (const tag of preferred) {
+    if ((tag.toLowerCase().split("-")[0] ?? "") !== language) continue;
+    try {
+      return Intl.getCanonicalLocales(tag)[0] ?? language;
+    } catch {
+      // A malformed tag from the browser: try the next one.
+    }
+  }
+  return language;
 }
 
 /**
