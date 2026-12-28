@@ -157,7 +157,8 @@ export const LIST_CHOICES = 50;
 /**
  * The query for the lists "Add to a list" offers (ADR-0113): records of the list's type, in the project when the type
  * is project-scoped, matching the search text when there is one (the filter language's `search`, compiled and
- * permission-checked on the server like a grid's search box), newest changed first.
+ * permission-checked on the server like a grid's search box), newest changed first. A project-scoped type is offered
+ * only on a project's grid (`openAddToList` drops it elsewhere), so it always has a project here.
  * @param {EntityType} type
  * @param {number | null} projectId
  * @param {string} [text]

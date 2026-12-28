@@ -2,7 +2,7 @@
 // Names are kept in the browser's store (ADR-0057): after a reload they show at once and are checked once in the
 // background, so a renamed record corrects itself.
 
-import { api } from "./api.js";
+import { ApiError, api } from "./api.js";
 import { store } from "./local-store.js";
 import { onSessionChange } from "./session.js";
 
@@ -15,6 +15,12 @@ export const NAMES_EVENT = "names";
 class LinkNames extends EventTarget {
   /** @type {Map<string, string | null>} "type:id" → name; null while loading or when the record is not visible */
   names = new Map();
+  /**
+   * "type:id" of records the server did not return to this reader (a hidden record or type, or a deleted one): told
+   * apart from records shown as "#id" because their name is empty or the request failed (ADR-0113).
+   * @type {Set<string>}
+   */
+  hidden = new Set();
   /** @type {Map<string, Set<number>>} */
   queue = new Map();
   /** @type {Record<string, string | null>} display field per type */
@@ -76,6 +82,7 @@ class LinkNames extends EventTarget {
    */
   remember(type, id, name) {
     this.names.set(`${type}:${id}`, name);
+    this.hidden.delete(`${type}:${id}`);
     this.persist();
   }
 
@@ -100,10 +107,20 @@ class LinkNames extends EventTarget {
    */
   forgetTypes(types) {
     for (const key of [...this.names.keys()]) if (types.has(key.slice(0, key.indexOf(":")))) this.names.delete(key);
+    for (const key of [...this.hidden]) if (types.has(key.slice(0, key.indexOf(":")))) this.hidden.delete(key);
+  }
+
+  /**
+   * Whether the server answered that this reader may not see the record (not merely that its name is unknown).
+   * @param {{ type: string, id: number }} ref
+   */
+  isHidden(ref) {
+    return this.hidden.has(`${ref.type}:${ref.id}`);
   }
 
   clear() {
     this.names.clear();
+    this.hidden.clear();
     this.queue.clear();
     clearTimeout(this.persistTimer);
     this.persistTimer = undefined;
@@ -122,16 +139,20 @@ class LinkNames extends EventTarget {
           const generation = store.generation;
           /** @type {Map<number, string>} */
           const found = new Map();
+          /** @type {Set<number>} records the answer held, named or not */
+          const returned = new Set();
           let failed = false;
           try {
             const { records } = await api("POST", "/query", { type, filter: { field: "id", op: "in", value: chunk }, limit: chunk.length });
             for (const r of records) {
+              returned.add(r.id);
               const value = field ? r.fields[field] : null;
               if (value !== null && value !== undefined && value !== "") found.set(r.id, String(value));
             }
-          } catch {
-            // The type is hidden from this user, or the server is unreachable (a stored name then stays).
-            failed = true;
+          } catch (e) {
+            // The type is hidden from this user (the server says it does not know it): none of these records is
+            // visible. Otherwise the server is unreachable, and a stored name stays.
+            if (!(e instanceof ApiError && [400, 403, 404].includes(e.status))) failed = true;
           }
           // Asked before this person's access changed: the answer is not kept.
           if (generation !== store.generation) continue;
@@ -140,6 +161,8 @@ class LinkNames extends EventTarget {
             const key = `${type}:${id}`;
             const held = this.names.get(key);
             this.names.set(key, found.get(id) ?? (failed && held ? held : `#${id}`));
+            if (!failed && !returned.has(id)) this.hidden.add(key);
+            else if (!failed) this.hidden.delete(key);
           }
         }
       }),

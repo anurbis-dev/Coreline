@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { cellLinks, frameAt, insertAt, parentsOf, takeCountQuery } from "./screen-context.js";
+import { cellLinks, frameAt, insertAt, parentsOf, takeCountQuery, visibleCountQueries } from "./screen-context.js";
 
 const template = JSON.parse(readFileSync(new URL("../../../../templates/production-schema.json", import.meta.url), "utf8"));
 const schema = /** @type {any} */ ({
@@ -76,14 +76,26 @@ test("a frame tag goes in at the caret with spaces around it", () => {
   assert.deepEqual(insertAt("ab", 9, 9, "f1"), { value: "ab f1 ", caret: 6 });
 });
 
-test("a list cell never shows or counts links the reader may not see", () => {
-  const items = [1, 2, 3, 4, 5].map((id) => ({ type: "version", id }));
-  /** @type {Record<number, string | undefined>} */
-  const names = { 1: "v1", 2: "#2", 3: undefined, 4: "v4", 5: "v5" };
-  const nameOf = (/** @type {{ id: number }} */ r) => names[r.id];
-  assert.deepEqual(cellLinks(items, nameOf, 2), { shown: [items[0], items[2]], more: 2 });
-  assert.deepEqual(cellLinks(items, nameOf, 10), { shown: [items[0], items[2], items[3], items[4]], more: 0 });
-  assert.deepEqual(cellLinks([], nameOf, 3), { shown: [], more: 0 });
-  // A record really named "#2" on another id is shown.
-  assert.deepEqual(cellLinks([{ type: "version", id: 7 }], () => "#2", 3).shown.length, 1);
+test("a list cell never shows links the reader may not see, and asks only about the ones it shows", () => {
+  const items = [1, 2, 3, 4, 5, 6].map((id) => ({ type: "version", id }));
+  const hidden = new Set([2, 4]);
+  /** @type {number[]} */
+  const asked = [];
+  const isHidden = (/** @type {{ id: number }} */ r) => {
+    asked.push(r.id);
+    return hidden.has(r.id);
+  };
+  assert.deepEqual(cellLinks(items, isHidden, 2), { shown: [items[0], items[2]], rest: items.slice(3) });
+  assert.deepEqual(asked, [1, 2, 3]);
+  assert.deepEqual(cellLinks(items, () => false, 10), { shown: items, rest: [] });
+  assert.deepEqual(cellLinks(items, () => true, 3), { shown: [], rest: [] });
+  assert.deepEqual(cellLinks([], isHidden, 3), { shown: [], rest: [] });
+});
+
+test("the rest of a list is counted on the server, once per linked type", () => {
+  assert.deepEqual(visibleCountQueries([{ type: "version", id: 4 }, { type: "shot", id: 1 }, { type: "version", id: 7 }, { type: "version", id: 4 }]), [
+    { type: "version", filter: { field: "id", op: "in", value: [4, 7] } },
+    { type: "shot", filter: { field: "id", op: "in", value: [1] } },
+  ]);
+  assert.deepEqual(visibleCountQueries([]), []);
 });

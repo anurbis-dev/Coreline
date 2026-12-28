@@ -1507,6 +1507,7 @@
   "listOrder.down": "Move down",
   "listOrder.remove": "Remove from the list",
   "listCell.more": "+{count} more",
+  "listCell.moreCounting": "More…",
   "screen.play": "Play",
   "screen.playTitle": "Play {field} one after another, with their reviews",
   "screen.prev": "Previous",

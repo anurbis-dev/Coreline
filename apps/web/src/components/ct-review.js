@@ -21,7 +21,7 @@ import { saveField } from "../lib/save.js";
 import { fieldView } from "../ui/fields.js";
 import { compareAnnotatorHooks, compareAnnotating, compareAsset, nearby, noteCompare, olderQuery, partnerCandidates, sessionOf, siblingsQuery } from "../lib/review-compare.js";
 import { itemsOf, mediaFieldOf, parseRef, sameRef, screenHref, stepFrom } from "../lib/playlists.js";
-import { frameAt, isHiddenName, parentsOf, takeCountQuery } from "../lib/screen-context.js";
+import { frameAt, parentsOf, takeCountQuery } from "../lib/screen-context.js";
 import { recordHref } from "../lib/record-paths.js";
 import { createReview3d, pickMainModel } from "../lib/review-3d.js";
 import { createCorelineStore, extOf, isReviewFile, mediaKind, parseAssetId, reviewAssetId } from "../lib/review-store.js";
@@ -1159,7 +1159,7 @@ export class CtReview extends HTMLElement {
       typeLabel: info?.typeLabel ?? "",
       thumb: sc.thumbs.get(at.id)?.url ?? "",
       // A parent the reader may not see is not named.
-      parents: (info?.parents ?? []).map((p) => ({ ...p, name: links.name(p.ref) })).filter((p) => !isHiddenName(p.name, p.ref)).map((p) => ({ field: p.field, name: p.name ?? "…", href: p.href })),
+      parents: (info?.parents ?? []).map((p) => ({ field: p.field, name: links.name(p.ref) ?? "…", href: p.href, ref: p.ref })).filter((p) => !links.isHidden(p.ref)).map(({ ref: _, ...p }) => p),
       take: info?.take ?? null,
       position: i >= 0 ? t("screen.position", { n: i + 1, count: sc.items.length }) : "",
     });

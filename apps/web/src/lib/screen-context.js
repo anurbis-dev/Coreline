@@ -93,22 +93,37 @@ export function insertAt(text, start, end, insert) {
 }
 
 /**
- * Which links of a list a compact cell shows: up to `max` of the ones the reader may see, in order, and how many more
- * there are. A link whose name came back hidden (`#id`: the reader may not see that record, lib/links.js) is never
- * shown or counted; one whose name is not known yet (undefined) is shown as loading.
+ * Which links of a list a compact cell shows: the first `max` the reader may see, in order, and the links after them,
+ * which the cell counts without naming. Only links up to the last one shown are asked about, so a long list does not
+ * load every name. A link the server said the reader may not see is skipped; one not known yet is shown as loading.
  * @param {Ref[]} items
- * @param {(ref: Ref) => string | undefined} nameOf
+ * @param {(ref: Ref) => boolean} isHidden
  * @param {number} max
- * @returns {{ shown: Ref[], more: number }}
+ * @returns {{ shown: Ref[], rest: Ref[] }}
  */
-export function cellLinks(items, nameOf, max) {
-  const visible = items.filter((ref) => !isHiddenName(nameOf(ref), ref));
-  return { shown: visible.slice(0, max), more: Math.max(0, visible.length - max) };
+export function cellLinks(items, isHidden, max) {
+  /** @type {Ref[]} */
+  const shown = [];
+  let i = 0;
+  for (; i < items.length && shown.length < max; i++) {
+    const ref = /** @type {Ref} */ (items[i]);
+    if (!isHidden(ref)) shown.push(ref);
+  }
+  return { shown, rest: items.slice(i) };
 }
 
 /**
- * Whether a link name is the one lib/links.js gives a record the reader may not see.
- * @param {string | undefined} name
- * @param {Ref} ref
+ * The count queries for how many of some links the reader may see, one per linked type.
+ * @param {Ref[]} refs
+ * @returns {{ type: string, filter: unknown }[]}
  */
-export const isHiddenName = (name, ref) => name === `#${ref.id}`;
+export function visibleCountQueries(refs) {
+  /** @type {Map<string, number[]>} */
+  const byType = new Map();
+  for (const r of refs) {
+    const ids = byType.get(r.type) ?? [];
+    ids.push(r.id);
+    byType.set(r.type, ids);
+  }
+  return [...byType].map(([type, ids]) => ({ type, filter: { field: "id", op: "in", value: [...new Set(ids)] } }));
+}

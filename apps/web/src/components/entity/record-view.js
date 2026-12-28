@@ -5,7 +5,7 @@ import { byLabel } from "../../lib/automation.js";
 import { hasHistory, historyButton } from "../field-history.js";
 import { isScreenable, itemsOf, screenHref } from "../../lib/playlists.js";
 import { openListOrder } from "./list-order.js";
-import { cellLinks } from "../../lib/screen-context.js";
+import { cellLinks, visibleCountQueries } from "../../lib/screen-context.js";
 import { t } from "../../i18n/index.js";
 import { ApiError, api, errorMessageKey } from "../../lib/api.js";
 import { h, render } from "../../lib/dom.js";
@@ -71,6 +71,8 @@ const LIST_CELL_MAX = 12;
 export class CtRecordView extends HTMLElement {
   /** @type {RecordProps | null} */
   props = null;
+  /** How many of a list field's links past the shown ones the reader may see, by those links (ADR-0113). @type {Map<string, number | null>} */
+  listCounts = new Map();
   /** @type {LiveView | null} */
   view = null;
   /** @type {LiveView | null} */
@@ -1199,21 +1201,54 @@ export class CtRecordView extends HTMLElement {
     const schema = /** @type {RecordProps} */ (this.props).schema;
     const items = itemsOf(record.fields[field.key]);
     if (!items.length) return "";
-    const { shown, more } = cellLinks(items, (ref) => links.name(ref), LIST_CELL_MAX);
-    if (!shown.length) return "";
+    // Asking for a name loads it; the server's answer says whether the reader may see the record.
+    const { shown, rest } = cellLinks(items, (ref) => (links.name(ref), links.isHidden(ref)), LIST_CELL_MAX);
+    if (!shown.length && !rest.length) return "";
+    const more = rest.length ? this.visibleCount(rest) : 0;
     return h(
       "span",
       { class: "ct-record__list-cell" },
       h("span", { class: "ct-field__links ct-record__list-links" }, shown.map((ref) => h("a", { class: "ct-link", href: recordHref(schema, ref, ctx.projectId ?? record.projectId) }, links.name(ref) ?? "…"))),
-      // Outside the scrolled links, so it is always on screen.
-      more
+      // Outside the scrolled links, so it is always on screen. While the rest is counted it says "More" without a
+      // number, so a count of links the reader may not see is never shown.
+      more !== 0
         ? h(
             "button",
             { type: "button", class: "ct-link-button ct-record__list-more", title: t("listOrder.title", { field: field.label }), onclick: () => openListOrder({ schema, record, field, editable }) },
-            t("listCell.more", { count: more }),
+            more === null ? t("listCell.moreCounting") : t("listCell.more", { count: more }),
           )
         : null,
     );
+  }
+
+  /**
+   * How many of these links the reader may see, counted on the server (null while counting, or when it could not be
+   * counted); the record page redraws when the count arrives.
+   * @param {{ type: string, id: number }[]} refs
+   * @returns {number | null}
+   */
+  visibleCount(refs) {
+    const key = refs.map((r) => `${r.type}:${r.id}`).join(",");
+    const known = this.listCounts.get(key);
+    if (known !== undefined) return known;
+    this.listCounts.set(key, null);
+    void Promise.all(
+      visibleCountQueries(refs).map((q) =>
+        api("POST", "/count", q).then(
+          (r) => Number(r?.count) || 0,
+          // A type the reader may not see at all: none of its links count.
+          (e) => (e instanceof ApiError && [400, 403, 404].includes(e.status) ? 0 : Promise.reject(e)),
+        ),
+      ),
+    ).then(
+      (counts) => {
+        this.listCounts.set(key, counts.reduce((a, b) => a + b, 0));
+        this.onChange();
+      },
+      // Not counted: the button stays "More", and opens the whole list.
+      () => {},
+    );
+    return null;
   }
 
   /**

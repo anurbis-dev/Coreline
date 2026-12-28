@@ -38,13 +38,18 @@ export async function openAddToList(o) {
   let filling = 0;
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   let searchTimer;
-  const fill = async (/** @type {number} */ index) => {
+  /**
+   * Reads the lists to offer. `keep`: the same list type is read again (a search), so the list picked stays picked if
+   * it is among the results; another list type starts from its own lists.
+   * @param {number} index
+   * @param {boolean} keep
+   */
+  const fill = async (index, keep) => {
     clearTimeout(searchTimer);
     const mine = ++filling;
     const { type } = /** @type {typeof choices[number]} */ (choices[index]);
     const text = search.value.trim();
-    // The choice made stays picked while the lists are read again, if it is still among them.
-    const kept = target.value;
+    const kept = keep ? target.value : NEW;
     target.setAttribute("aria-busy", "true");
     found.textContent = text ? t("addToList.searching") : "";
     try {
@@ -57,8 +62,8 @@ export async function openAddToList(o) {
         h("option", { value: NEW }, t("addToList.new", { type: type.label })),
         ...rows.map((r) => h("option", { value: String(r.id) }, String((display ? r.fields[display] : null) ?? `${type.label} ${r.id}`))),
       );
-      // A search picks its best match; without one, the choice made stays (else a new list).
-      const pick = text ? (rows[0] ? String(rows[0].id) : NEW) : rows.some((r) => String(r.id) === kept) ? kept : NEW;
+      // The list picked stays when it is among the results; otherwise a search picks its newest changed match.
+      const pick = kept !== NEW && rows.some((r) => String(r.id) === kept) ? kept : text && rows[0] ? String(rows[0].id) : NEW;
       target.value = pick;
       found.textContent = text ? (rows.length ? t("addToList.found", { count: rows.length }) : t("addToList.noMatch", { type: type.labelPlural ?? type.label })) : "";
     } catch {
@@ -76,21 +81,23 @@ export async function openAddToList(o) {
   target.addEventListener("change", () => (nameRow.hidden = target.value !== NEW));
   const list = h(
     "select",
-    { class: "ct-input", id: "ct-form-list", onchange: () => void fill(Number(list.value)) },
+    { class: "ct-input", id: "ct-form-list", onchange: () => void fill(Number(list.value), false) },
     choices.map((c, i) => h("option", { value: String(i) }, `${c.type.label} · ${c.field.label}`)),
   );
   const current = () => Number(choices.length > 1 ? list.value : 0);
   search.addEventListener("input", () => {
     clearTimeout(searchTimer);
-    searchTimer = setTimeout(() => void fill(current()), SEARCH_MS);
+    // Busy from the first key: Add waits for the lists this text finds, not the ones on screen.
+    target.setAttribute("aria-busy", "true");
+    searchTimer = setTimeout(() => void fill(current(), true), SEARCH_MS);
   });
   // Enter searches at once; it does not send the form with a half-read list.
   search.addEventListener("keydown", (e) => {
     if (e.key !== "Enter") return;
     e.preventDefault();
-    void fill(current());
+    void fill(current(), true);
   });
-  await fill(0);
+  await fill(0, false);
 
   await openForm({
     title: t("addToList.title"),
