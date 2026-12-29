@@ -12,7 +12,7 @@ Write ADR-0032 before code (`docs/decisions/`, from `0000-template.md`). Branch:
 
 ## What "the same" means
 
-Every host implements the same six actions. Labels are the same English strings.
+Every host implements the same six actions. Labels are the same strings, in English or Russian (ADR-0121).
 
 1. **Tasks** — list `GET /views/my_tasks` (name, status, due).
 2. **Use this task** — remember `(type, id)` for this machine. On launch from the agent, `CUETRACK_*` env wins once, then the saved choice.

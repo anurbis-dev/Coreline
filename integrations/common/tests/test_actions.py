@@ -114,7 +114,7 @@ class ActionsTest(unittest.TestCase):
         self.assertEqual(agent.seen[0][:2], ("GET", "/views/my_tasks"))
         self.assertTrue(result["ok"])
         self.assertEqual(result["code"], "tasks.listed")
-        self.assertEqual(result["message"], "1 tasks")
+        self.assertEqual(result["message"], "1 task")
         self.assertIsNone(result["path"])
         self.assertEqual(result["tasks"], [{
             "type": "task",
@@ -263,7 +263,7 @@ class ActionsTest(unittest.TestCase):
 
     def test_hand_in_writes_the_field_status_choices_returned(self):
         def respond(method, path, body):
-            if path == "/meta/task":
+            if path == "/meta/task?language=en":
                 return 200, {"key": "task", "fields": [
                     {"key": "name", "label": "Name", "type": "text"},
                     {"key": "task_state", "label": "State", "type": "status", "statuses": [{"key": "picked_custom", "label": "Done", "color": "#0f0"}]},
@@ -304,7 +304,7 @@ class ActionsTest(unittest.TestCase):
             {"key": "old", "label": "Retired", "color": "#111111"},
         ]
         def respond(method, path, body):
-            self.assertEqual((method, path), ("GET", "/meta/task"))
+            self.assertEqual((method, path), ("GET", "/meta/task?language=en"))
             return 200, {"key": "task", "fields": [
                 {"key": "name", "label": "Name", "type": "text"},
                 {"key": "review", "label": "Review", "type": "status", "statuses": [{"key": "no", "label": "No", "color": "#000"}]},
@@ -339,7 +339,7 @@ class ActionsTest(unittest.TestCase):
     def test_active_task_shows_the_used_task_and_its_statuses(self):
         statuses = [{"key": "ip", "label": "In progress", "color": "#39f"}]
         def respond(method, path, body):
-            self.assertEqual(path, "/meta/task")
+            self.assertEqual(path, "/meta/task?language=en")
             return 200, {"key": "task", "fields": [{"key": "status", "type": "status", "statuses": statuses}]}
         agent = self._agent(respond)
         client = agent.client()

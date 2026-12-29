@@ -21,7 +21,7 @@ import { AgentCache } from "./cache.ts";
 import { Sync } from "./sync.ts";
 import type { ApiCall } from "@coreline/shared/node";
 import { WebSocketServer } from "ws";
-import { acceptLanguageHeader, defaultViews, LEGACY_TOKEN_HEADER, serverCaller, ServerError, startLocalApi, TOKEN_HEADER } from "./local-api.ts";
+import { acceptLanguageHeader, defaultViews, LANGUAGE_TTL_MS, LEGACY_TOKEN_HEADER, serverCaller, ServerError, startLocalApi, TOKEN_HEADER } from "./local-api.ts";
 import { PipelineService } from "../../server/src/pipeline/pipeline.ts";
 import { keyIdentity, userDataDir, userIdentity } from "./data-dir.ts";
 
@@ -34,6 +34,8 @@ describe("agent spike", { skip: skipWithoutDb }, () => {
   let apiKey = "";
   let dir = "";
   let personId = 0;
+  let userId = 0;
+  let auth!: AuthService;
   const P = { type: "project", id: 1 };
   const LOCAL_TOKEN = "local-test-token";
   const views = () => [{ name: "my_tasks", type: "task", filter: { field: "assignees", op: "contains", value: { me: true } }, sort: [{ field: "name" as const }] }];
@@ -68,9 +70,10 @@ describe("agent spike", { skip: skipWithoutDb }, () => {
     }));
     await write(ops);
 
-    const auth = new AuthService(db.pool);
+    auth = new AuthService(db.pool);
     const perms = new PermissionService(db.pool);
     const user = await auth.createUser({ login: "artist", name: "Artist", person: { type: "person", id: personId } });
+    userId = user.id;
     await meta.createEntityType(null, { key: "publish", label: "Publish" });
     for (const [key, type] of [["path", "text"], ["template", "text"], ["version_number", "number"]] as const) await meta.createField(null, "publish", { key, label: key, type, filterable: true });
     await meta.createField(null, "publish", { key: "task", label: "Task", type: "entity", settings: { targets: ["task"] } });
@@ -404,6 +407,59 @@ describe("agent spike", { skip: skipWithoutDb }, () => {
     } finally {
       await api.close();
       await sync.stop();
+      cache.close();
+    }
+  });
+
+  test("serves the account language and panel fields in the asked language (ADR-0121)", async () => {
+    const cache = new AgentCache(join(dir, "language.sqlite"));
+    const sync = new Sync({ server, token: apiKey, views: views(), cache });
+    const meta = new MetaService(db.pool);
+    await meta.createStatusList(null, {
+      key: "review_status",
+      label: "Review status",
+      statuses: [{ key: "wip", label: "In progress", color: "#3399ff", names: { ru: "В работе" } }],
+    });
+    await meta.createField(null, "task", { key: "review", label: "Review", names: { ru: "Проверка" }, type: "status", settings: { statusList: "review_status" } });
+    const review = (body: { fields?: Array<{ key: string }> }) => body.fields?.find((f) => f.key === "review") as any;
+    const asked: string[] = [];
+    let offline = false;
+    const call: ApiCall = async (method, path, body) => {
+      asked.push(path);
+      if (offline) throw new TypeError("fetch failed");
+      return serverCaller(server, apiKey)(method, path, body);
+    };
+    let now = 1_000_000;
+    const api = await startLocalApi({ cache, sync, port: 0, token: LOCAL_TOKEN, call, now: () => now, contextPath: join(dir, "language-context.json") });
+    const base = `http://127.0.0.1:${(api.server.address() as AddressInfo).port}`;
+    const get = async (path: string) => {
+      const r = await fetch(`${base}${path}`, { headers: { [TOKEN_HEADER]: LOCAL_TOKEN } });
+      return { status: r.status, body: (await r.json()) as any };
+    };
+    try {
+      assert.deepEqual(await get("/language"), { status: 200, body: { language: null } });
+      await auth.setLanguage(userId, "ru");
+      assert.deepEqual((await get("/language")).body, { language: null }, "kept for a while");
+      now += LANGUAGE_TTL_MS;
+      assert.deepEqual((await get("/language")).body, { language: "ru" });
+      assert.equal(asked.filter((p) => p === "/api/auth/me").length, 2);
+      offline = true;
+      now += LANGUAGE_TTL_MS;
+      assert.deepEqual(await get("/language"), { status: 200, body: { language: "ru" } }, "offline: the last answer");
+      offline = false;
+
+      const russian = await get("/meta/task?language=ru");
+      assert.equal(russian.status, 200);
+      assert.deepEqual(review(russian.body), { key: "review", label: "Проверка", type: "status", statuses: [{ key: "wip", label: "В работе", color: "#3399ff" }] });
+      const english = await get("/meta/task?language=en");
+      assert.equal(review(english.body).statuses[0].label, "In progress");
+      assert.equal(review((await get("/meta/task")).body).label, "Проверка", "no language: the account's, on the server");
+      await get("/meta/task?language=ru");
+      assert.deepEqual(asked.filter((p) => p.startsWith("/api/schema")), ["/api/schema?language=ru", "/api/schema?language=en", "/api/schema"], "one read per language");
+      assert.equal((await get("/meta/task?language=xx")).status, 400);
+    } finally {
+      await auth.setLanguage(userId, null);
+      await api.close();
       cache.close();
     }
   });
@@ -841,6 +897,8 @@ describe("the account language (ADR-0120)", () => {
       assert.equal(headers[0], "ru-RU,en-US");
       assert.deepEqual(await (await fetch(`${base}/meta/shot`, { headers: auth })).json(), { key: "shot", label: "Shot", fields: [] });
       assert.deepEqual(heard, [], "the first hello is no change");
+      const language = async () => ((await (await fetch(`${base}/language`, { headers: auth })).json()) as { language: string | null }).language;
+      assert.equal(await language(), null, "from the socket's hello (ADR-0121)");
 
       socket!.send(JSON.stringify({ t: "language", language: "ru" }));
       await until(() => heard.length > 0);
@@ -849,6 +907,7 @@ describe("the account language (ADR-0120)", () => {
       await until(() => streamed.includes("event: schema"));
       assert.match(streamed, /event: schema\ndata: \{"language":"ru"\}/);
       assert.equal(((await (await fetch(`${base}/meta/shot`, { headers: auth })).json()) as { label: string }).label, "Шот", "the schema copy was dropped");
+      assert.equal(await language(), "ru", "pushed by the socket, no server read");
       assert.equal(schemaGets, 2);
 
       // A reconnect whose hello says the same language changes nothing.

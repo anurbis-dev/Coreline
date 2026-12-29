@@ -1,5 +1,5 @@
 import { AgentClient, discover, Presence } from "./client.js";
-import { Selection, activeTask, corelineState, handIn, listTasks, openTask, publish, saveVersion, useTask, LINK_TYPES, PUBLISH_TEMPLATE, WORK_TEMPLATE } from "./actions.js";
+import { Selection, activeTask, chooseLanguage, corelineState, handIn, listTasks, openTask, publish, saveVersion, useTask, LINK_TYPES, PUBLISH_TEMPLATE, WORK_TEMPLATE } from "./actions.js";
 import { localize, text } from "./strings.js";
 
 const activeEl = document.getElementById("active");
@@ -42,6 +42,15 @@ function uxpRequire(name) {
     throw new Error(text("error.api_missing", { what: "require()", app: "Photoshop UXP" }));
   }
   return req(name);
+}
+
+/** The host's interface language from UXP ("ru_RU"), or null (ADR-0121). */
+function hostLocale() {
+  try {
+    return uxpRequire("uxp").host.uiLocale || null;
+  } catch {
+    return null;
+  }
 }
 
 /** The host's version from UXP, or null. */
@@ -211,6 +220,9 @@ async function run(fn) {
 async function refresh() {
   const found = await discover();
   client = new AgentClient({ url: found.url, token: found.token });
+  // The account's language, else the host's (ADR-0121); the panel is drawn again in it.
+  await chooseLanguage(client, hostLocale());
+  localize(document);
   const result = await reloadTasks();
   const active = await showActive();
   const lines = [result.message];

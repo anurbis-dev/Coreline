@@ -212,9 +212,16 @@ class AgentClient:
         body = {"type": entity_type, "id": int(record_id), "version": int(version), "fields": fields}
         return self._json("/update", method="POST", body=body)
 
-    def meta(self, entity_type):
-        """Panel fields for one entity type (GET /meta/:type)."""
-        return self._json("/meta/%s" % urllib.parse.quote(str(entity_type), safe=""))
+    def meta(self, entity_type, language=None):
+        """Panel fields for one entity type (GET /meta/:type), with names in `language` when given (ADR-0121)."""
+        path = "/meta/%s" % urllib.parse.quote(str(entity_type), safe="")
+        if language:
+            path += "?language=%s" % urllib.parse.quote(str(language), safe="")
+        return self._json(path)
+
+    def language(self):
+        """The Coreline account's interface language: {"language": "en" | "ru" | None} (GET /language, ADR-0121)."""
+        return self._json("/language")
 
     def context(self):
         """Active task from the agent, or {"type": null, "id": null}. Does not read the environment."""
