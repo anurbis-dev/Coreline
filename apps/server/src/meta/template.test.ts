@@ -42,7 +42,7 @@ describe("production schema template", { skip: skipWithoutDb }, () => {
     assert.deepEqual(plan.conflicts, []);
     assert.ok(plan.entityTypes.includes("shot") && plan.entityTypes.includes("task"));
     const again = (await planImport(db.pool, doc)).plan;
-    assert.deepEqual(again, { statusLists: [], entityTypes: [], fields: [], conflicts: [] });
+    assert.deepEqual(again, { statusLists: [], entityTypes: [], fields: [], conflicts: [], names: [] });
     const task = (await new MetaService(db.pool).load()).types.get("task")!;
     assert.equal(task.fields.get("status")!.def.type, "status");
     // ShotGrid-like defaults (ADR-0030).
@@ -104,6 +104,25 @@ describe("production schema template", { skip: skipWithoutDb }, () => {
     }
   });
 
+  test("every type, field, choice, status list and status has a Russian name (ADR-0119)", async () => {
+    const doc = await readTemplate();
+    const missing: string[] = [];
+    for (const l of doc.statusLists) {
+      if (!l.names?.ru) missing.push(`status list ${l.key}`);
+      for (const st of l.statuses) if (!st.names?.ru) missing.push(`status ${l.key}.${st.key}`);
+    }
+    for (const t of doc.entityTypes) {
+      if (!t.names?.ru || !t.pluralNames?.ru) missing.push(`type ${t.key}`);
+      for (const f of t.fields) {
+        if (!f.names?.ru) missing.push(`field ${t.key}.${f.key}`);
+        for (const c of (f.settings.values as Array<{ key: string; names?: { ru?: string } }> | undefined) ?? []) if (!c.names?.ru) missing.push(`choice ${t.key}.${f.key}.${c.key}`);
+      }
+    }
+    assert.deepEqual(missing, []);
+    const ru = (await new MetaService(db.pool).load()).types.get("shot")!;
+    assert.deepEqual([ru.names, ru.pluralNames], [{ ru: "Шот" }, { ru: "Шоты" }]);
+  });
+
   test("departments are records people link to (ADR-0044)", async () => {
     const schema = await exportSchema(db.pool);
     const department = schema.entityTypes.find((t) => t.key === "department")!;
@@ -126,6 +145,8 @@ describe("production schema template", { skip: skipWithoutDb }, () => {
     assert.deepEqual(plan.entityTypes, ADDED_TYPES);
     const newTypeFields = doc.entityTypes.filter((t) => ADDED_TYPES.includes(t.key)).flatMap((t) => t.fields.map((f) => `${t.key}.${f.key}`));
     assert.deepEqual([...plan.fields].sort(), [...ADDED_FIELDS, ...newTypeFields].sort());
+    // Russian names (ADR-0119) come to the old items as additions only; the new ones are created with theirs.
+    assert.ok(plan.names.includes("type shot") && plan.names.includes("status task_status.wtg") && plan.names.includes("choice task.priority.low"), plan.names.join(", "));
 
     // The upgraded server ends up with the same schema (settings included), in the same field order, as a fresh one.
     const upgradedShape = await shape(upgraded);

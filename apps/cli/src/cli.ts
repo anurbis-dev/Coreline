@@ -54,9 +54,12 @@ My account   me [account] | me sessions | me revoke-sessions [--session ID]   (A
              me password [--keep-sessions]   (stdin: the current password, then the new one, one per line; just the new one if there is none)
              me language [en|ru|auto]   (ADR-0115: the web client's language for you; auto follows the browser; no argument prints it)
 API keys     keys list | keys create NAME [--expires ISO] | keys revoke ID
-Schema       schema show | schema export [--out FILE] | schema import FILE [--dry-run]
+Schema       schema show [--language en|ru|primary] | schema export [--out FILE] | schema import FILE [--dry-run]
              schema add-status-list KEY --label L --statuses wtg:Waiting,ip:In progress
              schema add-type KEY --label L [--plural P] [--global] [--no-thumbnail]
+             --name LANG=TEXT (repeatable; add-type|update-type|add-field|update-field|add-status-list|update-status-list) and
+                  --plural-name LANG=TEXT (types): names per language (ADR-0119); an empty TEXT removes one on update
+             schema names TYPE[.FIELD[.CHOICE]] | status-list:LIST[.STATUS] [LANG=TEXT...] [--plural]   (without pairs: shows them)
              schema add-field TYPE KEY --label L --type T [--required] [--filterable] [--settings JSON] [--default VALUE] [--project-default true|false]
              schema add-field TYPE KEY --label L --query '{"type":"task","via":"entity","op":"count"}'   (query field, ADR-0070: computed, type derived)
              schema add-field TYPE KEY --label L --formula 'bid - logged' [--type T] [--decimals N]   (formula field, ADR-0093; type: the first its result allows)
@@ -909,6 +912,92 @@ async function keys(rest: string[], io: Io): Promise<unknown> {
   throw new CliError(EXIT.usage, "keys list | create NAME | revoke ID");
 }
 
+/**
+ * LANG=TEXT pairs as a names map (ADR-0119). On an update (`patch`) an empty TEXT removes the language (null); on a
+ * create it is refused. The server checks the languages.
+ */
+export function namePairs(pairs: readonly string[], patch: boolean, flag: string): Record<string, string | null> {
+  const out: Record<string, string | null> = {};
+  for (const pair of pairs) {
+    const at = pair.indexOf("=");
+    const language = at > 0 ? pair.slice(0, at).trim() : "";
+    if (!/^[a-z]{2,3}$/.test(language)) throw new CliError(EXIT.usage, `${flag} expects LANG=TEXT (for example ru=Шот), got "${pair}"`);
+    const text = pair.slice(at + 1).trim();
+    if (!text && !patch) throw new CliError(EXIT.usage, `${flag} ${language}= is empty: give the name`);
+    out[language] = text || null;
+  }
+  return out;
+}
+
+type StoredChoice = { key: string; label: string; color?: string; hidden?: boolean; names?: Record<string, string> };
+
+/**
+ * `schema names TARGET [LANG=TEXT...] [--plural]` (ADR-0119): shows or changes the names of a type, field, choice,
+ * status list or status. Choices and statuses are saved as their whole list, read as stored first.
+ */
+async function schemaNames(api: Awaited<ReturnType<typeof client>>, args: string[]): Promise<unknown> {
+  const { values, positionals } = parse(args, { plural: { type: "boolean" } });
+  const usage = "schema names TYPE[.FIELD[.CHOICE]] | status-list:LIST[.STATUS] [LANG=TEXT...] [--plural]";
+  const [target, ...pairs] = positionals;
+  if (!target) throw new CliError(EXIT.usage, `usage: coreline ${usage}`);
+  const patch = pairs.length ? namePairs(pairs, true, "LANG=TEXT") : null;
+  const schema = (await api.call("GET", "/api/schema?language=primary")) as {
+    entityTypes: Array<{ key: string; label: string; labelPlural: string; names?: Record<string, string>; pluralNames?: Record<string, string>; fields: Array<{ key: string; label: string; type: string; computed?: boolean; names?: Record<string, string>; settings?: { values?: StoredChoice[] } }> }>;
+    statusLists: Record<string, { label: string; names?: Record<string, string>; statuses: StoredChoice[] }>;
+  };
+  const merged = (before: Record<string, string> | undefined) => {
+    const out: Record<string, string> = { ...before };
+    for (const [k, v] of Object.entries(patch ?? {})) if (v === null) delete out[k];
+    else out[k] = v;
+    return out;
+  };
+  const shown = (label: string, names: Record<string, string> | undefined) => ({ label, names: names ?? {} });
+  if (target.startsWith("status-list:")) {
+    const [listKey = "", statusKey, ...extra] = target.slice("status-list:".length).split(".");
+    const list = schema.statusLists[listKey];
+    if (!list || extra.length) throw new CliError(EXIT.usage, `unknown status list "${listKey}" (${usage})`);
+    if (statusKey === undefined) {
+      if (!patch) return shown(list.label, list.names);
+      await api.call("PATCH", `/api/schema/status-lists/${enc(listKey)}`, { names: patch });
+      return shown(list.label, merged(list.names));
+    }
+    const status = list.statuses.find((x) => x.key === statusKey);
+    if (!status) throw new CliError(EXIT.usage, `unknown status "${statusKey}" of ${listKey}`);
+    if (!patch) return shown(status.label, status.names);
+    await api.call("PATCH", `/api/schema/status-lists/${enc(listKey)}`, { statuses: list.statuses.map((x) => (x.key === statusKey ? withChoiceNames(x, merged(x.names)) : x)) });
+    return shown(status.label, merged(status.names));
+  }
+  const [typeKey = "", fieldKey, choiceKey, ...extra] = target.split(".");
+  const type = schema.entityTypes.find((x) => x.key === typeKey);
+  if (!type || extra.length) throw new CliError(EXIT.usage, `unknown entity type "${typeKey}" (${usage})`);
+  if (fieldKey === undefined) {
+    const [label, names, key] = values.plural ? [type.labelPlural, type.pluralNames, "pluralNames"] : [type.label, type.names, "names"];
+    if (!patch) return shown(label, names);
+    await api.call("PATCH", `/api/schema/entity-types/${enc(typeKey)}`, { [key]: patch });
+    return shown(label, merged(names));
+  }
+  const field = type.fields.find((x) => x.key === fieldKey);
+  if (!field) throw new CliError(EXIT.usage, `unknown field "${fieldKey}" of ${typeKey}`);
+  if (choiceKey === undefined) {
+    if (!patch) return shown(field.label, field.names);
+    await api.call("PATCH", `/api/schema/entity-types/${enc(typeKey)}/fields/${enc(fieldKey)}`, { names: patch });
+    return shown(field.label, merged(field.names));
+  }
+  const choices = field.settings?.values ?? [];
+  const choice = choices.find((x) => x.key === choiceKey);
+  if (!choice || field.computed || (field.type !== "enum" && field.type !== "multi_enum"))
+    throw new CliError(EXIT.usage, `"${choiceKey}" is not a choice of ${typeKey}.${fieldKey} (a status field's names are its list's: status-list:LIST.STATUS)`);
+  if (!patch) return shown(choice.label, choice.names);
+  await api.call("PATCH", `/api/schema/entity-types/${enc(typeKey)}/fields/${enc(fieldKey)}`, { settings: { values: choices.map((x) => (x.key === choiceKey ? withChoiceNames(x, merged(x.names)) : x)) } });
+  return shown(choice.label, merged(choice.names));
+}
+
+/** A choice or status with its names replaced; without `names` when none are left. */
+function withChoiceNames(c: StoredChoice, names: Record<string, string>): StoredChoice {
+  const { names: _, ...rest } = c;
+  return Object.keys(names).length ? { ...rest, names } : rest;
+}
+
 async function schema(rest: string[], io: Io): Promise<unknown> {
   const [sub, ...more] = rest;
   const api = await client(io);
@@ -918,9 +1007,13 @@ async function schema(rest: string[], io: Io): Promise<unknown> {
       return { metaVersion: me.metaVersion ?? null, typeVersions: me.typeVersions ?? {} };
     }
     case "show": {
-      const { values } = parse(more, { project: { type: "string" } });
-      return api.call("GET", `/api/schema${values.project ? `?project=${int(values.project, "--project")}` : ""}`);
+      const { values } = parse(more, { project: { type: "string" }, language: { type: "string" } });
+      // Names in one language, or as stored ("primary"); without it, the account's language (ADR-0119).
+      const query = new URLSearchParams({ ...(values.project ? { project: String(int(values.project, "--project")) } : {}), ...(values.language ? { language: values.language } : {}) });
+      return api.call("GET", `/api/schema${query.size ? `?${query}` : ""}`);
     }
+    case "names":
+      return schemaNames(api, more);
     case "update-type": {
       const { values, positionals } = parse(more, {
         label: { type: "string" },
@@ -931,11 +1024,15 @@ async function schema(rest: string[], io: Io): Promise<unknown> {
         searchable: { type: "string" },
         display: { type: "string" },
         thumbnail: { type: "string" },
+        name: { type: "string", multiple: true },
+        "plural-name": { type: "string", multiple: true },
       });
       const [type] = need(positionals, 1, "schema update-type TYPE [--label L] [--plural P] [--description D] [--core|--project-default|--searchable true|false] [--display FIELD|none] [--thumbnail JSON|@file|default]");
       const body: Record<string, unknown> = {};
       if (values.label !== undefined) body.label = values.label;
       if (values.plural !== undefined) body.labelPlural = values.plural;
+      if (values.name) body.names = namePairs(values.name, true, "--name");
+      if (values["plural-name"]) body.pluralNames = namePairs(values["plural-name"], true, "--plural-name");
       if (values.description !== undefined) body.description = values.description;
       if (values.core !== undefined) body.core = bool(values.core, "--core");
       if (values["project-default"] !== undefined) body.projectDefault = bool(values["project-default"], "--project-default");
@@ -963,10 +1060,12 @@ async function schema(rest: string[], io: Io): Promise<unknown> {
         formula: { type: "string" },
         type: { type: "string" },
         decimals: { type: "string" },
+        name: { type: "string", multiple: true },
       });
       const [type, field] = need(positionals, 2, "schema update-field TYPE FIELD [--label L] [--description D] [--required|--unique|--project-default true|false] [--settings JSON] [--default VALUE|null] [--query JSON] [--formula EXPR] [--type T] [--decimals N|null]");
       const body: Record<string, unknown> = {};
       if (values.label !== undefined) body.label = values.label;
+      if (values.name) body.names = namePairs(values.name, true, "--name");
       if (values.description !== undefined) body.description = values.description;
       if (values.required !== undefined) body.required = bool(values.required, "--required");
       if (values.unique !== undefined) body.unique = bool(values.unique, "--unique");
@@ -993,10 +1092,11 @@ async function schema(rest: string[], io: Io): Promise<unknown> {
       return api.call("PUT", `/api/schema/entity-types/${type}/field-order`, { fields: list.split(",").map((x) => x.trim()) });
     }
     case "update-status-list": {
-      const { values, positionals } = parse(more, { label: { type: "string" }, statuses: { type: "string" } });
-      const [key] = need(positionals, 1, "schema update-status-list KEY [--label L] [--statuses JSON]");
+      const { values, positionals } = parse(more, { label: { type: "string" }, statuses: { type: "string" }, name: { type: "string", multiple: true } });
+      const [key] = need(positionals, 1, "schema update-status-list KEY [--label L] [--name LANG=TEXT...] [--statuses JSON]");
       const body: Record<string, unknown> = {};
       if (values.label !== undefined) body.label = values.label;
+      if (values.name) body.names = namePairs(values.name, true, "--name");
       if (values.statuses !== undefined) body.statuses = await json(values.statuses, io);
       return api.call("PATCH", `/api/schema/status-lists/${key}`, body);
     }
@@ -1060,23 +1160,32 @@ async function schema(rest: string[], io: Io): Promise<unknown> {
       return api.call("POST", "/api/schema/import", { document, dryRun: values["dry-run"] ?? false });
     }
     case "add-status-list": {
-      const { values, positionals } = parse(more, { label: { type: "string" }, statuses: { type: "string" } });
-      const [key] = need(positionals, 1, "schema add-status-list KEY --label L --statuses k:Label,...");
+      const { values, positionals } = parse(more, { label: { type: "string" }, statuses: { type: "string" }, name: { type: "string", multiple: true } });
+      const [key] = need(positionals, 1, "schema add-status-list KEY --label L --statuses k:Label,... [--name LANG=TEXT...]");
       if (!values.label || !values.statuses) throw new CliError(EXIT.usage, "--label and --statuses are required");
       const statuses = values.statuses.split(",").map((pair) => {
         const [k, ...label] = pair.split(":");
         return { key: k!.trim(), label: (label.join(":") || k!).trim() };
       });
-      return api.call("POST", "/api/schema/status-lists", { key, label: values.label, statuses });
+      return api.call("POST", "/api/schema/status-lists", { key, label: values.label, ...(values.name ? { names: namePairs(values.name, false, "--name") } : {}), statuses });
     }
     case "add-type": {
-      const { values, positionals } = parse(more, { label: { type: "string" }, plural: { type: "string" }, global: { type: "boolean" }, "no-thumbnail": { type: "boolean" } });
+      const { values, positionals } = parse(more, {
+        label: { type: "string" },
+        plural: { type: "string" },
+        global: { type: "boolean" },
+        "no-thumbnail": { type: "boolean" },
+        name: { type: "string", multiple: true },
+        "plural-name": { type: "string", multiple: true },
+      });
       const [key] = need(positionals, 1, "schema add-type KEY --label L");
       if (!values.label) throw new CliError(EXIT.usage, "--label is required");
       return api.call("POST", "/api/schema/entity-types", {
         key,
         label: values.label,
         ...(values.plural ? { labelPlural: values.plural } : {}),
+        ...(values.name ? { names: namePairs(values.name, false, "--name") } : {}),
+        ...(values["plural-name"] ? { pluralNames: namePairs(values["plural-name"], false, "--plural-name") } : {}),
         ...(values.global ? { projectScoped: false } : {}),
         ...(values["no-thumbnail"] ? { thumbnailField: false } : {}),
       });
@@ -1093,6 +1202,7 @@ async function schema(rest: string[], io: Io): Promise<unknown> {
         query: { type: "string" },
         formula: { type: "string" },
         decimals: { type: "string" },
+        name: { type: "string", multiple: true },
       });
       const [type, key] = need(positionals, 2, "schema add-field TYPE KEY --label L --type T | --query JSON | --formula EXPR");
       // A query field (ADR-0070) derives its type from its definition; a formula field (ADR-0093) from its result.
@@ -1107,6 +1217,7 @@ async function schema(rest: string[], io: Io): Promise<unknown> {
       return api.call("POST", `/api/schema/entity-types/${enc(type)}/fields`, {
         key,
         label: values.label,
+        ...(values.name ? { names: namePairs(values.name, false, "--name") } : {}),
         ...(values.type ? { type: values.type } : {}),
         required: values.required ?? false,
         filterable: values.filterable ?? false,
@@ -1136,7 +1247,7 @@ async function schema(rest: string[], io: Io): Promise<unknown> {
     default:
       throw new CliError(
         EXIT.usage,
-        "schema show | export | import | add-status-list | add-type | add-field | filterable | jobs | update-type | retire-type | restore-type | update-field | retire-field | restore-field | order-fields | update-status-list | retired | project-types | project-fields",
+        "schema show | names | export | import | add-status-list | add-type | add-field | filterable | jobs | update-type | retire-type | restore-type | update-field | retire-field | restore-field | order-fields | update-status-list | retired | project-types | project-fields",
       );
   }
 }

@@ -3,6 +3,7 @@
 
 import { EMPTY_AUTOMATION, buildAutomation, type AutomationIndex, type RuleRow } from "../automation/rules.ts";
 import type pg from "pg";
+import { cleanNames, mergeNames, namesPatchProblem, namesProblem, type Names, type UiLanguage } from "@coreline/shared";
 import { FIELD_TYPES, LIST_TYPES, formulaTypeOf, type FormulaError, NUMBER_TYPES, PUBLISH_FIELDS, TEXT_TYPES, checkFieldDefault, isEntityRef, minorUnits, type EntityTypeDef, type FieldDef, type FieldType, type Schema } from "@coreline/shared";
 import type { FieldStorage, StorageResolver } from "../filter/compile.ts";
 import { appendEvents, inTransaction, notifyEvents, type NewEvent } from "../journal.ts";
@@ -43,6 +44,9 @@ export interface EntityTypeInput {
   searchable?: boolean;
   /** Adds an image field "thumbnail" (default true, ADR-0028). */
   thumbnailField?: boolean;
+  /** Translations of the label and the plural label (ADR-0119). */
+  names?: Names;
+  pluralNames?: Names;
 }
 
 export interface FieldInput {
@@ -60,12 +64,15 @@ export interface FieldInput {
   description?: string;
   /** Project-scoped types: used in projects that did not switch the field (default true, ADR-0031). */
   projectDefault?: boolean;
+  /** Translations of the label (ADR-0119). */
+  names?: Names;
 }
 
 export interface StatusListInput {
   key: string;
   label: string;
-  statuses: Array<{ key: string; label: string; color?: string; hidden?: boolean }>;
+  names?: Names;
+  statuses: Array<{ key: string; label: string; color?: string; hidden?: boolean; names?: Names }>;
 }
 
 export interface FieldMeta {
@@ -84,6 +91,10 @@ export interface FieldMeta {
   projectDefault: boolean;
   /** Why the field is used in every project whatever the switches say, or null when it can be switched. */
   alwaysOn: AlwaysOn | null;
+  /** Translations of the label (ADR-0119); absent or empty: none. */
+  names?: Names;
+  /** The stored label, on a localized copy whose `label` is a translation (ADR-0119). */
+  primaryLabel?: string;
 }
 
 /** Reasons a field of a project-scoped type cannot be switched off in a project (ADR-0031). */
@@ -115,6 +126,11 @@ export interface EntityTypeMeta {
   displayField: string | null;
   /** Thumbnail sources as set; null: the type's "thumbnail" or first image field (ADR-0028). */
   thumbnail: ThumbnailSource[] | null;
+  /** Translations of the label and the plural label (ADR-0119). */
+  names?: Names;
+  pluralNames?: Names;
+  /** The stored label, on a localized copy whose `label` is a translation (ADR-0119). */
+  primaryLabel?: string;
 }
 
 export interface StatusMeta {
@@ -122,6 +138,17 @@ export interface StatusMeta {
   label: string;
   color: string;
   hidden: boolean;
+  names?: Names;
+  /** The stored label, on a localized copy whose `label` is a translation (ADR-0119). */
+  primaryLabel?: string;
+}
+
+/** A status list as loaded: its label (and translations, ADR-0119) and statuses in order. */
+export interface StatusListMeta {
+  label: string;
+  names?: Names;
+  primaryLabel?: string;
+  statuses: StatusMeta[];
 }
 
 export interface LoadedSchema {
@@ -130,7 +157,12 @@ export interface LoadedSchema {
   /** Filter-language view of the schema. */
   schema: Schema;
   storage: StorageResolver;
-  statusLists: ReadonlyMap<string, { label: string; statuses: StatusMeta[] }>;
+  statusLists: ReadonlyMap<string, StatusListMeta>;
+  /**
+   * The language the labels are in (ADR-0119): absent or null on the schema as stored (primary names); a UI language on
+   * the copy `localizeSchema` makes for readers of that language.
+   */
+  language?: UiLanguage | null;
   /** Whether a project-scoped type takes new records in a project (core types always do). */
   enabledIn(projectId: number, type: string): boolean;
   /** The switch set for a type in a project, or null when the project follows the type's default. */
@@ -152,6 +184,9 @@ export interface EntityTypePatch {
   searchable?: boolean;
   displayField?: string | null;
   thumbnail?: ThumbnailSource[] | null;
+  /** Translations to set (a string) or remove (null or ""); other languages stay (ADR-0119). */
+  names?: Record<string, string | null>;
+  pluralNames?: Record<string, string | null>;
 }
 
 export interface FieldPatch {
@@ -165,6 +200,8 @@ export interface FieldPatch {
   settings?: Record<string, unknown>;
   /** Formula fields only (ADR-0093): another of the field types the formula's result allows. */
   type?: FieldType;
+  /** Translations to set (a string) or remove (null or ""); other languages stay (ADR-0119). */
+  names?: Record<string, string | null>;
 }
 
 export interface ChoiceInput {
@@ -172,6 +209,8 @@ export interface ChoiceInput {
   label: string;
   color?: string;
   hidden?: boolean;
+  /** Translations of the label (ADR-0119): the whole map, since a choice list is always sent whole. */
+  names?: Names;
 }
 
 /** Field types that can be unique: single plain values. */
@@ -186,8 +225,8 @@ const LOAD_QUERIES = [
   "SELECT version FROM meta_version",
   "SELECT * FROM entity_types WHERE deleted_at IS NULL ORDER BY key",
   "SELECT * FROM fields WHERE deleted_at IS NULL ORDER BY entity_type, position, key",
-  "SELECT list_key, key, label, color, hidden FROM statuses ORDER BY list_key, position",
-  "SELECT key, label FROM status_lists ORDER BY key",
+  "SELECT list_key, key, label, color, hidden, names FROM statuses ORDER BY list_key, position",
+  "SELECT key, label, names FROM status_lists ORDER BY key",
   "SELECT project_id, entity_type, enabled FROM project_entity_types",
   "SELECT project_id, entity_type, field, enabled FROM project_fields",
   // Publish types any project may publish to (ADR-0016): the latest studio configuration's, each project's latest
@@ -222,25 +261,29 @@ export class MetaService {
   async createStatusList(actorId: number | null, input: StatusListInput): Promise<void> {
     checkKey(input.key, "status list");
     if (input.statuses.length === 0) throw new MetaError("a status list needs at least one status");
+    const names = checkedNames(input.names, `status list "${input.key}"`);
     const keys = new Set<string>();
     for (const s of input.statuses) {
       checkKey(s.key, "status");
       if (keys.has(s.key)) throw new MetaError(`duplicate status "${s.key}"`);
       keys.add(s.key);
+      checkedNames(s.names, `status "${s.key}"`);
     }
+    const statuses = input.statuses.map((s) => withNames(s));
     await inTransaction(this.pool, async (c) => {
-      await c.query("INSERT INTO status_lists (key, label) VALUES ($1, $2)", [input.key, input.label]);
-      for (const [i, s] of input.statuses.entries()) {
-        await c.query("INSERT INTO statuses (list_key, key, label, color, position, hidden) VALUES ($1, $2, $3, $4, $5, $6)", [
+      await c.query("INSERT INTO status_lists (key, label, names) VALUES ($1, $2, $3)", [input.key, input.label, names]);
+      for (const [i, s] of statuses.entries()) {
+        await c.query("INSERT INTO statuses (list_key, key, label, color, position, hidden, names) VALUES ($1, $2, $3, $4, $5, $6, $7)", [
           input.key,
           s.key,
           s.label,
           s.color ?? "#888888",
           i,
           s.hidden ?? false,
+          s.names ?? {},
         ]);
       }
-      await schemaEvent(c, actorId, { status_list: [null, input] }, await statusListUsers(c, input.key));
+      await schemaEvent(c, actorId, { status_list: [null, withNames({ ...input, names, statuses })] }, await statusListUsers(c, input.key));
     });
   }
 
@@ -250,6 +293,8 @@ export class MetaService {
     const projectScoped = input.projectScoped ?? true;
     if (projectScoped && input.key === PROJECT_TYPE) throw new MetaError("the project type cannot be project-scoped");
     const table = tableFor(input.key);
+    const names = checkedNames(input.names, `entity type "${input.key}"`);
+    const pluralNames = checkedNames(input.pluralNames, `entity type "${input.key}" (plural)`);
     await inTransaction(this.pool, async (c) => {
       const dup = await c.query("SELECT 1 FROM entity_types WHERE key = $1", [input.key]);
       if (dup.rowCount) throw new MetaError(`entity type "${input.key}" already exists`);
@@ -258,9 +303,9 @@ export class MetaService {
         if (!p.rowCount) throw new MetaError("create the project type first (ensureBuiltins)");
       }
       await c.query(
-        `INSERT INTO entity_types (key, label, label_plural, project_scoped, table_name, description, core, project_default, searchable)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-        [input.key, input.label, input.labelPlural ?? input.label, projectScoped, table, input.description ?? "", input.core ?? false, input.projectDefault ?? true, input.searchable ?? true],
+        `INSERT INTO entity_types (key, label, label_plural, project_scoped, table_name, description, core, project_default, searchable, names, plural_names)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+        [input.key, input.label, input.labelPlural ?? input.label, projectScoped, table, input.description ?? "", input.core ?? false, input.projectDefault ?? true, input.searchable ?? true, names, pluralNames],
       );
       const thumbnail = input.thumbnailField ?? true;
       if (thumbnail) {
@@ -289,9 +334,9 @@ export class MetaService {
       // The Trash list and restoring what went with a record (ADR-0076).
       await c.query(`CREATE INDEX "trash_${table}" ON "${table}" (deleted_at DESC, id DESC) WHERE deleted_at IS NOT NULL`);
       await c.query(`CREATE INDEX "trash_via_${table}" ON "${table}" (deleted_via) WHERE deleted_via IS NOT NULL`);
-      const { thumbnailField: _, ...created } = input;
+      const { thumbnailField: _, names: _n, pluralNames: _p, ...created } = input;
       await schemaEvent(c, actorId, {
-        entity_type: [null, { ...created, projectScoped }],
+        entity_type: [null, { ...created, projectScoped, ...(Object.keys(names).length ? { names } : {}), ...(Object.keys(pluralNames).length ? { pluralNames } : {}) }],
         ...(thumbnail ? { field: [null, { entityType: input.key, key: "thumbnail", label: "Thumbnail", type: "image", settings: {} }] } : {}),
       }, [input.key]);
     });
@@ -310,6 +355,7 @@ export class MetaService {
     // A required field with projectDefault false is accepted (exports of such fields carry both): it is used in every
     // project while it is required, and the default applies again if it stops being required (ADR-0031).
     const settings = { ...(input.settings ?? {}) };
+    const names = checkedNames(input.names, `field "${input.key}"`);
     const indexes: string[] = [];
 
     await inTransaction(this.pool, async (c) => {
@@ -339,11 +385,11 @@ export class MetaService {
       }
       const position = Number((await c.query("SELECT count(*) FROM fields WHERE entity_type = $1", [entityType])).rows[0].count);
       await c.query(
-        `INSERT INTO fields (entity_type, key, label, type, settings, required, filterable, storage, column_name, position, description, project_default)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
-        [entityType, input.key, input.label, input.type, settings, input.required ?? false, filterable, column ? "column" : "json", column, position, input.description ?? "", input.projectDefault ?? true],
+        `INSERT INTO fields (entity_type, key, label, type, settings, required, filterable, storage, column_name, position, description, project_default, names)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+        [entityType, input.key, input.label, input.type, settings, input.required ?? false, filterable, column ? "column" : "json", column, position, input.description ?? "", input.projectDefault ?? true, names],
       );
-      await schemaEvent(c, actorId, { field: [null, { entityType, ...input, settings }] }, [entityType]);
+      await schemaEvent(c, actorId, { field: [null, withNames({ entityType, ...input, settings, names })] }, [entityType]);
     });
 
     // Concurrent builds cannot run inside a transaction and do not block writes on large tables.
@@ -360,6 +406,7 @@ export class MetaService {
     if (input.filterable || input.required) throw new MetaError("a query field is computed: it cannot be filterable (a stored column) or required");
     const derived = checkQuery(await this.load(), entityType, query);
     if (input.type !== undefined && input.type !== derived.type) throw new MetaError(`a query field's type is derived from its definition: ${derived.type}, not ${input.type}`);
+    const names = checkedNames(input.names, `field "${input.key}"`);
     await inTransaction(this.pool, async (c) => {
       const t = await c.query("SELECT project_scoped FROM entity_types WHERE key = $1 AND deleted_at IS NULL", [entityType]);
       if (!t.rowCount) throw new MetaError(`unknown entity type "${entityType}"`);
@@ -369,12 +416,12 @@ export class MetaService {
       const position = Number((await c.query("SELECT count(*) FROM fields WHERE entity_type = $1", [entityType])).rows[0].count);
       const settings = { query: derived.spec };
       await c.query(
-        `INSERT INTO fields (entity_type, key, label, type, settings, required, filterable, storage, column_name, position, description, project_default)
-         VALUES ($1, $2, $3, $4, $5, false, false, 'query', NULL, $6, $7, $8)`,
-        [entityType, input.key, input.label, derived.type, settings, position, input.description ?? "", input.projectDefault ?? true],
+        `INSERT INTO fields (entity_type, key, label, type, settings, required, filterable, storage, column_name, position, description, project_default, names)
+         VALUES ($1, $2, $3, $4, $5, false, false, 'query', NULL, $6, $7, $8, $9)`,
+        [entityType, input.key, input.label, derived.type, settings, position, input.description ?? "", input.projectDefault ?? true, names],
       );
       // The child type's version moves too: views of it never change, but clients that cache the schema per type do.
-      await schemaEvent(c, actorId, { field: [null, { entityType, ...input, type: derived.type, settings }] }, [entityType, derived.spec.type]);
+      await schemaEvent(c, actorId, { field: [null, withNames({ entityType, ...input, type: derived.type, settings, names })] }, [entityType, derived.spec.type]);
     });
   }
 
@@ -390,6 +437,7 @@ export class MetaService {
     const def = formulaDefinition(loaded, entityType, null, input.key, formula);
     const type = input.type ?? def.allowedTypes[0]!;
     const settings = formulaSettings(type, def, rest, formula as string);
+    const names = checkedNames(input.names, `field "${input.key}"`);
     await inTransaction(this.pool, async (c) => {
       const t = await c.query("SELECT project_scoped FROM entity_types WHERE key = $1 AND deleted_at IS NULL", [entityType]);
       if (!t.rowCount) throw new MetaError(`unknown entity type "${entityType}"`);
@@ -399,11 +447,11 @@ export class MetaService {
       await checkSettings(c, type, settings);
       const position = Number((await c.query("SELECT count(*) FROM fields WHERE entity_type = $1", [entityType])).rows[0].count);
       await c.query(
-        `INSERT INTO fields (entity_type, key, label, type, settings, required, filterable, storage, column_name, position, description, project_default)
-         VALUES ($1, $2, $3, $4, $5, false, false, 'formula', NULL, $6, $7, $8)`,
-        [entityType, input.key, input.label, type, settings, position, input.description ?? "", input.projectDefault ?? true],
+        `INSERT INTO fields (entity_type, key, label, type, settings, required, filterable, storage, column_name, position, description, project_default, names)
+         VALUES ($1, $2, $3, $4, $5, false, false, 'formula', NULL, $6, $7, $8, $9)`,
+        [entityType, input.key, input.label, type, settings, position, input.description ?? "", input.projectDefault ?? true, names],
       );
-      await schemaEvent(c, actorId, { field: [null, { entityType, ...input, type, settings }] }, formulaTypes(entityType, def));
+      await schemaEvent(c, actorId, { field: [null, withNames({ entityType, ...input, type, settings, names })] }, formulaTypes(entityType, def));
     });
   }
 
@@ -436,6 +484,7 @@ export class MetaService {
       await checkSettings(c, type, settings);
       const sets: Array<[string, unknown]> = [];
       if (patch.label !== undefined) sets.push(["label", patch.label]);
+      if (patch.names !== undefined) sets.push(["names", patchedNames(f.names, patch.names, `field "${key}"`)]);
       if (patch.description !== undefined) sets.push(["description", patch.description]);
       if (patch.projectDefault !== undefined) sets.push(["project_default", patch.projectDefault]);
       if (patch.settings !== undefined || patch.type !== undefined) sets.push(["settings", settings], ["type", type]);
@@ -447,7 +496,7 @@ export class MetaService {
       await schemaEvent(
         c,
         actorId,
-        { field: [{ entityType, key, label: f.label, type: f.type, settings: f.settings }, { entityType, key, ...patch, type, settings }] },
+        { field: [{ entityType, key, label: f.label, type: f.type, settings: f.settings, names: f.names }, { entityType, key, ...patch, type, settings }] },
         [...new Set(types)],
       );
     });
@@ -493,11 +542,13 @@ export class MetaService {
         searchable: patch.searchable,
       };
       const cols = Object.entries(sets).filter(([, v]) => v !== undefined);
+      if (patch.names !== undefined) cols.push(["names", patchedNames(t.names, patch.names, `entity type "${key}"`)]);
+      if (patch.pluralNames !== undefined) cols.push(["plural_names", patchedNames(t.plural_names, patch.pluralNames, `entity type "${key}" (plural)`)]);
       if ("displayField" in patch) cols.push(["display_field", patch.displayField]);
       if ("thumbnail" in patch) cols.push(["thumbnail", patch.thumbnail === null ? null : JSON.stringify(patch.thumbnail)]);
       if (!cols.length) throw new MetaError("nothing to change");
       await c.query(`UPDATE entity_types SET ${cols.map(([k], i) => `${k} = $${i + 2}`).join(", ")}, updated_at = now() WHERE key = $1`, [key, ...cols.map(([, v]) => v)]);
-      await schemaEvent(c, actorId, { entity_type: [{ key, label: t.label }, { key, ...patch }] }, [key]);
+      await schemaEvent(c, actorId, { entity_type: [{ key, label: t.label, ...(patch.names !== undefined ? { names: t.names } : {}), ...(patch.pluralNames !== undefined ? { pluralNames: t.plural_names } : {}) }, { key, ...patch }] }, [key]);
     });
   }
 
@@ -563,6 +614,7 @@ export class MetaService {
       }
       const sets: Array<[string, unknown]> = [];
       if (patch.label !== undefined) sets.push(["label", patch.label]);
+      if (patch.names !== undefined) sets.push(["names", patchedNames(f.names, patch.names, `field "${key}"`)]);
       if (patch.description !== undefined) sets.push(["description", patch.description]);
       if (patch.required !== undefined) sets.push(["required", patch.required]);
       if (patch.unique !== undefined) sets.push(["is_unique", patch.unique]);
@@ -574,7 +626,7 @@ export class MetaService {
         key,
         ...sets.map(([, v]) => v),
       ]);
-      await schemaEvent(c, actorId, { field: [{ entityType, key, label: f.label, required: f.required, unique: f.is_unique, settings: f.settings }, { entityType, key, ...patch, settings }] }, [entityType]);
+      await schemaEvent(c, actorId, { field: [{ entityType, key, label: f.label, required: f.required, unique: f.is_unique, settings: f.settings, names: f.names }, { entityType, key, ...patch, settings }] }, [entityType]);
     });
     // Index builds and drops run outside the transaction so they do not block writes on large tables.
     if (uniqueDdl) await this.pool.query(uniqueDdl);
@@ -594,6 +646,7 @@ export class MetaService {
       if (patch.projectDefault !== undefined && !t.project_scoped) throw new MetaError(`"${entityType}" is not project-scoped; its fields are used in every project`);
       const sets: Array<[string, unknown]> = [];
       if (patch.label !== undefined) sets.push(["label", patch.label]);
+      if (patch.names !== undefined) sets.push(["names", patchedNames(f.names, patch.names, `field "${key}"`)]);
       if (patch.description !== undefined) sets.push(["description", patch.description]);
       if (patch.projectDefault !== undefined) sets.push(["project_default", patch.projectDefault]);
       if (derived) sets.push(["settings", { query: derived.spec }], ["type", derived.type]);
@@ -605,7 +658,7 @@ export class MetaService {
       await schemaEvent(
         c,
         actorId,
-        { field: [{ entityType, key, label: f.label, type: f.type, settings: f.settings }, { entityType, key, ...patch, ...(derived ? { type: derived.type, settings: { query: derived.spec } } : {}) }] },
+        { field: [{ entityType, key, label: f.label, type: f.type, settings: f.settings, names: f.names }, { entityType, key, ...patch, ...(derived ? { type: derived.type, settings: { query: derived.spec } } : {}) }] },
         [...new Set(types)],
       );
     });
@@ -667,32 +720,35 @@ export class MetaService {
   }
 
   /** Replaces a status list's statuses with a full ordered list; existing keys must stay (hide them instead). */
-  async updateStatusList(actorId: number | null, key: string, patch: { label?: string; statuses?: ChoiceInput[] }): Promise<void> {
+  async updateStatusList(actorId: number | null, key: string, patch: { label?: string; names?: Record<string, string | null>; statuses?: ChoiceInput[] }): Promise<void> {
     await inTransaction(this.pool, async (c) => {
-      const l = await c.query("SELECT label FROM status_lists WHERE key = $1 FOR UPDATE", [key]);
+      const l = await c.query("SELECT label, names FROM status_lists WHERE key = $1 FOR UPDATE", [key]);
       if (!l.rowCount) throw new MetaError(`unknown status list "${key}"`);
-      const before = (await c.query("SELECT key, label, color, hidden FROM statuses WHERE list_key = $1 ORDER BY position", [key])).rows;
+      const before = (await c.query("SELECT key, label, color, hidden, names FROM statuses WHERE list_key = $1 ORDER BY position", [key])).rows.map((s) => withNames(s));
       if (patch.label !== undefined) await c.query("UPDATE status_lists SET label = $2 WHERE key = $1", [key, patch.label]);
+      if (patch.names !== undefined) await c.query("UPDATE status_lists SET names = $2 WHERE key = $1", [key, patchedNames(l.rows[0].names, patch.names, `status list "${key}"`)]);
       if (patch.statuses) {
         checkChoices(patch.statuses, before.map((s) => s.key as string), "status");
+        const statuses = keepNames(patch.statuses, before).map((st) => withNames(st));
+        patch = { ...patch, statuses };
         // A status that is a field's default stays visible (ADR-0030), retired fields included: they can come back.
         const defaults = await c.query(
           "SELECT entity_type, key, settings->>'default' AS d, deleted_at IS NOT NULL AS retired FROM fields WHERE type = 'status' AND settings->>'statusList' = $1 AND settings ? 'default'",
           [key],
         );
         for (const d of defaults.rows) {
-          if (patch.statuses.some((st) => st.key === d.d && st.hidden))
+          if (statuses.some((st) => st.key === d.d && st.hidden))
             throw new MetaError(`status "${d.d}" is the default of ${d.entity_type}.${d.key}${d.retired ? " (retired)" : ""}; change that default before hiding it`);
         }
-        for (const [i, st] of patch.statuses.entries()) {
+        for (const [i, st] of statuses.entries()) {
           await c.query(
-            `INSERT INTO statuses (list_key, key, label, color, position, hidden) VALUES ($1, $2, $3, $4, $5, $6)
-             ON CONFLICT (list_key, key) DO UPDATE SET label = EXCLUDED.label, color = EXCLUDED.color, position = EXCLUDED.position, hidden = EXCLUDED.hidden`,
-            [key, st.key, st.label, st.color ?? "#888888", i, st.hidden ?? false],
+            `INSERT INTO statuses (list_key, key, label, color, position, hidden, names) VALUES ($1, $2, $3, $4, $5, $6, $7)
+             ON CONFLICT (list_key, key) DO UPDATE SET label = EXCLUDED.label, color = EXCLUDED.color, position = EXCLUDED.position, hidden = EXCLUDED.hidden, names = EXCLUDED.names`,
+            [key, st.key, st.label, st.color ?? "#888888", i, st.hidden ?? false, st.names ?? {}],
           );
         }
       }
-      await schemaEvent(c, actorId, { status_list: [{ key, label: l.rows[0].label, statuses: before }, { key, ...patch }] }, await statusListUsers(c, key));
+      await schemaEvent(c, actorId, { status_list: [withNames({ key, label: l.rows[0].label, names: l.rows[0].names, statuses: before }), { key, ...patch }] }, await statusListUsers(c, key));
     });
   }
 
@@ -763,8 +819,11 @@ export class MetaService {
     };
   }
 
-  private async liveType(c: pg.ClientBase, key: string): Promise<{ label: string; core: boolean; project_scoped: boolean; table_name: string; display_field: string | null }> {
-    const r = await c.query("SELECT label, core, project_scoped, table_name, display_field FROM entity_types WHERE key = $1 AND deleted_at IS NULL", [key]);
+  private async liveType(
+    c: pg.ClientBase,
+    key: string,
+  ): Promise<{ label: string; core: boolean; project_scoped: boolean; table_name: string; display_field: string | null; names: Names; plural_names: Names }> {
+    const r = await c.query("SELECT label, core, project_scoped, table_name, display_field, names, plural_names FROM entity_types WHERE key = $1 AND deleted_at IS NULL", [key]);
     if (!r.rowCount) throw new MetaError(`unknown entity type "${key}"`);
     return r.rows[0];
   }
@@ -787,9 +846,9 @@ export class MetaService {
       c.release();
     }
     const [version, typeRows, fieldRows, statusRows, listRows, projectRows, projectFieldRows, publishRows, ruleRows] = rows as [pg.QueryResult, pg.QueryResult, pg.QueryResult, pg.QueryResult, pg.QueryResult, pg.QueryResult, pg.QueryResult, pg.QueryResult, pg.QueryResult];
-    const statusLists = new Map<string, { label: string; statuses: StatusMeta[] }>();
-    for (const l of listRows.rows) statusLists.set(l.key, { label: l.label, statuses: [] });
-    for (const r of statusRows.rows) statusLists.get(r.list_key)?.statuses.push({ key: r.key, label: r.label, color: r.color, hidden: r.hidden });
+    const statusLists = new Map<string, StatusListMeta>();
+    for (const l of listRows.rows) statusLists.set(l.key, withNames({ label: l.label as string, names: l.names as Names, statuses: [] as StatusMeta[] }));
+    for (const r of statusRows.rows) statusLists.get(r.list_key)?.statuses.push(withNames({ key: r.key, label: r.label, color: r.color, hidden: r.hidden, names: r.names as Names }));
 
     const types = new Map<string, EntityTypeMeta>();
     for (const t of typeRows.rows) {
@@ -813,6 +872,8 @@ export class MetaService {
         searchable: t.searchable,
         displayField: t.display_field,
         thumbnail: t.thumbnail ?? null,
+        ...(Object.keys(t.names ?? {}).length ? { names: t.names as Names } : {}),
+        ...(Object.keys(t.plural_names ?? {}).length ? { pluralNames: t.plural_names as Names } : {}),
       });
     }
     for (const f of fieldRows.rows) {
@@ -850,6 +911,7 @@ export class MetaService {
         settings,
         projectDefault: f.project_default,
         alwaysOn: f.required ? "required" : null,
+        ...(Object.keys(f.names ?? {}).length ? { names: f.names as Names } : {}),
       });
       if (f.storage === "query" || f.storage === "formula") def.computed = true;
     }
@@ -950,6 +1012,7 @@ function checkChoices(list: ChoiceInput[], existing: string[], what: string): vo
     keys.add(c.key);
     if (typeof c.label !== "string" || !c.label.trim()) throw new MetaError(`${what} "${c.key}" needs a label`);
     if (c.color !== undefined && !/^#[0-9a-fA-F]{6}$/.test(c.color)) throw new MetaError(`${what} "${c.key}" color must look like #1a2b3c`);
+    checkedNames(c.names, `${what} "${c.key}"`);
   }
   const missing = existing.filter((k) => !keys.has(k));
   if (missing.length) throw new MetaError(`${what}s ${missing.map((k) => `"${k}"`).join(", ")} may be in use; hide them instead of removing`);
@@ -962,7 +1025,7 @@ async function mergeSettings(c: pg.ClientBase, f: { type: FieldType; settings: R
     if (k === "default") continue;
     if (k === "values" && (f.type === "enum" || f.type === "multi_enum")) {
       checkChoices(v as ChoiceInput[], ((f.settings.values as ChoiceInput[] | undefined) ?? []).map((x) => x.key), "choice");
-      out.values = v;
+      out.values = keepNames(v as ChoiceInput[], (f.settings.values as ChoiceInput[] | undefined) ?? []).map((x) => withNames(x));
     } else if (k === "targets" && (f.type === "entity" || f.type === "multi_entity")) {
       const before = (f.settings.targets as string[] | undefined) ?? [];
       if (!Array.isArray(v) || before.some((t) => !(v as string[]).includes(t))) throw new MetaError("link targets can be added, not removed");
@@ -1070,7 +1133,9 @@ async function checkSettings(c: pg.ClientBase, type: FieldType, settings: Record
       if (keys.has((v as { key: string }).key)) throw new MetaError(`duplicate choice "${(v as { key: string }).key}"`);
       keys.add((v as { key: string }).key);
       if (typeof (v as { label?: unknown }).label !== "string") throw new MetaError("every choice needs a label");
+      checkedNames((v as ChoiceInput).names, `choice "${(v as { key: string }).key}"`);
     }
+    settings.values = (values as ChoiceInput[]).map((v) => withNames(v));
   }
   if ((type === "number" || type === "currency") && settings.decimals !== undefined) {
     if (!Number.isInteger(settings.decimals) || (settings.decimals as number) < 0 || (settings.decimals as number) > 10) throw new MetaError("decimals must be 0..10");
@@ -1206,4 +1271,33 @@ function checkQuery(schema: LoadedSchema, entityType: string, query: unknown): R
     if (e instanceof QuerySpecError) throw new MetaError(e.message);
     throw e;
   }
+}
+
+/** A checked, trimmed translations map for a new item (ADR-0119); a problem is a MetaError naming the item. */
+function checkedNames(value: unknown, what: string): Names {
+  const problem = namesProblem(value);
+  if (problem) throw new MetaError(`${what}: ${problem}`);
+  return cleanNames(value);
+}
+
+/** A stored map after a patch (strings set, null or "" removes); a problem is a MetaError naming the item. */
+function patchedNames(before: unknown, patch: unknown, what: string): Names {
+  const problem = namesPatchProblem(patch);
+  if (problem) throw new MetaError(`${what}: ${problem}`);
+  return mergeNames(cleanNames(before), patch as Record<string, string | null>);
+}
+
+/**
+ * A whole list of choices or statuses sent back: an item without `names` keeps the translations it had (a client or a
+ * script that knows nothing of them loses none), and `names: {}` clears them (ADR-0119).
+ */
+function keepNames<T extends { key: string; names?: unknown }>(items: T[], before: Array<{ key: string; names?: unknown }>): T[] {
+  return items.map((x) => (x.names !== undefined ? x : { ...x, names: before.find((b) => b.key === x.key)?.names }));
+}
+
+/** The item with its translations cleaned, and without `names` when it has none (choices, statuses, events). */
+function withNames<T extends { names?: unknown }>(item: T): T {
+  const { names, ...rest } = item;
+  const clean = cleanNames(names);
+  return (Object.keys(clean).length ? { ...rest, names: clean } : rest) as T;
 }

@@ -4,10 +4,13 @@ import { api } from "./api.js";
 import { store } from "./local-store.js";
 import { SCHEMA_EVENT, realtime } from "./realtime.js";
 import { onSessionChange } from "./session.js";
+import { currentLanguage } from "../i18n/index.js";
 
 /**
- * @typedef {{ key: string, label?: string, color?: string, hidden?: boolean }} Choice
- * @typedef {{ key: string, label: string, type: string, required: boolean, filterable: boolean, unique: boolean,
+ * @typedef {{ [language: string]: string }} Names translations of a display name by UI language (ADR-0119)
+ * @typedef {{ key: string, label?: string, color?: string, hidden?: boolean, names?: Names, primaryLabel?: string }} Choice
+ *   `label` is in the reader's language; `primaryLabel` is the stored name when `label` is a translation
+ * @typedef {{ key: string, label: string, names?: Names, primaryLabel?: string, type: string, required: boolean, filterable: boolean, unique: boolean,
  *   builtin: boolean, description: string, targets?: string[], values?: string[],
  *   projectDefault?: boolean, alwaysOn?: string | null, enabled?: boolean, enabledOverride?: boolean | null, editable?: boolean, settable?: boolean,
  *   computed?: boolean, formula?: "local" | "read", volatile?: boolean,
@@ -17,14 +20,16 @@ import { onSessionChange } from "./session.js";
  *   `computed`: a query field (ADR-0070) or formula field (ADR-0093), worked out by the server, never edited
  *   `formula`: a formula field's kind: "local" (row-local, its value comes in every delta) or "read" (read again)
  *   `volatile`: a formula field that uses today() (ADR-0093), read again when the reader's local date changes
- * @typedef {{ key: string, label: string, labelPlural: string, projectScoped: boolean, description: string,
+ * @typedef {{ key: string, label: string, labelPlural: string, names?: Names, pluralNames?: Names, primaryLabel?: string,
+ *   projectScoped: boolean, description: string,
  *   core: boolean, projectDefault: boolean, searchable: boolean, displayField: string | null, enabled?: boolean, creatable?: boolean, deletable?: boolean,
  *   enabledOverride?: boolean | null,
  *   thumbnail?: import("./thumbnails.js").ThumbnailSource[] | null, thumbnailSources?: import("./thumbnails.js").ThumbnailSource[],
  *   fields: Field[] }} EntityType
- * @typedef {{ label: string, statuses: Choice[] }} StatusList
- * @typedef {{ version: number, project?: number, entityTypes: EntityType[], statusLists: Record<string, StatusList> }} Schema
+ * @typedef {{ label: string, names?: Names, primaryLabel?: string, statuses: Choice[] }} StatusList
+ * @typedef {{ version: number, project?: number, language?: string | null, entityTypes: EntityType[], statusLists: Record<string, StatusList> }} Schema
  *   `project`: the project the schema was loaded for (its types and fields carry `enabled` for it)
+ *   `language`: the language its names are in (ADR-0119); null: the names as stored (the admin editor's)
  */
 
 /** @type {Map<string, Promise<Schema>>} keyed by project id ("" for none) */
@@ -40,13 +45,17 @@ onSessionChange(() => cache.clear());
 
 /**
  * @param {number | null} [projectId] with a project, types carry `enabled` for that project
+ * @param {{ primary?: boolean }} [options] `primary`: names as stored, with their translations, for the schema editor
+ *   (ADR-0119); otherwise names are in the page's language
  * @returns {Promise<Schema>}
  */
-export function loadSchema(projectId = null) {
-  const key = projectId === null ? "" : String(projectId);
+export function loadSchema(projectId = null, options = {}) {
+  // The stored document is per language: a language switch reloads the page, and the next page reads its own.
+  const language = options.primary ? "primary" : currentLanguage();
+  const key = `${language}:${projectId === null ? "" : String(projectId)}`;
   let found = cache.get(key);
   if (!found) {
-    found = stored(key, projectId);
+    found = stored(key, projectId, language);
     cache.set(key, found);
     found.catch(() => cache.delete(key));
   }
@@ -58,16 +67,18 @@ export function loadSchema(projectId = null) {
  * metadata and permission change, so it is the current one), else from the server, then stored.
  * @param {string} key
  * @param {number | null} projectId
+ * @param {string} language a UI language, or "primary"
  * @returns {Promise<Schema>}
  */
-function stored(key, projectId) {
+function stored(key, projectId, language) {
   const docKey = `schema:${key}`;
   store.opened("docs", docKey);
   const held = store.doc(docKey);
   if (held) return Promise.resolve(held);
   const fetch = () => {
     const generation = store.generation;
-    return api("GET", projectId === null ? "/schema" : `/schema?project=${projectId}`).then((/** @type {Schema} */ schema) => {
+    const query = new URLSearchParams({ language, ...(projectId === null ? {} : { project: String(projectId) }) });
+    return api("GET", `/schema?${query}`).then((/** @type {Schema} */ schema) => {
       store.putDoc(docKey, schema, generation);
       return schema;
     });

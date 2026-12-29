@@ -18,6 +18,8 @@ interface Context {
 const KEY = { type: "string", pattern: "^[a-z][a-z0-9_]{0,39}$" } as const;
 const LABEL = { type: "string", minLength: 1, maxLength: 200 } as const;
 const TEXT = { type: "string", maxLength: 2000 } as const;
+/** Translations of a display name (ADR-0119), checked by MetaService: a language's name, or null / "" to remove it. */
+export const NAMES = { type: "object", maxProperties: 20, additionalProperties: { type: ["string", "null"], maxLength: 200 } } as const;
 const CHOICES = {
   type: "array",
   minItems: 1,
@@ -26,7 +28,7 @@ const CHOICES = {
     type: "object",
     required: ["key", "label"],
     additionalProperties: false,
-    properties: { key: KEY, label: LABEL, color: { type: "string", pattern: "^#[0-9a-fA-F]{6}$" }, hidden: { type: "boolean" } },
+    properties: { key: KEY, label: LABEL, color: { type: "string", pattern: "^#[0-9a-fA-F]{6}$" }, hidden: { type: "boolean" }, names: NAMES },
   },
 } as const;
 const TYPE_PARAMS = { type: "object", properties: { type: KEY } } as const;
@@ -47,6 +49,8 @@ export function registerSchemaAdminRoutes(api: FastifyInstance, ctx: Context): v
           properties: {
             label: LABEL,
             labelPlural: LABEL,
+            names: NAMES,
+            pluralNames: NAMES,
             description: TEXT,
             core: { type: "boolean" },
             projectDefault: { type: "boolean" },
@@ -83,6 +87,7 @@ export function registerSchemaAdminRoutes(api: FastifyInstance, ctx: Context): v
           additionalProperties: false,
           properties: {
             label: LABEL,
+            names: NAMES,
             description: TEXT,
             required: { type: "boolean" },
             unique: { type: "boolean" },
@@ -163,7 +168,7 @@ export function registerSchemaAdminRoutes(api: FastifyInstance, ctx: Context): v
     {
       schema: {
         params: { type: "object", properties: { key: KEY } },
-        body: { type: "object", minProperties: 1, additionalProperties: false, properties: { label: LABEL, statuses: CHOICES } },
+        body: { type: "object", minProperties: 1, additionalProperties: false, properties: { label: LABEL, names: NAMES, statuses: CHOICES } },
       },
     },
     async (req) => {

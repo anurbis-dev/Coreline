@@ -9,6 +9,7 @@ import { addQueryField, editQueryField, querySummary } from "./admin-query-field
 import { choicesEditor, confirmAction, errorText, openForm, FormError } from "../lib/form.js";
 import { filterableBlock, JOB_POLL_MS, jobRunning, jobsByField, jobText, NOT_FILTERABLE } from "../lib/admin-settings.js";
 import { choicesOf, forgetSchema, loadSchema } from "../lib/schema.js";
+import { changedNames, namesField, newNames } from "../lib/schema-names.js";
 import { sameSource, sameSources, thumbnailCandidates } from "../lib/thumbnails.js";
 import { defaultChoices, defaultKind, defaultShown, defaultToForm, formToDefault, sameDefault } from "../lib/field-defaults.js";
 
@@ -70,7 +71,12 @@ export function reload(el, draw) {
 /** Loads the schema again after a change made here. */
 async function freshSchema() {
   forgetSchema();
-  return loadSchema();
+  return editorSchema();
+}
+
+/** The schema with names as stored and their translations (ADR-0119): what the editor shows and saves. */
+function editorSchema() {
+  return loadSchema(null, { primary: true });
 }
 
 /**
@@ -159,12 +165,21 @@ function addType() {
     title: t("admin.addType"),
     fields: [
       { key: "label", label: t("admin.label"), type: "text", required: true, placeholder: t("admin.typeLabelExample") },
+      namesField("names", undefined, () => "", t("admin.label")),
       { key: "labelPlural", label: t("admin.labelPlural"), type: "text", placeholder: t("admin.typePluralExample") },
+      namesField("pluralNames", undefined, () => "", t("admin.labelPlural")),
       { key: "key", label: t("admin.key"), type: "text", required: true, hint: t("admin.keyHint"), placeholder: "shot" },
       { key: "projectScoped", label: t("admin.projectScopedQuestion"), type: "checkbox", value: true },
     ],
     submit: (v) =>
-      api("POST", "/schema/entity-types", { key: v.key.trim(), label: v.label.trim(), ...(v.labelPlural.trim() ? { labelPlural: v.labelPlural.trim() } : {}), projectScoped: v.projectScoped }),
+      api("POST", "/schema/entity-types", {
+        key: v.key.trim(),
+        label: v.label.trim(),
+        ...(v.labelPlural.trim() ? { labelPlural: v.labelPlural.trim() } : {}),
+        ...newNames("names", v.names),
+        ...newNames("pluralNames", v.pluralNames),
+        projectScoped: v.projectScoped,
+      }),
   });
 }
 
@@ -264,14 +279,16 @@ function thumbnailEditor(schema, type) {
 async function editType(type) {
   // Text fields, plus the current name field whatever its type, so saving never clears it.
   const textFields = type.fields.filter((f) => ["text", "email", "url"].includes(f.type) || f.key === type.displayField);
-  const schema = await loadSchema();
+  const schema = await editorSchema();
   const thumbnails = thumbnailEditor(schema, type);
   const before = type.thumbnailSources ?? [];
   return openForm({
     title: t("admin.editType", { name: type.label }),
     fields: [
       { key: "label", label: t("admin.label"), type: "text", required: true, value: type.label },
+      namesField("names", type.names, () => type.label, t("admin.label")),
       { key: "labelPlural", label: t("admin.labelPlural"), type: "text", required: true, value: type.labelPlural },
+      namesField("pluralNames", type.pluralNames, () => type.labelPlural, t("admin.labelPlural")),
       { key: "description", label: t("admin.description"), type: "textarea", value: type.description },
       {
         key: "displayField",
@@ -294,6 +311,8 @@ async function editType(type) {
       api("PATCH", `/schema/entity-types/${type.key}`, {
         label: v.label,
         labelPlural: v.labelPlural,
+        ...changedNames("names", type.names, v.names),
+        ...changedNames("pluralNames", type.pluralNames, v.pluralNames),
         description: v.description,
         displayField: v.displayField || null,
         searchable: v.searchable,
@@ -795,6 +814,7 @@ export async function addField(schema, type) {
     title: t("admin.addFieldOfType", { type: typeLabel(fieldType) }),
     fields: [
       { key: "label", label: t("admin.label"), type: "text", required: true },
+      namesField("names", undefined, () => "", t("admin.label")),
       { key: "key", label: t("admin.key"), type: "text", required: true, hint: t("admin.keyHint") },
       { key: "description", label: t("admin.description"), type: "textarea" },
       { key: "required", label: t("admin.requiredQuestion"), type: "checkbox" },
@@ -813,6 +833,7 @@ export async function addField(schema, type) {
       return api("POST", `/schema/entity-types/${type.key}/fields`, {
         key: v.key.trim(),
         label: v.label.trim(),
+        ...newNames("names", v.names),
         type: fieldType,
         required: v.required,
         filterable: NOT_FILTERABLE.has(fieldType) ? false : v.filterable,
@@ -829,7 +850,16 @@ export async function addField(schema, type) {
  * @param {EntityType} type
  * @param {Field} field
  */
-export function editField(schema, type, field) {
+export async function editField(schema, type, field) {
+  // A page's schema has names in the page's language; the editor saves names as stored (ADR-0119).
+  if (schema.language !== null && schema.language !== undefined) {
+    schema = await editorSchema();
+    const stored = schema.entityTypes.find((x) => x.key === type.key);
+    const storedField = stored?.fields.find((x) => x.key === field.key);
+    if (!stored || !storedField) return false;
+    type = stored;
+    field = storedField;
+  }
   /** @type {import("../lib/form.js").FormField[]} */
   const extra = [];
   /** @type {() => import("../lib/schema.js").Choice[]} */
@@ -859,6 +889,7 @@ export function editField(schema, type, field) {
     title: t("admin.editField", { name: field.label }),
     fields: [
       { key: "label", label: t("admin.label"), type: "text", required: true, value: field.label },
+      namesField("names", field.names, () => field.label, t("admin.label")),
       { key: "description", label: t("admin.description"), type: "textarea", value: field.description },
       { key: "required", label: t("admin.requiredQuestion"), type: "checkbox", value: field.required },
       { key: "unique", label: t("admin.uniqueQuestion"), type: "checkbox", value: field.unique },
@@ -877,6 +908,7 @@ export function editField(schema, type, field) {
       if (v.rollup !== undefined) settings.rollup = v.rollup;
       return api("PATCH", `/schema/entity-types/${type.key}/fields/${field.key}`, {
         label: v.label,
+        ...changedNames("names", field.names, v.names),
         description: v.description,
         required: v.required,
         unique: v.unique,
@@ -951,19 +983,22 @@ export async function renderStatusLists(el) {
   );
 }
 
-/** @param {{ key: string, label: string, statuses: import("../lib/form.js").ChoiceRow[] } | null} list */
+/** @param {{ key: string, label: string, names?: import("../lib/schema.js").Names, statuses: import("../lib/form.js").ChoiceRow[] } | null} list */
 function editStatusList(list) {
   const editor = choicesEditor(list?.statuses ?? []);
   return openForm({
     title: list ? t("admin.editStatusList", { name: list.label }) : t("admin.addStatusList"),
     fields: [
       { key: "label", label: t("admin.label"), type: "text", required: true, value: list?.label ?? "" },
+      namesField("names", list?.names, () => list?.label ?? "", t("admin.label")),
       ...(list ? [] : [/** @type {import("../lib/form.js").FormField} */ ({ key: "key", label: t("admin.key"), type: "text", required: true, hint: t("admin.keyHint") })]),
       { key: "statuses", label: t("admin.statuses"), type: "custom", element: editor.element, read: editor.read },
     ],
     submit: (v) => {
       if (v.statuses.length === 0) throw new FormError(t("admin.choicesRequired"));
-      return list ? api("PATCH", `/schema/status-lists/${list.key}`, { label: v.label, statuses: v.statuses }) : api("POST", "/schema/status-lists", { key: v.key.trim(), label: v.label, statuses: v.statuses });
+      return list
+        ? api("PATCH", `/schema/status-lists/${list.key}`, { label: v.label, ...changedNames("names", list.names, v.names), statuses: v.statuses })
+        : api("POST", "/schema/status-lists", { key: v.key.trim(), label: v.label, ...newNames("names", v.names), statuses: v.statuses });
     },
   });
 }

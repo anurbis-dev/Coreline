@@ -1,5 +1,7 @@
 // JSON calls to the server's /api on the same origin; the session is the HttpOnly cookie (docs/API.md).
 
+import { currentLanguage } from "../i18n/index.js";
+
 /** Fired on `window` when a call outside /auth answers 401: the session expired or was revoked. */
 export const UNAUTHORIZED_EVENT = "ct-unauthorized";
 /** Fired on `window` when the server says this session must set a new password first (ADR-0054). */
@@ -33,7 +35,8 @@ export class ApiError extends Error {
  */
 export async function api(method, path, body) {
   /** @type {Record<string, string>} */
-  const headers = { accept: "application/json" };
+  // The page's language, so names the server writes (schema names, CSV headers) are the page's (ADR-0119).
+  const headers = { accept: "application/json", "accept-language": currentLanguage() };
   /** @type {RequestInit} */
   const init = { method, credentials: "same-origin", headers };
   // The automation rules an undo settles count dates in the reader's zone, as a batch's do (ADR-0087).

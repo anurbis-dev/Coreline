@@ -160,7 +160,8 @@ export async function exportCsv(pool: pg.Pool, schema: LoadedSchema, access: Acc
   const separator = input.separator ?? ",";
   const paths = columns.filter((c) => c.path).map((c) => ({ key: c.key, path: c.path! }));
   const contexts = columns.map((c): ExportTextContext => {
-    const choices = choiceLabels(schema, c.meta);
+    // Names in the reader's language (ADR-0119): the access schema carries them.
+    const choices = choiceLabels(access.schema, c.meta);
     return { ...(choices ? { choices } : {}), fps: Number(c.meta?.settings.fps ?? 24) };
   });
   const names = new LinkNames(pool, access);
@@ -235,7 +236,7 @@ export async function exportCsv(pool: pg.Pool, schema: LoadedSchema, access: Acc
 
   const stamp = new Date().toISOString().slice(0, 10);
   return {
-    fileName: `${type.labelPlural.replace(/[^\p{L}\p{N}_-]+/gu, "_") || type.key}-${stamp}.csv`,
+    fileName: `${(access.schema.types.get(type.key) ?? type).labelPlural.replace(/[^\p{L}\p{N}_-]+/gu, "_") || type.key}-${stamp}.csv`,
     chunks: lines(),
     abort: async () => {
       if (!started) await close(false);

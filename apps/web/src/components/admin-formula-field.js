@@ -3,6 +3,7 @@
 // records through the server's real SQL path, and offers the field types the result allows. The input, reference and
 // preview are the shared components/formula-input.js (the rule editor uses them too); this module adds the format.
 
+import { changedNames, namesField, newNames } from "../lib/schema-names.js";
 import { t } from "../i18n/index.js";
 import { api } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
@@ -164,6 +165,7 @@ export async function addFormulaField(schema, type, typeLabel, projectDefaultInp
       keepEdits: { dirty: editor.dirty },
       fields: [
         { key: "label", label: t("admin.label"), type: "text", required: true },
+        namesField("names", undefined, () => "", t("admin.label")),
         { key: "key", label: t("admin.key"), type: "text", required: true, hint: t("admin.keyHint") },
         { key: "description", label: t("admin.description"), type: "textarea" },
         ...projectDefaultInput(type, true),
@@ -175,6 +177,7 @@ export async function addFormulaField(schema, type, typeLabel, projectDefaultInp
         return api("POST", `/schema/entity-types/${type.key}/fields`, {
           key: v.key.trim(),
           label: v.label.trim(),
+          ...newNames("names", v.names),
           type: fieldType,
           ...(type.projectScoped && v.projectDefault === false ? { projectDefault: false } : {}),
           ...(v.description ? { description: v.description } : {}),
@@ -206,6 +209,7 @@ export async function editFormulaField(schema, type, field, typeLabel, projectDe
       keepEdits: { dirty: editor.dirty },
       fields: [
         { key: "label", label: t("admin.label"), type: "text", required: true, value: field.label },
+        namesField("names", field.names, () => field.label, t("admin.label")),
         { key: "description", label: t("admin.description"), type: "textarea", value: field.description },
         ...(field.projectDefault === undefined ? [] : projectDefaultInput(type, field.projectDefault)),
         { key: "formula", label: t("formulaField.definition"), type: "custom", section: true, element: editor.element, read: editor.read },
@@ -220,6 +224,7 @@ export async function editFormulaField(schema, type, field, typeLabel, projectDe
         if (fieldType === field.type) for (const k of Object.keys(before)) if (k !== "type" && !(k in display)) settings[k] = null;
         return api("PATCH", `/schema/entity-types/${type.key}/fields/${field.key}`, {
           label: v.label,
+          ...changedNames("names", field.names, v.names),
           description: v.description,
           ...(v.projectDefault !== undefined && v.projectDefault !== field.projectDefault ? { projectDefault: v.projectDefault } : {}),
           ...(same ? {} : { type: fieldType, settings }),

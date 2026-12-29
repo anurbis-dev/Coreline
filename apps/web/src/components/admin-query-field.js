@@ -1,6 +1,7 @@
 // Admin panel: query fields (ADR-0070), fields computed from the records that link to a record. The definition is
 // picked from what the server would take (lib/query-fields.js); the filter uses the shared filter builder.
 
+import { changedNames, namesField, newNames } from "../lib/schema-names.js";
 import { t } from "../i18n/index.js";
 import { api } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
@@ -166,6 +167,7 @@ export function addQueryField(schema, type, typeLabel, projectDefaultInput) {
     title: t("queryField.add"),
     fields: [
       { key: "label", label: t("admin.label"), type: "text", required: true },
+        namesField("names", undefined, () => "", t("admin.label")),
       { key: "key", label: t("admin.key"), type: "text", required: true, hint: t("admin.keyHint") },
       { key: "description", label: t("admin.description"), type: "textarea" },
       ...projectDefaultInput(type, true),
@@ -175,6 +177,7 @@ export function addQueryField(schema, type, typeLabel, projectDefaultInput) {
       api("POST", `/schema/entity-types/${type.key}/fields`, {
         key: v.key.trim(),
         label: v.label.trim(),
+        ...newNames("names", v.names),
         ...(type.projectScoped && v.projectDefault === false ? { projectDefault: false } : {}),
         ...(v.description ? { description: v.description } : {}),
         settings: { query: v.query },
@@ -197,6 +200,7 @@ export function editQueryField(schema, type, field, typeLabel, projectDefaultInp
     title: t("admin.editField", { name: field.label }),
     fields: [
       { key: "label", label: t("admin.label"), type: "text", required: true, value: field.label },
+        namesField("names", field.names, () => field.label, t("admin.label")),
       { key: "description", label: t("admin.description"), type: "textarea", value: field.description },
       ...(field.projectDefault === undefined ? [] : projectDefaultInput(type, field.projectDefault)),
       { key: "query", label: t("queryField.definition"), type: "custom", section: true, element: editor.element, read: editor.read },
@@ -204,6 +208,7 @@ export function editQueryField(schema, type, field, typeLabel, projectDefaultInp
     submit: (v) =>
       api("PATCH", `/schema/entity-types/${type.key}/fields/${field.key}`, {
         label: v.label,
+        ...changedNames("names", field.names, v.names),
         description: v.description,
         ...(v.projectDefault !== undefined && v.projectDefault !== field.projectDefault ? { projectDefault: v.projectDefault } : {}),
         // Sent only when changed, so an unchanged definition is not checked again.
