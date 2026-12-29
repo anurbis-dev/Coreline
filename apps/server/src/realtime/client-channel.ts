@@ -13,13 +13,14 @@ import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import type pg from "pg";
 import { WebSocketServer, type WebSocket } from "ws";
-import { CLIENT_LIVE_VIEWS, diffParts, keysOf, splitView, type ClientLiveView } from "@coreline/shared";
+import { CLIENT_LIVE_VIEWS, diffParts, keysOf, readerLanguage, splitView, type ClientLiveView } from "@coreline/shared";
 import { USER_EVENT, type AuthService, type User } from "../auth/auth.ts";
 import type { PermissionService } from "../auth/permissions.ts";
 import type { SchemaCache } from "../api/schema-cache.ts";
 import { sessionCookie } from "../api/auth-routes.ts";
 import type { PictureSource } from "../data/columns.ts";
 import { PROJECT_TYPE, type LoadedSchema } from "../meta/meta.ts";
+import { localizeSchema } from "../meta/localize.ts";
 import { loadSettings } from "../settings.ts";
 import { resolveSharing, type ResolvedSharing } from "../clients/config.ts";
 import { clientAccess, loadClientScope } from "../clients/access.ts";
@@ -65,6 +66,8 @@ interface ClientConn {
   ws: WebSocket;
   token: string;
   user: User;
+  /** The socket's Accept-Language: the language of its views when the account chose none (ADR-0119). */
+  acceptLanguage: string | undefined;
   /** Projects of the client's groups as last read: a batch of events elsewhere does not concern it. */
   projects: Set<number>;
   subs: Map<string, ClientSub>;
@@ -107,7 +110,8 @@ export class ClientChannel {
   /** The hub position at the last pass of ready files: previews made after a client's `since` are not in the journal. */
   private picturesSeq = -1;
   /** The sharing setting as it resolved for a schema version; dropped by settings and schema events. */
-  private sharing: { version: number; value: ResolvedSharing } | null = null;
+  /** Per schema version and reader language: the resolved setting carries choice labels (ADR-0119). */
+  private sharing = new Map<string, ResolvedSharing>();
   /** Moves with every setting or schema change, so a read that raced one is not cached. */
   private sharingGeneration = 0;
   /** The public branding last sent to sockets after a settings change (ADR-0101). */
@@ -156,7 +160,7 @@ export class ClientChannel {
       return;
     }
     this.wss.handleUpgrade(req, socket, head, (ws) => {
-      const conn: ClientConn = { ws, token, user: authenticated.user, projects: new Set(), subs: new Map(), unread: null };
+      const conn: ClientConn = { ws, token, user: authenticated.user, acceptLanguage: req.headers["accept-language"], projects: new Set(), subs: new Map(), unread: null };
       this.conns.add(conn);
       ws.on("close", () => this.conns.delete(conn));
       ws.on("message", (data) => {
@@ -209,7 +213,7 @@ export class ClientChannel {
 
   private async subscribe(conn: ClientConn, subId: string, view: ClientLiveView, type: string | null, id: number | null, since: number | null): Promise<void> {
     conn.subs.delete(subId);
-    const ctx = await this.context(conn.user, await this.deps.schemas.get());
+    const ctx = await this.context(conn, await this.deps.schemas.get());
     conn.projects = new Set(ctx.scope.projects);
     const body = await this.build(ctx, view, type, id);
     if (!body) return send(conn, { t: "gone", sub: subId });
@@ -267,17 +271,25 @@ export class ClientChannel {
   }
 
   private async resolved(schema: LoadedSchema): Promise<ResolvedSharing> {
-    if (this.sharing?.version === schema.version) return this.sharing.value;
+    const key = `${schema.version}:${schema.language ?? ""}`;
+    const cached = this.sharing.get(key);
+    if (cached) return cached;
     // Read outside the hub's queue too (badge counts): a setting change seen while reading must not be overwritten
     // by what was read before it, so the result is kept only when no change came in meanwhile.
     const generation = this.sharingGeneration;
     const value = resolveSharing(schema, (await loadSettings(this.deps.pool))["client.sharing"]);
-    if (generation === this.sharingGeneration) this.sharing = { version: schema.version, value };
+    if (generation === this.sharingGeneration) {
+      for (const k of this.sharing.keys()) if (!k.startsWith(`${schema.version}:`)) this.sharing.delete(k);
+      this.sharing.set(key, value);
+    }
     return value;
   }
 
   /** The client's view of the studio now: one scope read (ADR-0098: the scope is never cached across changes). */
-  private async context(user: User, schema: LoadedSchema): Promise<ClientContext> {
+  private async context(conn: ClientConn, stored: LoadedSchema): Promise<ClientContext> {
+    const user = conn.user;
+    // Views carry the reader's names (ADR-0119), as the client's REST routes build them.
+    const schema = localizeSchema(stored, readerLanguage(user.language, conn.acceptLanguage));
     const sharing = await this.resolved(schema);
     const scope = await loadClientScope(this.deps.pool, schema, sharing, user.id);
     return { schema, sharing, scope, access: clientAccess(user, schema, sharing, scope) };
@@ -305,7 +317,7 @@ export class ClientChannel {
   async batch(events: ChannelEvent[], lastSeq: number): Promise<void> {
     // First, whatever else: a later subscription must never be built with a setting that changed meanwhile.
     if (events.some((e) => e.entity_type === SETTINGS_EVENT || e.op === "schema")) {
-      this.sharing = null;
+      this.sharing.clear();
       this.sharingGeneration++;
     }
     if (!this.conns.size || !events.length) return;
@@ -328,22 +340,22 @@ export class ClientChannel {
     }
     if (!global && !shown.length) return;
 
-    const contexts = new Map<number, Promise<ClientContext>>();
+    const contexts = new Map<string, Promise<ClientContext>>();
     const bodies = new Map<string, Promise<unknown>>();
     for (const conn of [...this.conns]) {
       if (!conn.subs.size) continue;
       // A studio-wide change (a group, an account, the setting, a project) or a change in one of the client's projects.
       // A record without a project concerns nobody's scope.
       if (!global && ![...conn.projects].some((p) => touched.has(p))) continue;
-      let ctxP = contexts.get(conn.user.id);
-      if (!ctxP) contexts.set(conn.user.id, (ctxP = this.context(conn.user, schema)));
+      let ctxP = contexts.get(contextKey(conn));
+      if (!ctxP) contexts.set(contextKey(conn), (ctxP = this.context(conn, schema)));
       for (const sub of [...conn.subs.values()]) {
         // One client's failure must not cost the others their updates: that view is asked for again by the page.
         try {
           const ctx = await ctxP;
           conn.projects = new Set(ctx.scope.projects);
           if (!global && !this.concerns(sub, shown, containerTypes, sharing, ctx)) continue;
-          const key = `${conn.user.id}:${sub.view}:${sub.type}:${sub.id}`;
+          const key = `${contextKey(conn)}:${sub.view}:${sub.type}:${sub.id}`;
           let bodyP = bodies.get(key);
           if (!bodyP) bodies.set(key, (bodyP = this.build(ctx, sub.view, sub.type, sub.id)));
           this.push(conn, sub, await bodyP, lastSeq);
@@ -404,13 +416,13 @@ export class ClientChannel {
   async resign(): Promise<void> {
     if (!this.conns.size) return;
     const schema = await this.deps.schemas.get();
-    const contexts = new Map<number, Promise<ClientContext>>();
+    const contexts = new Map<string, Promise<ClientContext>>();
     for (const conn of [...this.conns]) {
       for (const sub of [...conn.subs.values()]) {
         if (sub.view === "feedback" || Date.now() - sub.signedAt <= RESIGN_MS) continue;
         try {
-          let ctxP = contexts.get(conn.user.id);
-          if (!ctxP) contexts.set(conn.user.id, (ctxP = this.context(conn.user, schema)));
+          let ctxP = contexts.get(contextKey(conn));
+          if (!ctxP) contexts.set(contextKey(conn), (ctxP = this.context(conn, schema)));
           this.push(conn, sub, await this.build(await ctxP, sub.view, sub.type, sub.id), this.deps.lastSeq());
         } catch (e) {
           console.error("client channel: resign", e);
@@ -425,13 +437,13 @@ export class ClientChannel {
     this.picturesSeq = this.deps.lastSeq();
     if (!this.conns.size) return;
     const schema = await this.deps.schemas.get();
-    const contexts = new Map<number, Promise<ClientContext>>();
+    const contexts = new Map<string, Promise<ClientContext>>();
     for (const conn of [...this.conns]) {
       for (const sub of [...conn.subs.values()]) {
         if (sub.view === "feedback") continue;
         try {
-          let ctxP = contexts.get(conn.user.id);
-          if (!ctxP) contexts.set(conn.user.id, (ctxP = this.context(conn.user, schema)));
+          let ctxP = contexts.get(contextKey(conn));
+          if (!ctxP) contexts.set(contextKey(conn), (ctxP = this.context(conn, schema)));
           this.push(conn, sub, await this.build(await ctxP, sub.view, sub.type, sub.id), this.deps.lastSeq());
         } catch (e) {
           console.error("client channel: pictures", e);
@@ -456,7 +468,7 @@ export class ClientChannel {
       if (!n)
         counts.set(
           conn.user.id,
-          (n = this.context(conn.user, schema).then((ctx) => {
+          (n = this.context(conn, schema).then((ctx) => {
             // The projects a socket without views follows too, so later batches recount its badge.
             for (const c of targets) if (c.user.id === conn.user.id) c.projects = new Set(ctx.scope.projects);
             return unreadNotices(this.deps.pool, this.feedback, ctx);
@@ -507,6 +519,11 @@ export class ClientChannel {
       }
     }
   }
+}
+
+/** Contexts are shared by the sockets of one account that read in one language. */
+function contextKey(conn: ClientConn): string {
+  return `${conn.user.id}:${readerLanguage(conn.user.language, conn.acceptLanguage)}`;
 }
 
 function send(conn: ClientConn, msg: unknown): void {

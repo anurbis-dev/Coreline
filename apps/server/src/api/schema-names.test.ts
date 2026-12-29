@@ -163,7 +163,7 @@ describe("schema display names per language", { skip: skipWithoutDb }, () => {
     assert.equal((await call("PATCH", "/api/schema/entity-types/shot/fields/code", { names: { ru: "Шифр" } })).status, 200);
     assert.deepEqual(events.length + 1, (await schemaEvents()).length);
     assert.equal((await call("PATCH", "/api/schema/entity-types/shot/fields/kind", { settings: { values: [{ key: "cg", label: "CG", names: { ru: "CG-графика" } }, { key: "live", label: "Live", names: { ru: "Натура" } }] } })).status, 200);
-    assert.equal((await call("PATCH", "/api/schema/status-lists/st", { names: { ru: "Статус" }, statuses: [{ key: "wtg", label: "Waiting" }, { key: "ip", label: "In progress", names: { ru: "В работе" } }] })).status, 200);
+    assert.equal((await call("PATCH", "/api/schema/status-lists/st", { names: { ru: "Статус" }, statuses: [{ key: "wtg", label: "Waiting", names: {} }, { key: "ip", label: "In progress", names: { ru: "В работе" } }] })).status, 200);
     const ann = await schemaOf("ann");
     assert.equal(shotOf(ann).label, "Shot", "no Russian name any more");
     assert.equal(fieldOf(ann, "code").label, "Шифр");
@@ -257,5 +257,27 @@ describe("schema display names per language", { skip: skipWithoutDb }, () => {
     assert.deepEqual(after.statusLists[0]!.statuses[0]!.names, { ru: "Ждёт" });
     // Importing the same file again changes nothing.
     assert.deepEqual((await planImport(db.pool, edited)).plan.names, []);
+  });
+
+  test("a list or choices saved without names keep their translations; a bad translation blocks a whole import", async () => {
+    // A script that knows nothing of translations (e.g. `coreline schema update-status-list --statuses`) loses none.
+    const st = (await schemaOf("admin", "?language=primary")).statusLists.st;
+    assert.equal((await call("PATCH", "/api/schema/status-lists/st", { statuses: st.statuses.map((s: { key: string; label: string }) => ({ key: s.key, label: s.label })) })).status, 200);
+    assert.deepEqual((await schemaOf("ann")).statusLists.st.statuses.map((s: { label: string }) => s.label), ["Ждёт", "В работе"]);
+    assert.equal((await call("PATCH", "/api/schema/entity-types/shot/fields/kind", { settings: { values: [{ key: "cg", label: "CG" }, { key: "live", label: "Live" }] } })).status, 200);
+    assert.deepEqual(fieldOf(await schemaOf("ann"), "kind").settings.values.map((v: { label: string }) => v.label), ["CG-графика", "Натура"]);
+
+    // Checked in the plan, before anything changes: nothing of the document is created.
+    const doc = await exportSchema(db.pool);
+    doc.entityTypes.push({ key: "seq", label: "Sequence", labelPlural: "Sequences", projectScoped: true, fields: [] } as unknown as SchemaDocument["entityTypes"][number]);
+    const shot = doc.entityTypes.find((t) => t.key === "shot")!;
+    (shot.fields.find((f) => f.key === "kind")!.settings.values as Array<{ names?: object }>)[1]!.names = { de: "Realfilm" };
+    doc.statusLists[0]!.statuses[1]!.names = { ru: "" };
+    const { plan } = await planImport(db.pool, doc);
+    assert.equal(plan.conflicts.length, 2, JSON.stringify(plan.conflicts));
+    assert.match(plan.conflicts.join("\n"), /choice "shot\.kind\.live".*"de"/);
+    assert.match(plan.conflicts.join("\n"), /status "st\.ip"/);
+    await assert.rejects(importSchema(db.pool, meta, null, doc), /import blocked by conflicts/);
+    assert.equal((await exportSchema(db.pool)).entityTypes.some((t) => t.key === "seq"), false);
   });
 });

@@ -729,7 +729,7 @@ export class MetaService {
       if (patch.names !== undefined) await c.query("UPDATE status_lists SET names = $2 WHERE key = $1", [key, patchedNames(l.rows[0].names, patch.names, `status list "${key}"`)]);
       if (patch.statuses) {
         checkChoices(patch.statuses, before.map((s) => s.key as string), "status");
-        const statuses = patch.statuses.map((st) => withNames(st));
+        const statuses = keepNames(patch.statuses, before).map((st) => withNames(st));
         patch = { ...patch, statuses };
         // A status that is a field's default stays visible (ADR-0030), retired fields included: they can come back.
         const defaults = await c.query(
@@ -1025,7 +1025,7 @@ async function mergeSettings(c: pg.ClientBase, f: { type: FieldType; settings: R
     if (k === "default") continue;
     if (k === "values" && (f.type === "enum" || f.type === "multi_enum")) {
       checkChoices(v as ChoiceInput[], ((f.settings.values as ChoiceInput[] | undefined) ?? []).map((x) => x.key), "choice");
-      out.values = (v as ChoiceInput[]).map((x) => withNames(x));
+      out.values = keepNames(v as ChoiceInput[], (f.settings.values as ChoiceInput[] | undefined) ?? []).map((x) => withNames(x));
     } else if (k === "targets" && (f.type === "entity" || f.type === "multi_entity")) {
       const before = (f.settings.targets as string[] | undefined) ?? [];
       if (!Array.isArray(v) || before.some((t) => !(v as string[]).includes(t))) throw new MetaError("link targets can be added, not removed");
@@ -1285,6 +1285,14 @@ function patchedNames(before: unknown, patch: unknown, what: string): Names {
   const problem = namesPatchProblem(patch);
   if (problem) throw new MetaError(`${what}: ${problem}`);
   return mergeNames(cleanNames(before), patch as Record<string, string | null>);
+}
+
+/**
+ * A whole list of choices or statuses sent back: an item without `names` keeps the translations it had (a client or a
+ * script that knows nothing of them loses none), and `names: {}` clears them (ADR-0119).
+ */
+function keepNames<T extends { key: string; names?: unknown }>(items: T[], before: Array<{ key: string; names?: unknown }>): T[] {
+  return items.map((x) => (x.names !== undefined ? x : { ...x, names: before.find((b) => b.key === x.key)?.names }));
 }
 
 /** The item with its translations cleaned, and without `names` when it has none (choices, statuses, events). */

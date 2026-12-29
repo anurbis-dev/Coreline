@@ -30,8 +30,8 @@ class Socket {
   private waiters: Array<{ pred: (m: Msg) => boolean; resolve: (m: Msg) => void }> = [];
   private closeWaiters: Array<(code: number) => void> = [];
 
-  constructor(url: string, token: string) {
-    this.ws = new WebSocket(url, { headers: { authorization: `Bearer ${token}` } });
+  constructor(url: string, token: string, headers: Record<string, string> = {}) {
+    this.ws = new WebSocket(url, { headers: { authorization: `Bearer ${token}`, ...headers } });
     this.ws.on("message", (d) => {
       const m = JSON.parse(d.toString()) as Msg;
       const w = this.waiters.find((x) => x.pred(m));
@@ -106,8 +106,8 @@ describe("client channel", { skip: skipWithoutDb }, () => {
     tokens[login] = ok(await call(null, "POST", "/api/client/invite/accept", { token, password: `${login}-password-1`, returnToken: true })).token;
     return Number(r.user.id);
   };
-  const open = async (who: string) => {
-    const s = new Socket(`${base}${CLIENT_CHANNEL_PATH}`, tokens[who]!);
+  const open = async (who: string, headers: Record<string, string> = {}) => {
+    const s = new Socket(`${base}${CLIENT_CHANNEL_PATH}`, tokens[who]!, headers);
     sockets.push(s);
     await s.opened();
     await s.next((m) => m.t === "hello");
@@ -214,6 +214,26 @@ describe("client channel", { skip: skipWithoutDb }, () => {
     assert.equal(again.same, true);
     assert.equal(again.body, undefined);
     s.ws.close();
+  });
+
+  test("views carry the reader's names, as the REST routes build them (ADR-0119)", async () => {
+    const ru = { "accept-language": "ru" };
+    const restRu = await app.inject({ method: "GET", url: `/api/client/containers/playlist/${ids.acmeList}`, headers: { authorization: `Bearer ${tokens.acme}`, ...ru } });
+    assert.equal(restRu.statusCode, 200, restRu.body);
+    const s = await open("acme", ru);
+    const en = await open("acme");
+    const viewRu = await sub(s, "list", "container", { type: "playlist", id: ids.acmeList });
+    const viewEn = await sub(en, "list", "container", { type: "playlist", id: ids.acmeList });
+    const { seq: _seq, ...restBody } = restRu.json() as Record<string, unknown>;
+    assert.deepEqual(viewRu.body, restBody);
+    assert.match(words(viewRu.body), /Плейлист|Версии|Версия/);
+    assert.doesNotMatch(words(viewEn.body), /Плейлист|Версии|Версия/);
+    // A change pushed to both sockets keeps each one's language.
+    await update("playlist", ids.acmeList, { description: "names check" });
+    assert.doesNotMatch(words(await en.first()), /Плейлист|Версии|Версия/);
+    await s.first();
+    s.ws.close();
+    en.ws.close();
   });
 
   test("studio replies and decisions reach the item's feedback view live; internal notes and other groups' threads never do", async () => {

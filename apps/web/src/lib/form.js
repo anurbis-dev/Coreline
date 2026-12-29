@@ -399,7 +399,8 @@ export function choicesEditor(choices) {
       return kept.map((r) => {
         const { names, primaryLabel: _, ...row } = /** @type {ChoiceRow & { primaryLabel?: string }} */ (r.row);
         const clean = Object.fromEntries(Object.entries(names ?? {}).map(([k, v]) => [k, v.trim()]).filter(([, v]) => v));
-        return { ...row, label: row.label || row.key, ...(Object.keys(clean).length ? { names: clean } : {}) };
+        // Always sent: a list saved without `names` keeps what each item had, `{}` clears them (ADR-0119).
+        return { ...row, label: row.label || row.key, names: clean };
       });
     },
   };

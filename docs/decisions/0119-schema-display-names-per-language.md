@@ -73,7 +73,9 @@ schema metadata; they are out of scope (see Consequences).
   schema and reads it again in its own language.
 - **Editing.** The create and patch routes for types, fields and status lists take `names` (and `pluralNames` for
   types); choices and statuses take `names` per item inside their full lists. A patch **merges** maps: a string sets a
-  language, `null` or `""` removes it, other languages stay. The change is in the same transaction as any schema edit,
+  language, `null` or `""` removes it, other languages stay. In a full list of choices or statuses, an item sent
+  without `names` keeps the translations it had (scripts and older clients lose none) and `names: {}` clears them;
+  the web editor always sends the map. Schema import checks every translation in its plan, before anything changes. The change is in the same transaction as any schema edit,
   bumps the metadata version and writes the usual `schema` event with the names before and after. Only
   administrators edit the schema, as before.
 - **Search and filters.** Filters and saved views store keys, so they are unaffected. Global search matches record

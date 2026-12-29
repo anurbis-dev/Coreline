@@ -2,7 +2,7 @@
 // Import only adds: items that already exist must match, otherwise the import stops before changing anything.
 
 import type pg from "pg";
-import { FIELD_TYPES_FOR_RESULT, checkFormula, cleanNames, hasNames, isEntityRef, missingNames, type FieldDef, type FieldType, type Names, type Schema } from "@coreline/shared";
+import { FIELD_TYPES_FOR_RESULT, checkFormula, cleanNames, hasNames, isEntityRef, missingNames, namesProblem, type FieldDef, type FieldType, type Names, type Schema } from "@coreline/shared";
 import { canonical } from "../data/records.ts";
 import { MetaError, PROJECT_TYPE, type MetaService } from "./meta.ts";
 import type { ThumbnailSource } from "./thumbnail.ts";
@@ -125,6 +125,23 @@ export async function planImport(pool: pg.Pool, doc: unknown): Promise<{ doc: Sc
   const current = await exportSchema(pool);
   const plan: ImportPlan = { statusLists: [], entityTypes: [], fields: [], conflicts: [], names: [] };
   const same = (a: unknown, b: unknown) => canonical(a) === canonical(b);
+  // Translations are checked before anything changes, so a bad one cannot leave an import half done (ADR-0119).
+  const checkNames = (what: string, value: unknown) => {
+    const problem = namesProblem(value);
+    if (problem) plan.conflicts.push(`${what}: ${problem}`);
+  };
+  for (const list of d.statusLists) {
+    checkNames(`status list "${list.key}"`, list.names);
+    for (const st of list.statuses ?? []) checkNames(`status "${list.key}.${st.key}"`, st.names);
+  }
+  for (const type of d.entityTypes) {
+    checkNames(`entity type "${type.key}"`, type.names);
+    checkNames(`entity type "${type.key}" (plural)`, type.pluralNames);
+    for (const field of type.fields ?? []) {
+      checkNames(`field "${type.key}.${field.key}"`, field.names);
+      for (const choice of choicesIn(field.settings)) checkNames(`choice "${type.key}.${field.key}.${choice.key}"`, choice.names);
+    }
+  }
 
   for (const list of d.statusLists) {
     const existing = current.statusLists.find((l) => l.key === list.key);
