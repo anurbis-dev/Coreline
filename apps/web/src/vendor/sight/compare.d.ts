@@ -31,6 +31,11 @@ export interface SightCompare {
   layersHaveDraws(): boolean;
   syncDraws(): void;
   captureView(dpr: number): unknown;
+  /**
+   * The host's own marks on the shared timeline (Sight 0.196): replaces the list, `[]` clears it; with `lane` (a layer's
+   * asset id) `t` / `tEnd` are that clip's own seconds. A press seeks there and calls the host's `onHostMark(marks)`.
+   */
+  setHostMarks(marks: { id: unknown; t: number; tEnd?: number; label?: string; lane?: string; color?: string }[]): void;
   /** Resolves once the clips' frame rates are known. */
   ready(): Promise<unknown>;
   [member: string]: unknown;

@@ -916,23 +916,23 @@ var SightReviewCore = (function(){
       var bw = Math.max(0, d.border || 0), ix = d.x, iy = d.y, iw = d.w, ih = d.h;
       rot = d.rot ? [d.rot, ix + iw / 2, iy + ih / 2] : null;
       out = [];
-      // The shadow: stacked translucent rounded boxes (no blur filter — SVG ids and canvas filters differ
-      // between clients; this looks the same everywhere), offset down-right in the picture's own axes.
+      // The shadow follows the picture's alpha (PNG/WebP with transparency), not its box — with or without a
+      // border (0.184.1: a border no longer switches it to a box shadow). A blurred black silhouette of the
+      // picture itself (SVG filter / canvas shadowBlur), offset down-right in the picture's own axes.
       var sh = clamp(Number(d.shadow) || 0, 0, 1);
-      if (sh > 0 && !(bw > 0)){
-        // No border: the shadow follows the picture's alpha (PNG/WebP with transparency), not its box. A blurred
-        // black silhouette of the picture itself (SVG filter / canvas shadowBlur), offset in the picture's own axes.
-        var sp = Math.max(1, Math.min(Math.abs(iw), Math.abs(ih)) * 0.05);
-        out.push({ img: d.shot, x: ix, y: iy, w: iw, h: ih, crop: imgCrop(d), op: op, rot: rot, shadow: { dx: sp * 0.45, dy: sp * 0.7, blur: sp * 0.45, a: Math.min(1, sh * 0.7) } });
-      } else if (sh > 0){
-        var spread = Math.max(1, Math.min(iw, ih) * 0.05 + bw), N = 6;
-        var ux = rot ? Math.cos(d.rot * Math.PI / 180) : 1, uy = rot ? Math.sin(d.rot * Math.PI / 180) : 0;
-        var offx = spread * 0.45, offy = spread * 0.7, dx = offx * ux - offy * uy, dy = offx * uy + offy * ux;
-        for (var si = N; si >= 1; si--){
-          var e = spread * si / N, sx0 = ix - bw - e + dx, sy0 = iy - bw - e + dy;
+      if (sh > 0){
+        var sp = Math.max(1, Math.min(Math.abs(iw), Math.abs(ih)) * 0.05), sa = Math.min(1, sh * 0.7);
+        if (bw > 0){
+          // The frame is opaque, so it casts its own shadow: a soft ring of stacked translucent strokes (no filter)
+          // under the frame's stroke, same offset as the picture's; their combined core reaches the shadow alpha.
+          var N = 4, q = 1 - Math.pow(1 - sa, 1 / N), bl = sp * 0.45;
+          var ux = rot ? Math.cos(d.rot * Math.PI / 180) : 1, uy = rot ? Math.sin(d.rot * Math.PI / 180) : 0;
+          var offx = sp * 0.45, offy = sp * 0.7, dx = offx * ux - offy * uy, dy = offx * uy + offy * ux;
           var sr = rot ? [d.rot, ix + iw / 2 + dx, iy + ih / 2 + dy] : null;
-          out.push({ d: rectPath(sx0, sy0, iw + 2 * bw + 2 * e, ih + 2 * bw + 2 * e, e), fill: "#000000", op: op * sh * 0.32, rot: sr });
+          for (var si = N; si >= 1; si--)
+            out.push({ d: rectPath(ix - bw / 2 + dx, iy - bw / 2 + dy, iw + bw, ih + bw, 0), stroke: "#000000", sw: bw + 2 * bl * si / N, op: op * q, join: "round", rot: sr });
         }
+        out.push({ img: d.shot, x: ix, y: iy, w: iw, h: ih, crop: imgCrop(d), op: op, rot: rot, shadow: { dx: sp * 0.45, dy: sp * 0.7, blur: sp * 0.45, a: sa } });
       }
       out.push({ img: d.shot, x: ix, y: iy, w: iw, h: ih, crop: imgCrop(d), op: op, rot: rot });
       if (bw > 0) out.push({ d: rectPath(ix - bw / 2, iy - bw / 2, iw + bw, ih + bw, 0), stroke: d.borderColor || "#ffffff", sw: bw, op: op, join: "miter", rot: rot });
@@ -963,7 +963,8 @@ var SightReviewCore = (function(){
     var op = p.op != null && p.op < 1 ? ' opacity="' + r2(p.op) + '"' : "";
     var st;
     if (p.img !== undefined){
-      var u = imageUrl(p.img), c = p.crop || [0, 0, 1, 1];
+      // (p.src: a URL given directly — annotate.js's tool preview draws a stand-in picture, not a shot.)
+      var u = p.src ? String(p.src) : imageUrl(p.img), c = p.crop || [0, 0, 1, 1];
       if (p.shadow){
         // Shadow-only prim: the picture turned black, scaled to the shadow alpha, blurred, then moved. Ids are unique per page.
         if (!u) return "";
@@ -1442,7 +1443,10 @@ var SightReviewCore = (function(){
   // Whether a drawing with context `c` (data.ctx) shows on a frame `at`: {t, fps} = the video frame
   // at t seconds, {vk} = the 3D view vk (null vk: no saved view), null = a picture / no frame
   // context (always shown). Video: from t for max(hold, one frame), hold -1 = the whole clip.
+  // {pg} (0.179+) = a drawing sheet of a picture (null pg: the picture's main sheet, the drawings with no
+  // ctx / no pg): a drawing shows only on its own sheet.
   function ctxVisible(c, at){
+    if (at && Object.prototype.hasOwnProperty.call(at, "pg")) return ((c && c.pg) || null) === (at.pg || null);
     if (!c || !at) return true;
     if (at.t != null){
       if (c.t == null || c.hold === -1) return true;
@@ -1475,12 +1479,13 @@ var SightReviewCore = (function(){
   // ---- picture texts (FORMAT.md "note", `captions`) -------------------------------------------
   // A note's text is the topic; each of its pictures may carry a text of its own, kept in the note's
   // data.captions = {key: text}. A picture is {} (the image / PSD itself), {t} (a video frame),
-  // {vk} (a 3D view) or {shot: id} (an attached picture). Keys: "pic", "t:<seconds, 3 dp>",
-  // "vk:<view key>", "shot:<id>". A frame matches by `same(a, b)` (the client's own frame rule;
+  // {vk} (a 3D view), {pg} (a drawing sheet of a picture, 0.179+) or {shot: id} (an attached picture).
+  // Keys: "pic", "t:<seconds, 3 dp>", "vk:<view key>", "pg:<sheet key>", "shot:<id>". A frame matches by `same(a, b)` (the client's own frame rule;
   // default: within half a millisecond), so a frame time written by another client still finds it.
   function picKey(p){
     if (!p) return "pic";
     if (p.shot != null) return "shot:" + String(p.shot);
+    if (p.pg) return "pg:" + p.pg;
     if (p.vk) return "vk:" + p.vk;
     if (p.t != null && Number.isFinite(Number(p.t))) return "t:" + Number(p.t).toFixed(3);
     return "pic";
@@ -1490,7 +1495,7 @@ var SightReviewCore = (function(){
   function capKeys(caps, p, same){
     var k = picKey(p), out = [];
     if (!isObj(caps)) return out;
-    var isT = p && p.shot == null && !p.vk && p.t != null && Number.isFinite(Number(p.t));
+    var isT = p && p.shot == null && !p.vk && !p.pg && p.t != null && Number.isFinite(Number(p.t));
     Object.keys(caps).forEach(function(x){
       if (x === k) out.push(x);
       else if (isT && x.indexOf("t:") === 0 && Number.isFinite(Number(x.slice(2))) && (same || sameT)(Number(x.slice(2)), Number(p.t))) out.push(x);

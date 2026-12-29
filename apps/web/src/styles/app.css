@@ -6450,8 +6450,19 @@ ct-review {
   border-radius: var(--ct-radius);
 }
 
-.ct-vbar__mem[hidden] {
-  display: none;
+/* The speed button: Sight's .tl-fps (video-timeline.js) in Coreline's colours, a finger tall. */
+.ct-vbar .ct-vbar__rate {
+  min-height: var(--ct-touch);
+  color: var(--ct-muted);
+}
+
+.ct-vbar .ct-vbar__rate:hover {
+  color: var(--ct-text);
+  background: var(--ct-hover-bg);
+}
+
+.ct-vbar .ct-vbar__rate.on {
+  color: var(--ct-accent-highlight);
 }
 
 /* The video's own position menu (video-bar.js vposMenu). */

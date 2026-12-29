@@ -736,6 +736,8 @@ export function createCorelineStore(options) {
 
     /** The file in the review's field (`GET /api/records/.../files/:field`), or null. @param {string} aid */
     file: (aid) => reviews.get(aid)?.file ?? null,
+    /** The review's rows as last read or received, without reading (none when it was never read). @param {string} aid */
+    rowsNow: (aid) => liveRows(aid),
     /**
      * Whether the user may do `cap` with the review (ADR-0039): the server's `caps` from its last read; true until
      * the review was read (the server refuses what is not allowed anyway).

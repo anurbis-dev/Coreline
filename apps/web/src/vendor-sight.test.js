@@ -110,3 +110,13 @@ test("Sight still marks its notes on the bar's track as .an-mk[data-t] (note mar
   assert.match(text, /<i class="an-mk note/);
   assert.match(text, / data-t="\$\{t\}" data-note=/);
 });
+
+test("Sight's compare still takes host marks, calls onHostMark and asks store.video.scrubAudio (ADR-0123 amendment, ADR-0116)", () => {
+  const text = readFileSync(join(src, "vendor/sight/compare.js"), "utf8");
+  // The returned API names setHostMarks; a press hands the host's own mark objects back.
+  assert.match(text, /return \{[^}]*\bsetHostMarks\b/);
+  assert.match(text, /host\.onHostMark\?\.\(g\.items\.map\(\(it\) => it\.h\.m\)\)/);
+  // A lane is matched as a string, so Coreline's asset ids work; times are that clip's own.
+  assert.match(text, /String\(x\.id\) === String\(h\.lane\)/);
+  assert.match(text, /host\.store\?\.video\?\.scrubAudio/);
+});

@@ -3,7 +3,8 @@
 // two fingers mean, the same way everywhere.
 //
 // The gesture contract: a click (no move ≥ 4 px) is reported after 250 ms unless a second click comes
-// (a double-click is the viewer's own); a left drag scrubs (a video) or pans (pictures only); a right drag
+// (a double-click is the viewer's own) — or at once with instantClick (a video's play / pause: a toggle, which a
+// second click inside the 250 ms calls again to undo, so a double-click leaves the play state as it was); a left drag scrubs (a video) or pans (pictures only); a right drag
 // zooms anchored at the press and a middle drag pans (swapped with the theme's zoomButton "middle": dragButtons); the wheel zooms about the cursor; Shift held slows every
 // drag (scrub ×0.1, zoom / pan ×0.2) and may change mid-drag without a jump; two fingers pinch-zoom and pan
 // by their middle. A mode's own drags (a split, an Alt turn) are claimed before any of that.
@@ -69,6 +70,9 @@ export function pinchTracker(){
 //                             selects the layer under it); null: the default meaning of the button.
 //                             cursor: the claimed drag's gesture cursor (cursors.js: "rotate", "resize-x" …)
 //   click()                   a click, after the 250 ms hold
+//   instantClick: true        click() at once on the release; a second click within 250 ms calls click() again
+//                             as click(true) (it must be a toggle: the second call undoes the first, and may put
+//                             back what the first moved, e.g. the frame) before the dblclick
 //   dblclick(e)               anywhere on el (canStart is not asked)
 //   scrub: { begin(e) → bool, to(frac, ev), end(cancelled) }
 //                             a left drag: begin false (nothing to scrub) → it pans. frac: the drag so far as
@@ -129,7 +133,14 @@ export function attachViewerInput(el, o = {}){
     }
     // A click: decided on pointerup (not the click event, so an annotator's click suppression is not involved).
     // A second one inside the hold is a double-click's: neither toggles (the dblclick event does its own thing).
+    // instantClick: the first toggled at once (no 250 ms wait before a video plays / pauses); the second one undoes it.
     if (d.kind === "press" && !cancelled && ev?.type === "pointerup" && o.click && alive){
+      if (o.instantClick){
+        if (clickT){ dropClick(); o.click(true); return; }
+        o.click();
+        clickT = setTimeout(() => { clickT = 0; }, CLICK_MS);
+        return;
+      }
       if (clickT){ dropClick(); return; }
       clickT = setTimeout(() => { clickT = 0; if (alive) o.click(); }, CLICK_MS);
     }

@@ -21,8 +21,6 @@ export const keyName = (c) => c.split("+").map((k) => KEY_NAMES[k] || k.replace(
 // "?": the Shift+Slash key, or the "?" character wherever a layout puts it (German Shift+ß, French Shift+,).
 export const isHelpKey = (e) => hotkey(e, "Shift+Slash") || hotkey(e, "Shift+?") || hotkey(e, "?");
 
-// The one line a top bar shows instead of a list of shortcuts.
-export const HELP_HINT = "Hit ? for detailed controls description and full hotkeys mapping list";
 
 let styled = false;
 function ensureStyle(){

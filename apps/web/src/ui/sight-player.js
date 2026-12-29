@@ -13,12 +13,13 @@ export function videoBarElement() {
     "div",
     { class: "vbar ct-vbar" },
     h("button", { type: "button", class: "ct-vbar__btn ct-vbar__play", "data-play": "", title: t("review.play"), "aria-label": t("review.play") }, "▶"),
+    // The speed button (video-bar.js bindRate since Sight 0.18x): drag up / down, tap snaps to a common rate.
+    h("button", { type: "button", class: "tl-fps ct-vbar__rate", "data-rate": "" }),
     h("span", { class: "ct-vbar__time", "data-cur": "", tabindex: "0" }),
     h("div", { class: "vtrack ct-vbar__track" }, h("div", { class: "vcaches" }), h("div", { class: "vplay" })),
     h("span", { class: "ct-vbar__time ct-vbar__dur", "data-dur": "" }),
     h("span", { class: "ct-vbar__snd" }, h("button", { type: "button", class: "ct-vbar__btn", "data-snd": "" }), h("div", { class: "vpop", hidden: true }, h("i"), h("b"))),
     h("button", { type: "button", class: "ct-vbar__btn", "data-loop": "" }),
-    h("span", { class: "ct-vbar__mem", "data-mem": "", hidden: true }),
   );
 }
 

@@ -1052,7 +1052,7 @@ export function createModel3d(host){
           }
         };
         // Shift+right-click-drag rotates all lights + the environment map around the vertical axis (across) or
-        // raises / lowers all lights (up / down, whichever axis the drag starts along: lightPitch, added to each light's elevation; the environment
+        // raises / lowers all lights (up / down, at the same time: lightPitch, added to each light's elevation; the environment
         // map only turns, a tilted horizon would look wrong). Registered before OrbitControls binds its own
         // pointerdown below, so on the shared
         // canvas element this handler runs first and can stopImmediatePropagation() to keep
@@ -1061,24 +1061,15 @@ export function createModel3d(host){
           if (e.button !== 2 || !e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
           e.preventDefault();
           e.stopImmediatePropagation();
-          lightDrag = { x: e.clientX, y: e.clientY, yaw0: V().lightYaw, pitch0: V().lightPitch ?? 0, axis: null };
+          lightDrag = { x: e.clientX, y: e.clientY, yaw0: V().lightYaw, pitch0: V().lightPitch ?? 0 };
           renderer.domElement.setPointerCapture(e.pointerId);
           setCursor(renderer.domElement, "gesture", "rotate");
         });
         renderer.domElement.addEventListener("pointermove", (e) => {
           if (!lightDrag) return;
-          // The drag keeps the axis it starts along (past 6 px), so a turn does not tilt the lights by its wobble
-          // and a raise does not turn them; a new press for the other axis.
+          // Both axes at once (owner's call): across turns, up / down raises / lowers, a diagonal does both.
           const ddx = e.clientX - lightDrag.x, ddy = e.clientY - lightDrag.y;
-          if (!lightDrag.axis){
-            if (Math.hypot(ddx, ddy) < 6) return;
-            lightDrag.axis = Math.abs(ddx) >= Math.abs(ddy) ? "x" : "y";
-          }
-          if (lightDrag.axis === "y"){
-            V().lightPitch = Math.min(90, Math.max(-90, lightDrag.pitch0 - ddy * 0.5));
-            host.saveV3D();
-            return;
-          }
+          V().lightPitch = Math.min(90, Math.max(-90, lightDrag.pitch0 - ddy * 0.5));
           let yaw = (lightDrag.yaw0 + ddx * 0.5) % 360;
           if (yaw > 180) yaw -= 360; else if (yaw < -180) yaw += 360;
           V().lightYaw = yaw;

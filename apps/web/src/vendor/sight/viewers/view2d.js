@@ -87,10 +87,19 @@ export function mount2d(stage, a, src, opts, host, makeVideo){
     if (vs.mode === "fit") toFit(); else apply();
     paintMirBtns();
   }
+  // F / a double-click on a turned picture first takes the turn off (mirrors stay) and fits; only an
+  // unturned picture gets the usual fit (F) or fit ⇄ 100 % (double-click). Returns true when it unturned.
+  function unturnFit(){
+    if (!turn.rot) return false;
+    turn.rot = 0;
+    if (!opts.embedded) host.saveTurn(a.id, turn);
+    toFit();
+    return true;
+  }
   const vid = isVid ? makeVideo({ el, wrap, a, opts, host, L, apply: () => apply() }) : null;
   if (L() && !opts.embedded){
     const lt = L();
-    lt.video = isVid ? el : null; lt.setZoom = (n) => toScale(n); lt.fit = () => toFit();
+    lt.video = isVid ? el : null; lt.setZoom = (n) => toScale(n); lt.fit = () => { if (!unturnFit()) toFit(); };
     lt.vctl = isVid ? vid.transport : null;
     if (isVid && !opts.adopt){ host.vApplySnd(el); host.vApplyLoop(el); } else if (isVid) host.vApplyLoop(el);
     lt.turn = () => setTurn({ ...turn, rot: turn.rot + 90 });
@@ -230,6 +239,7 @@ export function mount2d(stage, a, src, opts, host, makeVideo){
   // 15° steps. On a video Alt-drag scrubs too (Ctrl held: snapped to the annotated frames, scrubSnap). Alt over a
   // drawing tool hands the press to the viewer (annotate.js altCam), so while annotating R + Alt-drag turns.
   stage._vinput?.destroy(); // (the viewer this stage held before: its window listeners, a held click)
+  let clickAt = null; // the frame a click's play started from (instantClick: a double-click puts it back)
   const input = attachViewerInput(wrap, {
     claim: (e) => {
       if (!(e.button === 0 && host.rotHeld() && !(e.ctrlKey || e.metaKey))) return null;
@@ -251,8 +261,16 @@ export function mount2d(stage, a, src, opts, host, makeVideo){
         },
       };
     },
-    click: isVid ? () => { if (!el.isConnected) return; if (el.paused) el.play(); else el.pause(); } : null,
-    dblclick: (e) => { e.preventDefault(); if (vs.mode === "fit") toOne(); else toFit(); },
+    // (undo: a double-click's second click — a play the first one started goes back to its frame)
+    click: isVid ? (undo) => {
+      if (!el.isConnected) return;
+      if (undo && clickAt){ const t = clickAt.t; clickAt = null; el.pause(); vid.transport.seek(t); return; }
+      clickAt = el.paused ? { t: el.currentTime } : null;
+      if (el.paused) el.play(); else el.pause();
+    } : opts.embedded ? null : (undo) => { host.seqTap?.(undo); }, // a still in a sequence plays / pauses its clock (else nothing)
+
+    instantClick: true, // (play / pause on the release, not 250 ms later; a double-click undoes it, then fits)
+    dblclick: (e) => { e.preventDefault(); if (unturnFit()) return; if (vs.mode === "fit") toOne(); else toFit(); },
     scrub: isVid ? vid.dragScrub : null,
     pan: (dx, dy) => {
       vs.pan = { x: vs.pan.x + dx, y: vs.pan.y + dy }; // (a screen move of the picture's centre, turned or not)
