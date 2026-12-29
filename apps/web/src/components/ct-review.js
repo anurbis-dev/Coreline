@@ -13,6 +13,7 @@ import { readPersonal, writePersonal } from "../lib/personal-storage.js";
 import { NOTE, noteAnchor, notesOf, noteParam, timeParam } from "../lib/notes.js";
 import { frameOfTime, loadFrameRoles, startFrameOf, timeOfFrame } from "../lib/note-frames.js";
 import { NoteMarks } from "./note-marks.js";
+import { CompareNoteMarks } from "../lib/compare-note-marks.js";
 import { viewParam } from "../lib/model-view.js";
 import { realtime, SCHEMA_EVENT } from "../lib/realtime.js";
 import { newerRecord, statusFieldOf } from "../lib/review-status.js";
@@ -778,6 +779,13 @@ export class CtReview extends HTMLElement {
     // compare.js reads every layer's rows for its timeline marks; through peekRows that read does not move the review
     // shots are stored with (the annotator's own file sets it).
     const cmpStore = { ...store, loadRows: store.peekRows };
+    const noteMarks = await this.compareNoteMarks(schema, target, record, store, (m) => cmp.setHostMarks(m));
+    if (token !== this.token) {
+      noteMarks?.destroy();
+      container.remove();
+      return;
+    }
+    const followLayers = () => noteMarks?.sync(cmp.session()?.ids ?? []);
     const an = compareAnnotating({
       annot: cmpAnnot,
       watch: (x, apply) => store.watch(x, apply),
@@ -819,7 +827,20 @@ export class CtReview extends HTMLElement {
       // Annotating (ADR-0111), as Sight's own page wires it. No `showHelp`: Coreline has no "?" sheet for the
       // compare, so compare.js shows neither the "?" button nor its "Hit ? for detailed controls" hint (Sight 0.160.1).
       ...an.hooks,
+      // The layers' notes on frames (ADR-0123) follow the layers: compare.js has no "layer added" hook, so
+      // the set is checked when the selected layer or the layout changes (adding one re-lays the compare out).
+      onView: (/** @type {any} */ view) => {
+        an.hooks.onView(view);
+        followLayers();
+      },
+      onPlaced: () => {
+        an.hooks.onPlaced();
+        followLayers();
+      },
+      onRemove: () => queueMicrotask(followLayers),
+      onHostMark: (/** @type {import("../lib/compare-note-marks.js").HostMark[]} */ marks) => void this.pickCompareNote(marks, cmp, cmpAnnot),
       onClose: () => {
+        noteMarks?.destroy();
         an.close();
         container.remove();
         // compare.js and its annotator read other reviews, which moves the store's open review: back to this one, so
@@ -833,10 +854,13 @@ export class CtReview extends HTMLElement {
       },
     });
     an.ctx.cmp = cmp;
+    // Sight's own notes on the selected layer changed: its mirrored records are not marked twice.
+    an.ctx.onMarks = () => noteMarks?.paint();
     this.compare = cmp;
     const ok = await cmp.open(ids, focusAid, stored?.session);
     if (!ok) {
       if (cmp.isOpen()) cmp.close();
+      noteMarks?.destroy();
       an.close();
       container.remove();
       this.compare = null;
@@ -865,6 +889,7 @@ export class CtReview extends HTMLElement {
       if (i >= 0) this.cleanups.splice(i, 1);
     };
     this.cleanups.push(cleanup);
+    followLayers();
     if (stored) {
       // Clip offsets are in frames: the frame rate is read before landing on the note's frame.
       await cmp.ready();
@@ -876,6 +901,56 @@ export class CtReview extends HTMLElement {
       if (stored.at !== null) cmp.seekLayer(sel, stored.at);
       if (stored.note) void cmpAnnot.focusNote?.(stored.note, sel);
     }
+  }
+
+  /**
+   * Host marks for the compare's layers' notes on frames (ADR-0123), or null when this server's notes have no
+   * frame field (as on the review screen: only the starter's note type is known here, lib/notes.js).
+   * @param {any} schema
+   * @param {{ type: string, id: number }} target
+   * @param {any} record the reviewed record (its first frame is not read again)
+   * @param {ReturnType<typeof createCorelineStore>} store
+   * @param {(marks: import("../lib/compare-note-marks.js").HostMark[]) => void} setHostMarks
+   */
+  async compareNoteMarks(schema, target, record, store, setHostMarks) {
+    const roles = await loadFrameRoles(api);
+    const notes = schema ? notesOf(schema) : null;
+    if (!roles?.frame || !notes || roles.type !== NOTE.type || !notes.type.fields.some((/** @type {any} */ f) => f.key === roles.frame && f.enabled !== false)) return null;
+    const records = new Map(record ? [[`${target.type}/${target.id}`, { ...record, type: target.type }]] : []);
+    return new CompareNoteMarks({
+      setHostMarks,
+      roles,
+      body: NOTE.body,
+      anchorOf: (type) => noteAnchor(notes, type)?.key ?? null,
+      fileOf: (aid) => store.file(aid),
+      rowsOf: (aid) => store.rowsNow(aid),
+      records,
+      api,
+    });
+  }
+
+  /**
+   * A press on a note's mark in the compare (compare.js `onHostMark`, after it sought there): a note mirrored from the
+   * selected layer's review opens in the compare's notes panel; any other note shows its frame and first words.
+   * @param {import("../lib/compare-note-marks.js").HostMark[]} marks the marks pressed, earliest first
+   * @param {any} cmp
+   * @param {any} cmpAnnot
+   */
+  async pickCompareNote(marks, cmp, cmpAnnot) {
+    const first = marks[0];
+    if (!first) return;
+    const preview = marks.length > 1 ? t("noteMarks.group", { n: marks.length, first: first.label }) : first.label;
+    if (first.lane === cmp.selectedId()) {
+      try {
+        // 404 for a note that mirrors no review (a dailies note) or one the reader cannot see.
+        const src = await api("GET", `/review-notes/${NOTE.type}/${first.id}`);
+        const focus = String(src?.reply || src?.row || "").toLowerCase();
+        if (focus && reviewAssetId(src) === first.lane && cmp.isOpen() && cmp.selectedId() === first.lane && (await cmpAnnot.focusNote?.(focus, first.lane))) return;
+      } catch {
+        // Shown as a preview below.
+      }
+    }
+    if (cmp.isOpen()) showMessage(preview);
   }
 
   /**

@@ -1,14 +1,17 @@
 // The video viewer's bar (part of the video module, viewers/video.js; R0b-2): sound, loop, the position field
 // (fps from the store), the playhead and the RAM strip, the track's scrub. Moved out of index.html unchanged;
-// the frame's DOM (light.bar: .vtrack, .vplay, .vcaches, [data-mem], [data-snd], .vpop, [data-loop], [data-cur],
-// [data-dur]) is still the frame's, built by the lightbox.
+// the frame's DOM (light.bar: .vtrack, .vplay, .vcaches, [data-snd], .vpop, [data-loop], [data-rate],
+// [data-cur], [data-dur]) is still the frame's, built by the lightbox. The track, the loop icon and the speed button
+// are the shared video timeline's (../video-timeline.js), the same as the compare's.
 //
 // ---- Video bar: sound, loop, position field ---------------------------------------------------------
 // Sound: click = mute / unmute, press and drag up / down = volume (a slider pops up above the icon),
-// right-click / long press = "scrub audio" (the sound is heard while scrubbing). Loop: replay this clip at its end
-// (inside a sequence the sequence bar's loop rules, so the button hides). The position field: click = type a
-// frame to jump to, right-click / long press = display (frame / time / both, local or sequence time). All of it
-// is the player's, not the clip's, and kept in localStorage.
+// right-click / long press = "scrub audio" (the sound is heard while scrubbing). Loop: replay this clip at its end;
+// inside a sequence the same button loops the whole sequence (the clips' own loop is off there). One setting for
+// both. Speed (the fps button): drag up / down, click = the nearest common rate, right-click / long press = the
+// clip's own; it holds while the lightbox is open (every file, every clip of a sequence), 1 at each open. The
+// position field: click = type a frame to jump to, right-click / long press = display (frame / time / both, local
+// or sequence time). Sound, loop and the display are the player's, not the clip's, and kept in localStorage.
 //
 // host (the frame; Sight's lightbox in index.html):
 //   ctl()          the frame's state object (Sight: `light`, null once closed): bar, el, video, asset, vctl, seq,
@@ -18,10 +21,12 @@
 //   curAsset()     the asset on screen (a sequence's clip)
 //   flash(s), fmtTime(t), placeMenu(m, x, y), uiK()   the frame's helpers
 //   seqDurs(), seqLocate(T), seqGo(k, t, play), paintSeqBar(full)   the sequence player
+//   seqLoopSet(on)                                                  a sequence's loop follows the button
 //   scrubSnapped(e), scrubSnap(t, tol), snapPx()                    Ctrl-scrub snap to an annotated frame
 import { paintCacheBars } from "./video-cache.js";
-import { createScrubAudio } from "./scrub-audio.js";
+import { createScrubAudio, loadSound } from "./scrub-audio.js";
 import { viewerT, escHtml } from "./viewer.js";
+import { paintLoop, pressGesture, bindRate, paintRate } from "../video-timeline.js";
 
 export function createVideoBar(host){
   const lt = () => host.ctl();
@@ -33,8 +38,6 @@ export function createVideoBar(host){
   const VICO = {
     snd: '<path d="M4 9.5h3l5-4v13l-5-4H4z"/><path d="M15.5 9.2a4 4 0 0 1 0 5.6"/><path d="M18.4 6.6a7.6 7.6 0 0 1 0 10.8"/>',
     sndoff: '<path d="M4 9.5h3l5-4v13l-5-4H4z"/><path d="m16 9.5 5 5M21 9.5l-5 5"/>',
-    loop: '<path d="M17 3l3 3-3 3"/><path d="M4 11.5V10a4 4 0 0 1 4-4h12"/><path d="M7 21l-3-3 3-3"/><path d="M20 12.5V14a4 4 0 0 1-4 4H4"/>',
-    once: '<path d="M3.5 12h12"/><path d="m11.5 7.5 4.5 4.5-4.5 4.5"/><path d="M20 6v12"/>',
   };
   const vico = (n) => `<svg viewBox="0 0 24 24" aria-hidden="true">${VICO[n]}</svg>`;
   const vstore = (key, def) => { try { return { ...def, ...(JSON.parse(localStorage.getItem(key) || "null") || {}) }; } catch { return { ...def }; } };
@@ -47,6 +50,7 @@ export function createVideoBar(host){
   if (!["time", "frame", "both"].includes(vpos.disp)) vpos.disp = "time";
   if (!["local", "global"].includes(vpos.base)) vpos.base = "local";
   const vIsMuted = () => vsnd.muted || vsnd.vol < 0.02;
+  let vrate = 1;   // the playback speed (video-timeline.js: ×0.1 … ×4); not stored, 1 at each lightbox open
   function paintVBar(){
     if (!lt()?.bar) return;
     const el = lt().video;
@@ -56,9 +60,8 @@ export function createVideoBar(host){
     const play = lt().bar.querySelector(".vplay");
     play.style.left = (dur > 0 ? (cur / dur) * 100 : 0) + "%";
     paintCacheBars(lt().bar.querySelector(".vcaches"), lt().snap);
-    const snap = lt().snap;
-    lt().bar.querySelector("[data-mem]").textContent = snap ? T("vbar.ram", { used: Math.round(snap.bytes / 1048576), total: snap.mb }) : "";
     if (lt().seq) host.paintSeqBar(false);
+    vRatePaint();
   }
   // Volume / mute onto a video the lightbox shows (a sequence's adopted clip takes the old clip's state).
   function vApplySnd(v){
@@ -70,7 +73,23 @@ export function createVideoBar(host){
     if (!vIsMuted() && vsnd.scrub && lt()?.scrubbing && lt().asset)
       scrubHear(lt().asset.id, lt().scrubT ?? v.currentTime ?? 0);
   }
-  function vApplyLoop(v){ if (v) v.loop = !!vloop.on && !lt()?.seq; }
+  // (every video the lightbox shows passes here: its loop and its speed; a new src plays at defaultPlaybackRate)
+  function vApplyLoop(v){
+    if (!v) return;
+    v.loop = !!vloop.on && !lt()?.seq;
+    try { v.defaultPlaybackRate = vrate; v.playbackRate = vrate; } catch {}
+  }
+  function vRatePaint(){
+    const b = lt()?.bar?.querySelector("[data-rate]");
+    if (!b) return;
+    const c = vClipFps(vCurAsset(), true);
+    paintRate(b, c.fps, c.known, vrate, (r) => T("vbar.rate.title", { x: r === 1 ? T("vbar.rate.own") : "×" + Math.round(r * 100) / 100 }));
+  }
+  function vSetRate(r){
+    vrate = r;
+    vApplyLoop(lt()?.video);
+    vRatePaint();
+  }
   let vpopT = 0;
   function vSndPaint(show){
     const bar = lt()?.bar;
@@ -103,6 +122,12 @@ export function createVideoBar(host){
     if (vIsMuted()){ vsnd.muted = false; if (vsnd.vol < 0.02) vsnd.vol = 1; } else vsnd.muted = true;
     vsave("sight.vsnd", vsnd); vApplySnd(lt()?.video); vSndPaint(true);
   }
+  // The shared setting changed elsewhere (the compare's sound button): take it, onto the video and the button.
+  function vReloadSnd(){
+    Object.assign(vsnd, loadSound());
+    if (lt()?.video) vApplySnd(lt().video);
+    vSndPaint(false);
+  }
   function vToggleScrubSnd(){
     vsnd.scrub = !vsnd.scrub;
     vsave("sight.vsnd", vsnd); vSndPaint(false);
@@ -113,51 +138,16 @@ export function createVideoBar(host){
   function vLoopPaint(){
     const b = lt()?.bar?.querySelector("[data-loop]");
     if (!b) return;
-    b.hidden = !!lt().seq;   // a sequence has its own loop (the bar above)
-    vApplyLoop(lt().video);
-    const k = vloop.on ? "loop" : "once";
-    if (b.dataset.ico !== k){
-      b.dataset.ico = k; b.innerHTML = vico(k); b.classList.toggle("on", vloop.on);
-      b.title = T(vloop.on ? "vbar.loop.title" : "vbar.once.title");
-      b.setAttribute("aria-label", b.title);
-    }
+    const seq = !!lt().seq;
+    if (seq && !!lt().seq.loop !== vloop.on) host.seqLoopSet(vloop.on);
+    if (lt().video && lt().video.loop !== (vloop.on && !seq)) lt().video.loop = vloop.on && !seq;
+    paintLoop(b, vloop.on, T(seq ? (vloop.on ? "vbar.seqLoop.title" : "vbar.seqOnce.title") : (vloop.on ? "vbar.loop.title" : "vbar.once.title")));
   }
+  // The loop button / L (Shift+L in a sequence too): this clip, or in a sequence the whole sequence.
   function vToggleLoop(){
     vloop.on = !vloop.on; vsave("sight.vloop", vloop);
     vLoopPaint();
-    host.flash(T(vloop.on ? "vbar.loopOn" : "vbar.loopOff"));
-  }
-  // A press-and-drag / tap / right-click control on a small element. o: begin(), move(dy), tap(), ctx(x, y)
-  // (a mouse's right click, or a touch's long press), wheel(dir). It keeps the pointer to itself (the stage under it does not see it).
-  function vgesture(b, o){
-    let st = null, mouse = false;
-    b.style.touchAction = "none";
-    b.addEventListener("contextmenu", (e) => { e.preventDefault(); if (mouse && o.ctx) o.ctx(e.clientX, e.clientY); });
-    b.addEventListener("pointerdown", (e) => {
-      mouse = e.pointerType === "mouse";
-      if (e.button !== 0 || st) return;
-      e.preventDefault(); e.stopPropagation();
-      st = { id: e.pointerId, x: e.clientX, y: e.clientY, drag: false, held: false, far: false };
-      try { b.setPointerCapture(e.pointerId); } catch {}
-      if (!mouse && o.ctx) st.ht = setTimeout(() => { if (st && !st.drag && !st.far){ st.held = true; o.ctx(st.x, st.y); } }, 500);
-      if (o.begin) o.begin();
-    });
-    b.addEventListener("pointermove", (e) => {
-      if (!st || e.pointerId !== st.id) return;
-      const dy = e.clientY - st.y;
-      if (Math.hypot(e.clientX - st.x, dy) > 8){ st.far = true; clearTimeout(st.ht); }
-      if (o.move && !st.drag && Math.abs(dy) > 6 && !st.held){ st.drag = true; clearTimeout(st.ht); }
-      if (st.drag) o.move(dy);
-    });
-    const end = (e) => {
-      if (!st || e.pointerId !== st.id) return;
-      clearTimeout(st.ht);
-      const s0 = st; st = null;
-      if (e.type === "pointerup" && !s0.drag && !s0.held && !s0.far && o.tap) o.tap(e);
-    };
-    b.addEventListener("pointerup", end); b.addEventListener("pointercancel", end); b.addEventListener("lostpointercapture", end);
-    b.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); });
-    if (o.wheel) b.addEventListener("wheel", (e) => { e.preventDefault(); o.wheel(e.deltaY < 0 ? 1 : -1); }, { passive: false });
+    host.flash(T(lt()?.seq ? (vloop.on ? "vbar.seqLoopOn" : "vbar.loopOff") : (vloop.on ? "vbar.loopOn" : "vbar.loopOff")));
   }
   // Position field. A clip's frame rate: the annotator's once it knows it, else the store's (the file's info, loaded
   // lazily and cached per file — the other clips of a sequence too); until it is known 25 is used and shown as ≈.
@@ -306,8 +296,15 @@ export function createVideoBar(host){
   function vMenuClose(){ if (vMenuOff) vMenuOff(); }
   function bindVBarUi(bar){
     const snd = bar.querySelector("[data-snd]"), loop = bar.querySelector("[data-loop]"), cur = bar.querySelector("[data-cur]");
+    vrate = 1;   // (a new lightbox: the clip's own speed)
+    Object.assign(vsnd, loadSound());   // (the compare's sound button may have changed the shared setting)
+    bindRate(bar.querySelector("[data-rate]"), {
+      fps: () => vClipFps(vCurAsset(), true).fps,
+      rate: () => vrate,
+      set: (r) => vSetRate(r),
+    });
     let v0 = 1;
-    vgesture(snd, {
+    pressGesture(snd, {
       begin: () => { v0 = vIsMuted() ? 0 : vsnd.vol; },
       move: (dy) => vSetVol(v0 - dy / 110),
       tap: () => vToggleMute(),
@@ -315,8 +312,8 @@ export function createVideoBar(host){
       wheel: (d) => vSetVol((vIsMuted() ? 0 : vsnd.vol) + d * 0.05),
     });
     loop.onclick = () => vToggleLoop();
-    vgesture(cur, { tap: () => vposEdit(), ctx: (x, y) => vposMenu(x, y) });
-    vSndPaint(false); vLoopPaint();
+    pressGesture(cur, { tap: () => vposEdit(), ctx: (x, y) => vposMenu(x, y) });
+    vSndPaint(false); vLoopPaint(); vRatePaint();
   }
 
   function bindVBar(el, seekVideo, beginScrub, endScrub){
@@ -349,7 +346,7 @@ export function createVideoBar(host){
     };
   }
   return {
-    paintVBar, bindVBarUi, bindVBar, vApplySnd, vApplyLoop, vIsMuted, vClipFps, vMenuClose,
+    paintVBar, bindVBarUi, bindVBar, vApplySnd, vReloadSnd, vApplyLoop, vIsMuted, vClipFps, vMenuClose, vToggleLoop, vLoopOn: () => vloop.on,
     scrubPrepare, scrubHear, scrubSilence, scrubAudioStop,
   };
 }

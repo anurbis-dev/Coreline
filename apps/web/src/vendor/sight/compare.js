@@ -46,25 +46,53 @@
 // (the lightbox's), host.store the store (mediaUrl / convertForPlayback / fps / loadRows / video.focus, .cache,
 // .scrubUrl — the calls viewers/video.js and video-cache.js make). The multi-clip clock, one element per layer and
 // the shared pan / zoom stay compare's own: a mounted viewer per clip would bring its own zoom, claim and decoders.
-// createCompare(host) — host: { api, store, mediaSrc, putSetting, openInLight(asset, layerFiles) (⤢), paintModes(box, layerFiles), versionsOf(id), and for annotating:
+// createCompare(host) — host: { api, store, mediaSrc, putSetting, openInLight(asset, layerFiles) (⤢), paintModes(box, layerFiles), versionsOf(id),
+// toggleLib() / libOn() (the ◧ button: a library beside the viewer; no button without toggleLib), onRemove(id) (a layer
+// removed: forget it; the last one left then goes to openInLight(asset, [asset]) — Single), and for annotating:
 // onView(view) — the selected layer's viewer when its surface or its file changes (view: {asset, wrap, media,
 // isVid, geom, unturn, layerHost} or null; layerHost = that `.cmp-ly`). Hiding a layer, or Over / Difference, keeps that element, so onView is not
 // called again. onPlaced() — pan / zoom / splits moved, onTime() — the playhead moved, onClose(), onAnnotButton() }.
 // open(ids, focusId, session) / close() / isOpen() / onKey(e) (true when the key was used) / session() — the
 // set to store with a note (FORMAT.md `compare`) / pause() / seekLayer(id, t) — the selected clip's local time.
+// setHostMarks([{ id, t, tEnd?, label?, lane?, color? }]) — a host's own marks on the shared timeline (a tap seeks and calls
+// host.onHostMark(marks)); store.video.scrubAudio (optional) — sound while scrubbing, the 🔈 clip's. Both:
+// ARCHITECTURE.md "Compare scrub sound and host marks".
 
 // (relative imports: Coreline vendors this file and its imports under /vendor/sight/, R5)
 import { hotkey, runHotkeys } from "./keys.js";
 import { cacheBarHtml } from "./video-cache-bar.js";
+import { LANE_COLORS, laneHtml, markHtml, paintLoop, bindRate, paintRate, pressGesture } from "./video-timeline.js";
+import { createScrubAudio, loadSound, saveSound } from "./viewers/scrub-audio.js";
 import { attachViewerInput, dragButtons, FINE_SCRUB } from "./viewer-input.js";
 import { setCursor } from "./cursors.js";
 import { makeLabels } from "./labels.js";
 import "./review-core.js";
 const RC = globalThis.SightReviewCore;
 
-const COLORS = ["#4c9aff", "#ff9f0a", "#34c759", "#ff453a", "#af52de", "#32ade6", "#ffd60a", "#ff6482"];
+const COLORS = LANE_COLORS; // (the lightbox's single clip takes the first: the same lane look, video-timeline.js)
 // [layout, its label key (compare.layout.<k>: the name, .title: the button's tooltip), its key]
 const LAYOUTS = [["stack", "compare.layout.stack", "Digit1"], ["grid", "compare.layout.grid", "Digit2"], ["row", "compare.layout.row", "Digit3"], ["col", "compare.layout.col", "Digit4"]];
+// The bar's icons (the layout and swipe drop-downs, Cycle, See-through, Over / Difference): the names are in the menus and tooltips.
+const svg = (body) => `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
+const ICON = {
+  stack: svg(`<rect x="8" y="3" width="13" height="11" rx="1.5"/><path d="M16 17v1.5a1.5 1.5 0 0 1-1.5 1.5h-10A1.5 1.5 0 0 1 3 18.5v-8A1.5 1.5 0 0 1 4.5 9H5"/>`),
+  grid: svg(`<rect x="3.5" y="3.5" width="7.5" height="7.5" rx="1.2"/><rect x="13" y="3.5" width="7.5" height="7.5" rx="1.2"/><rect x="3.5" y="13" width="7.5" height="7.5" rx="1.2"/><rect x="13" y="13" width="7.5" height="7.5" rx="1.2"/>`),
+  row: svg(`<rect x="3" y="5" width="8" height="14" rx="1.2"/><rect x="13" y="5" width="8" height="14" rx="1.2"/>`),
+  col: svg(`<rect x="4" y="3" width="16" height="8" rx="1.2"/><rect x="4" y="13" width="16" height="8" rx="1.2"/>`),
+  swipeOff: svg(`<rect x="3" y="5" width="18" height="14" rx="1.5"/><path d="M12 5v14" stroke-dasharray="2 2.4"/><path d="M4 20 20 4"/>`),
+  swipeX: svg(`<rect x="3" y="5" width="18" height="14" rx="1.5"/><path d="M12 3v18"/><path d="M8.5 10 6.5 12l2 2M15.5 10l2 2-2 2"/>`),
+  swipeY: svg(`<rect x="3" y="5" width="18" height="14" rx="1.5"/><path d="M1.5 12h21"/><path d="M10 8.5l2-2 2 2M10 15.5l2 2 2-2"/>`),
+  thru: svg(`<rect x="4" y="4" width="16" height="16" rx="1.5"/><path d="M4 4h8v8H4zM12 12h8v8h-8z" fill="currentColor" fill-opacity=".45" stroke="none"/>`),
+  over: svg(`<rect x="3" y="3" width="12" height="12" rx="1.5"/><rect x="9" y="9" width="12" height="12" rx="1.5" fill="currentColor" fill-opacity=".45"/>`),
+  difference: svg(`<circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 0 0 17z" fill="currentColor" stroke="none"/>`),
+  // Cycle (X): two pictures, round arrows between them — the layer order turns round.
+  // The layers panel (the files of the comparison, top of the stack first): three stacked sheets.
+  layers: svg(`<path d="M12 3 3 7.5 12 12l9-4.5z"/><path d="M3 12l9 4.5 9-4.5"/><path d="M3 16.5 12 21l9-4.5"/>`),
+  snd: svg(`<path d="M4 9.5h3l5-4v13l-5-4H4z"/><path d="M15.5 9.2a4 4 0 0 1 0 5.6"/><path d="M18.4 6.6a7.6 7.6 0 0 1 0 10.8"/>`),
+  sndoff: svg(`<path d="M4 9.5h3l5-4v13l-5-4H4z"/><path d="m16 9.5 5 5M21 9.5l-5 5"/>`),
+  cycle: svg(`<rect x="2.5" y="2.5" width="9" height="7.5" rx="1.3"/><rect x="12.5" y="14" width="9" height="7.5" rx="1.3"/><path d="M14.5 5.5h2.5a3 3 0 0 1 3 3v2.5"/><path d="M18 9.5l2 2 2-2"/><path d="M9.5 18.5H7a3 3 0 0 1-3-3V13"/><path d="M2 14.5l2-2 2 2"/>`),
+};
+const SWIPES = [["off", "compare.swipe.off", "swipeOff"], ["x", "compare.dir.x", "swipeX"], ["y", "compare.dir.y", "swipeY"]];
 // A layout as stored (prefs, a note) → {layout, swipe}: "swipe" (before 0.112, and what a note writes for
 // Stack with Swipe on) is Stack with Swipe on; "stack" in a note is Stack with Swipe off; swipe null = keep.
 function readLayout(v){
@@ -77,8 +105,32 @@ const PREF_KEY = "sight.compare";
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const isVideo = (a) => a.kind === "video";
-// The top bar shows one line (compare.hint, key-help.js's HELP_HINT); the controls themselves are listed by helpGroups() in the "?" overlay.
+// The controls are listed by helpGroups() in the "?" overlay (the bar carries no hint line since 0.175).
 export const comparable = (a) => !!a && a.status !== "missing" && (a.kind === "image" || a.kind === "video" || a.ext === ".psd");
+
+// How much one comparison may hold: every layer is a live <video> decoder or a full-size picture, all on screen at
+// once, so a big selection (dozens of clips, heavy stills) would stall or crash the viewer. Sequence / Single show
+// one file at a time and have no such limit. Videos: 8 "decoders", one above ~2.5 MP (QHD, 4K...) counts 2;
+// pictures: 400 megapixels in all (an unknown size counts 12 MP); 16 layers at most.
+export const CMP_LIMIT = { layers: 16, video: 8, mpix: 400 };
+// The timeline's clip lanes: a row each (4 px lane + 1 px gap) from LANE_TOP; the track grows to LANE_ROWS rows,
+// more clips scroll inside it.
+const LANE_TOP = 3, LANE_PITCH = 5, LANE_ROWS = 6;
+const vidCost = (a) => ((a.width || 0) * (a.height || 0) > 2.5e6 ? 2 : 1);
+const picMp = (a) => (a.width && a.height ? (a.width * a.height) / 1e6 : 12);
+// How many of `list` (in its order, after `have` already shown) fit; the rest are left out. At least one always fits.
+export function cmpFit(list, have = []){
+  let n = have.length, v = 0, mp = 0;
+  for (const a of have){ if (isVideo(a)) v += vidCost(a); else mp += picMp(a); }
+  let k = 0;
+  for (const a of list){
+    if (n + 1 > CMP_LIMIT.layers) break;
+    if (isVideo(a) ? v + vidCost(a) > CMP_LIMIT.video : mp + picMp(a) > CMP_LIMIT.mpix){ if (n) break; }
+    if (isVideo(a)) v += vidCost(a); else mp += picMp(a);
+    n++; k++;
+  }
+  return k;
+}
 
 function fmtT(t, fps){
   const neg = t < 0;
@@ -107,7 +159,7 @@ export function createCompare(host){
   // Strings by key (labels.js, compare.*): host.t(key, vars) answers them, or English (Sight passes none). Read at call time.
   const { t: T } = makeLabels((key, vars) => host.t?.(key, vars));
   const ea = (key, vars) => esc(T(key, vars)); // (an attribute / HTML text)
-  let P = { layout: "stack", swipe: true, blend: "over", dir: "x", loop: true, thru: false };
+  let P = { layout: "stack", swipe: true, blend: "over", dir: "x", loop: true, thru: false, lpan: false };
   // (host.getSetting(key) → string | null, as the annotator's; without it localStorage, Sight's)
   try { P = { ...P, ...(JSON.parse(host.getSetting ? host.getSetting(PREF_KEY) : localStorage.getItem(PREF_KEY)) || {}) }; } catch {}
   {
@@ -133,34 +185,208 @@ export function createCompare(host){
   const savePrefs = () => { try { const o = prefsToSave(); if (o.layout === "stack" && o.swipe) o.layout = "swipe"; host.putSetting(PREF_KEY, JSON.stringify(o)); } catch {} };
   let C = null; // the open session
 
+  // ---- sound ------------------------------------------------------------------------------------
+  // One clip is heard: C.sound, picked with a chip's 🔈 (the file compare was opened from, at first) — in playback and
+  // while scrubbing, so a drag sounds like the lane playback plays. The settings are the lightbox's (scrub-audio.js
+  // loadSound: localStorage "sight.vsnd", read again at each open): volume, mute, sound while scrubbing. The timeline's
+  // sound button is the video bar's: click mutes / unmutes, drag up / down = volume, right-click / long press = sound
+  // while scrubbing. A drag (timeline or picture) plays the sound clip's scrub audio at its own time
+  // (createScrubAudio, host.store.video.scrubAudio — without it no scrub sound); nothing while that clip is hidden or the
+  // playhead is outside it. Silenced when the drag ends, the sound clip changes or is removed, and on close.
+  let snd = loadSound();
+  const sndMuted = () => snd.muted || snd.vol < 0.02;
+  const sndLane = () => { const l = C?.sound ? layer(C.sound) : null; return l && l.vis && isVideo(l.a) ? l : null; };
+  // The sound clip's own time at the playhead, or null (no clip, or the playhead outside it).
+  function sndLocal(){
+    const l = sndLane();
+    if (!l) return null;
+    const t = C.T - l.start / C.fps;
+    return t < 0 || (l.dur > 0 && t > l.dur) ? null : t;
+  }
+  const sa = host.store?.video?.scrubAudio ? createScrubAudio({
+    ctl: () => C && { get scrubbing(){ return !!C?.scrub && sndLocal() != null; }, get scrubT(){ return C ? sndLocal() : null; } },
+    store: host.store, flash: (s) => toast(s, 2400), t: (k, v) => host.t?.(k, v), sound: () => snd, muted: sndMuted,
+  }) : null;
+  function scrubSound(){
+    if (!sa || !C) return;
+    const l = sndLane(), t = l ? sndLocal() : null;
+    if (t == null) sa.scrubSilence();
+    else sa.scrubHear(l.id, t);
+  }
+  // Volume / mute onto the clips: only the sound clip's full-size element is ever unmuted.
+  function applySnd(){
+    if (!C) return;
+    for (const l of C.layers) for (const m of l.media) if (m.tagName === "VIDEO"){
+      m.muted = !(m._primary && l.id === C.sound) || sndMuted();
+      try { m.volume = snd.vol; } catch {}
+    }
+    sa?.saApplyVol();
+  }
+  let vpopT = 0;
+  function paintSnd(show){
+    const box = C?.el.querySelector(".cmp-snd");
+    if (!box) return;
+    const b = box.querySelector("button"), pop = box.querySelector(".cmp-vpop");
+    const off = sndMuted(), pct = Math.round((off ? 0 : snd.vol) * 100), l = C.sound ? layer(C.sound) : null;
+    b.innerHTML = ICON[off ? "sndoff" : "snd"];
+    b.classList.toggle("scrub", snd.scrub);
+    b.title = T(l ? "compare.tl.sound" : "compare.tl.soundNone", {
+      name: l?.a.name || "", level: off ? T("compare.tl.off") : T("compare.tl.pct", { n: pct }),
+      action: T(off ? "compare.tl.unmute" : "compare.tl.mute"), scrub: T(snd.scrub ? "compare.tl.on" : "compare.tl.off"),
+    });
+    b.setAttribute("aria-label", b.title);
+    pop.querySelector("i").style.height = pct + "%";
+    pop.querySelector("b").textContent = String(pct);
+    if (show){
+      pop.hidden = false;
+      clearTimeout(vpopT);
+      vpopT = setTimeout(() => { pop.hidden = true; }, 900);
+    }
+  }
+  function setVol(x){
+    snd.vol = Math.round(clamp(x, 0, 1) * 100) / 100;
+    snd.muted = snd.vol < 0.02;
+    saveSound(snd); applySnd(); paintSnd(true);
+  }
+  function toggleMute(){
+    if (sndMuted()){ snd.muted = false; if (snd.vol < 0.02) snd.vol = 1; } else snd.muted = true;
+    saveSound(snd); applySnd(); paintSnd(true);
+  }
+  function toggleScrubSnd(){
+    snd.scrub = !snd.scrub;
+    saveSound(snd); paintSnd(false);
+    toast(T(snd.scrub ? "compare.msg.scrubOn" : "compare.msg.scrubOff"));
+    const l = sndLane();
+    if (snd.scrub && l) sa?.scrubPrepare(l.id, sndLocal() ?? 0);
+    else sa?.scrubAudioStop();
+  }
+  function bindSnd(){
+    const b = C.el.querySelector(".cmp-sndb");
+    let v0 = 1;
+    pressGesture(b, {
+      begin: () => { v0 = sndMuted() ? 0 : snd.vol; },
+      move: (dy) => setVol(v0 - dy / 110),
+      tap: () => toggleMute(),
+      ctx: () => toggleScrubSnd(),
+      wheel: (d) => setVol((sndMuted() ? 0 : snd.vol) + d * 0.05),
+    });
+    paintSnd(false);
+  }
+
+  // ---- host marks -------------------------------------------------------------------------------
+  // A host's own marks on the shared timeline (Coreline's notes with a frame or a frame range), set with
+  // setHostMarks([{ id, t, tEnd?, label?, lane?, color? }]) at any time (kept across open / close). t / tEnd: seconds —
+  // the clip's own time when `lane` names a layer (its asset id: the mark follows the clip's offset, hidden with it),
+  // else the shared timeline's. Drawn in a band of their own above the track (Sight's ticks stay in the track); each
+  // target is >= 44 px wide and tall, and marks closer than that merge into one button with a count. A tap seeks to the
+  // group's earliest mark (paused) and calls host.onHostMark(marks) with the host's own objects, earliest first.
+  let hostMarks = [];
+  function setHostMarks(list){
+    hostMarks = [];
+    for (const m of Array.isArray(list) ? list : []){
+      const t = Number(m?.t);
+      if (!m || !Number.isFinite(t)) continue;
+      const e = Number(m.tEnd);
+      const okColor = typeof m.color === "string" && !/[;{}<>"'\\]/.test(m.color) && (globalThis.CSS?.supports?.("color", m.color) ?? /^#[0-9a-f]{3,8}$/i.test(m.color));
+      hostMarks.push({ m, t, tEnd: Number.isFinite(e) && e > t ? e : null, lane: m.lane ?? null,
+        label: m.label != null ? String(m.label) : "", color: okColor ? m.color : "" });
+    }
+    if (C) paintHostMarks();
+  }
+  const FINGER = 44;
+  function paintHostMarks(){
+    const box = C?.el.querySelector(".cmp-hmks");
+    if (!box) return;
+    const W = C.el.querySelector(".cmp-track").clientWidth;
+    const [lo, hi] = range(), span = hi - lo;
+    const items = [];
+    if (span > 0 && W > 0 && vids().length) for (const h of hostMarks){
+      let off = 0, color = h.color;
+      if (h.lane != null){
+        const l = C.layers.find((x) => String(x.id) === String(h.lane)); // (a host's ids may be numbers)
+        if (!l || !l.vis || !isVideo(l.a)) continue;
+        off = l.start / C.fps; color = color || l.color;
+      }
+      const a = off + h.t, b = off + (h.tEnd ?? h.t);
+      if (b < lo - 1e-6 || a > hi + 1e-6) continue;
+      const x0 = (clamp(a, lo, hi) - lo) / span * W, x1 = (clamp(b, lo, hi) - lo) / span * W;
+      // the finger's target: ± 22 px about the mark's start (a range's bar is drawn on its own, so marks inside a
+      // range stay reachable)
+      items.push({ h, T: a, x0, x1, color, g0: x0 - FINGER / 2, g1: x0 + FINGER / 2 });
+    }
+    items.sort((p, q) => p.g0 - q.g0 || p.T - q.T);
+    const groups = [];
+    for (const it of items){
+      const g = groups[groups.length - 1];
+      if (g && it.g0 < g.g1){ g.items.push(it); g.g1 = Math.max(g.g1, it.g1); }
+      else groups.push({ items: [it], g0: it.g0, g1: it.g1 });
+    }
+    C.hmGroups = groups;
+    box.hidden = !groups.length;
+    C.el.querySelector(".cmp-tl").classList.toggle("hm", !!groups.length);
+    box.innerHTML = groups.map((g, i) => {
+      g.items.sort((p, q) => p.T - q.T);
+      // kept inside the band (a mark at the very start / end of the timeline)
+      const w = Math.min(g.g1 - g.g0, W), left = clamp(g.g0, 0, W - w);
+      const mk = (it) => (it.color ? ";--mk:" + esc(it.color) : "");
+      const pins = g.items.map((it) => (it.x1 - it.x0 >= 2 ? `<i class="rng" style="left:${(it.x0 - left).toFixed(1)}px;width:${(it.x1 - it.x0).toFixed(1)}px${mk(it)}"></i>` : "")
+        + `<i class="pin" style="left:${(it.x0 - left).toFixed(1)}px${mk(it)}"></i>`).join("");
+      const name = (it) => (it.h.label || it.h.m.id || "") + " — " + fmtT(it.h.t, C.fps);
+      const title = g.items.length > 1
+        ? T("compare.hmark.many", { n: g.items.length, list: g.items.map(name).join("\n") })
+        : T("compare.hmark.one", { label: g.items[0].h.label || String(g.items[0].h.m.id ?? ""), time: fmtT(g.items[0].h.t, C.fps) });
+      return `<button type="button" class="cmp-hmk" data-g="${i}" style="left:${left.toFixed(1)}px;width:${w.toFixed(1)}px" title="${esc(title)}" aria-label="${esc(title)}">${pins}${g.items.length > 1 ? `<b>${g.items.length}</b>` : ""}</button>`;
+    }).join("");
+  }
+  function hostMarkTap(i){
+    const g = C?.hmGroups?.[i];
+    if (!g) return;
+    const first = g.items[0].h;
+    const fl = first.lane != null ? C.layers.find((x) => String(x.id) === String(first.lane)) : null;
+    if (fl) seekLayer(fl.id, first.t);
+    else {
+      dropClick();
+      const [lo, hi] = range();
+      C.playing = false;
+      C.T = hi > lo ? clamp(first.t, lo, hi - 1e-3) : first.t;
+      C.syncNow = true;
+      C.focusDirty = true;
+      paintTime();
+    }
+    try { host.onHostMark?.(g.items.map((it) => it.h.m)); } catch (e) { console.warn("Sight: onHostMark", e); }
+  }
+
   // ---- open / close ----------------------------------------------------------------------------
   // session (optional): a comparison stored with a note — {ids, ref, sel, layout, blend, dir, starts: {id: frames}} (`ref` is ignored).
-  async function open(ids, focusId, session){
-    const assets = [];
-    for (const id of ids){
-      let a = null;
-      try { a = await host.assetById?.(id); } catch { a = null; } // (a host's assetById may answer a promise)
-      if (!a && host.api){ try { a = await host.api(`/api/assets/${id}`); } catch { a = null; } }
-      if (comparable(a) && !assets.some((x) => x.id === a.id)) assets.push(a);
-    }
+  // opts.layout: the layout to open in (the library's one Sequence / Compare button opens stills as Tiles); like a
+  // note's look it is not saved as the preference unless changed here.
+  async function open(ids, focusId, session, opts = {}){
+    let assets = await resolve(ids);
     if (assets.length < 1) return false;
     if (session && assets.length < 2) return false; // a stored comparison with one file left is no comparison
+    // Over the limit (CMP_LIMIT): the file it opens on first, then the rest in order, as many as fit.
+    const f0 = assets.find((a) => a.id === focusId);
+    if (f0 && !session) assets = [f0, ...assets.filter((a) => a !== f0)];
+    const fit = Math.max(Math.min(2, assets.length), cmpFit(assets)); // (two always: one layer is no comparison)
+    const cut = assets.length - fit;
+    if (cut) assets = assets.slice(0, fit);
     if (C) close();
     const el = document.createElement("div");
     el.className = "cmp";
-    // The right end of the bar is the lightbox's (notes, eye, compare, annotate, mirror, guides, close), so every viewer looks alike.
+    // The right end of the bar is the lightbox's, in the same order and spacing (mode ▾, notes, eye, annotate, mirror, flip,
+    // guides, ◱, ?, ✕), so switching Single / Sequence / Compare leaves every icon where it was. ◱ (the lightbox's mask)
+    // has no meaning here: it stays as a disabled place-holder (hidden with a host that has no mode menu, like ⧉ is shown).
     el.innerHTML = `
       <div class="cmp-bar">
+        <button class="btn ghost cmp-libb" data-a="lib" type="button" style="width:40px;padding:0" title="${ea("compare.lib.title")}" aria-label="${ea("compare.lib.aria")}" hidden>◧</button>
         <b>${ea("compare.title")}</b>
-        <div class="cmp-seg" data-g="layout">${LAYOUTS.map(([k, n]) => `<button type="button" data-v="${k}" title="${ea(n + ".title")}">${ea(n)}</button>`).join("")}</div>
-        <button type="button" class="cmp-b" data-a="swipe" title="${ea("compare.swipe.title")}">${ea("compare.swipe")}</button>
-        <button type="button" class="cmp-b" data-a="dir" title="${ea("compare.dir.title")}"></button>
-        <button type="button" class="cmp-b" data-a="flip" title="${ea("compare.flip.title")}" hidden>${ea("compare.flip")}</button>
-        <button type="button" class="cmp-b" data-a="thru" title="${ea("compare.thru.title")}">${ea("compare.thru")}</button>
-        <div class="cmp-seg" data-g="blend"><button type="button" data-v="over" title="${ea("compare.blend.over.title")}">${ea("compare.blend.over")}</button><button type="button" data-v="difference" title="${ea("compare.blend.difference.title")}">${ea("compare.blend.difference")}</button></div>
+        <div class="cmp-dd" data-dd="layout"><button type="button" class="cmp-b cmp-ddb" aria-haspopup="menu" aria-expanded="false"></button><div class="cmp-ddpop" role="menu" hidden></div></div>
+        <div class="cmp-dd" data-dd="swipe"><button type="button" class="cmp-b cmp-ddb" data-a="swipe" aria-haspopup="menu" aria-expanded="false" title="${ea("compare.swipe.title")}" aria-label="${ea("compare.swipe")}"></button><div class="cmp-ddpop" role="menu" hidden></div></div>
+        <button type="button" class="cmp-b cmp-ib" data-a="flip" title="${ea("compare.flip.title")}" aria-label="${ea("compare.flip")}">${ICON.cycle}</button>
+        <button type="button" class="cmp-b cmp-ib" data-a="thru" title="${ea("compare.thru.title")}" aria-label="${ea("compare.thru")}">${ICON.thru}</button>
+        <button type="button" class="cmp-b cmp-ib" data-a="blend"></button>
         <span class="cmp-hint"></span>
-        <button class="btn ghost cmp-helpb" data-a="help" type="button" style="width:40px;padding:0" title="${ea("compare.helpBtn.title")}" aria-label="${ea("compare.helpBtn.aria")}">?</button>
-        <div class="vmodes cmp-modes" hidden></div>
+        <div class="vm-anchor cmp-modes" hidden></div>
         <button class="btn ghost an-btn cmp-notesb" type="button" style="width:40px;padding:0" title="${ea("compare.notes.title")}" aria-label="${ea("compare.notes.aria")}" hidden><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v11H9l-5 4z"/><path d="M8 9h8M8 12h5"/></svg><span class="an-badge" hidden></span></button>
         <button class="btn ghost cmp-eyeb" type="button" style="width:40px;padding:0" aria-label="${ea("compare.eye.aria")}" hidden></button>
         <button class="btn ghost cmp-lbtn on" data-a="close" type="button" style="width:40px;padding:0" title="${ea("compare.leave.title")}" aria-label="${ea("compare.leave.aria")}" aria-pressed="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="3" y="5" width="11" height="14" rx="1.5"/><path d="M14 8h5.5A1.5 1.5 0 0 1 21 9.5v8a1.5 1.5 0 0 1-1.5 1.5H14"/><path d="M14 3v18" stroke-dasharray="2 2"/></svg></button>
@@ -171,20 +397,21 @@ export function createCompare(host){
           <button class="btn ghost" id="guidesBtn" type="button" style="width:40px;padding:0" title="${ea("compare.guides.title")}" aria-label="${ea("compare.guides.aria")}" aria-haspopup="menu" aria-expanded="false" aria-controls="guidesPop"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 3v18M3 4h18"/><path d="M4 8h2.2M4 12h2.2M4 16h2.2M8 4v2.2M12 4v2.2M16 4v2.2M20 4v2.2"/><path d="M12 8v12M8 14h12" stroke-dasharray="1.6 2.2"/></svg></button>
           <div class="top-pop gd-pop" id="guidesPop" hidden role="menu"></div>
         </span>
+        <button class="btn ghost cmp-maskb" type="button" style="width:40px;padding:0" disabled tabindex="-1" aria-hidden="true" title="${ea("compare.mask.title")}">◱</button>
+        <button class="btn ghost cmp-helpb" data-a="help" type="button" style="width:40px;padding:0" title="${ea("compare.helpBtn.title")}" aria-label="${ea("compare.helpBtn.aria")}">?</button>
         <button class="btn ghost" data-a="close" type="button" style="width:40px;padding:0" title="${ea("compare.close.title")}" aria-label="${ea("compare.close.aria")}">✕</button>
       </div>
       <div class="cmp-stage"></div>
       <div class="cmp-foot">
-        <div class="cmp-tl" hidden>
-          <button type="button" class="cmp-b" data-a="start" title="${ea("compare.tl.start")}">⏮</button>
-          <button type="button" class="cmp-b" data-a="prev" title="${ea("compare.tl.prev")}">‹</button>
-          <button type="button" class="cmp-b cmp-play" data-a="play" title="${ea("compare.tl.play")}">▶</button>
-          <button type="button" class="cmp-b" data-a="next" title="${ea("compare.tl.next")}">›</button>
-          <button type="button" class="cmp-b" data-a="loop" title="${ea("compare.tl.loop")}">⟲</button>
-          <span class="cmp-time"></span>
-          <div class="cmp-track"><div class="cmp-spans"></div><i class="cmp-head"></i></div>
+        <div class="v3d-panel cmp-lpan" hidden><div class="cmp-layers"></div></div>
+        <div class="cmp-tl novid">
+          <button type="button" class="tl-ib cmp-lpb" data-a="lpan" title="${ea("compare.layers.title")}" aria-label="${ea("compare.layers.aria")}" aria-expanded="false">${ICON.layers}</button>
+          <button type="button" class="tl-fps" data-a="rate"></button>
+          <span class="cmp-time tl-time"></span>
+          <div class="cmp-trk"><div class="cmp-hmks" hidden></div><div class="cmp-track tline"><div class="cmp-spans"></div><div class="cmp-mks"></div><i class="cmp-head tl-head"></i></div></div>
+          <span class="cmp-snd" data-a="vol"><button type="button" class="tl-ib cmp-sndb"></button><span class="cmp-vpop" hidden><i></i><b></b></span></span>
+          <button type="button" class="tl-ib" data-a="loop"></button>
         </div>
-        <div class="cmp-layers"></div>
       </div>
       <div class="cmp-menu" hidden></div>
       <div class="cmp-toast"></div>`;
@@ -195,12 +422,18 @@ export function createCompare(host){
     // Bar buttons a host does not back: ✎ without onAnnotButton, ? without showHelp, the guides with guides: false.
     el.querySelector(".cmp-annb").hidden = !host.onAnnotButton;
     el.querySelector(".cmp-helpb").hidden = !host.showHelp;
+    el.querySelector(".cmp-libb").hidden = !host.toggleLib; // (the library beside the viewer: Sight's Tab)
+    el.querySelector(".cmp-libb").classList.toggle("on", !!host.libOn?.());
     el.querySelector(".gd-anchor").hidden = host.guides === false;
+    // A host with the mode menu (paintModes: Single / Sequence / Compare) leaves the comparison from there; the ⧉ button
+    // is only for a host without one.
+    el.querySelector(".cmp-lbtn").hidden = !!host.paintModes;
+    el.querySelector(".cmp-maskb").hidden = !host.paintModes;
     mount.appendChild(el);
     window.sightTrackBarH?.(el, el.querySelector(".cmp-bar")); // (--bar-h: the annotate toolbar sits under the zoomed bar)
     C = {
       el, stage: el.querySelector(".cmp-stage"), layers: [], sel: null, sound: null, splits: [],
-      view: { zoom: 1, cx: 0.5, cy: 0.5 }, T: 0, playing: false, last: 0, fps: 25, raf: 0,
+      view: { zoom: 1, cx: 0.5, cy: 0.5 }, T: 0, playing: false, last: 0, fps: 25, fpsKnown: false, rate: 1, raf: 0,
       candidates: [], built: "", viewWrap: null, viewMedia: null, viewLayer: null, snaps: {}, focusDirty: true, // post the split windows on the first tick, paused or not
     };
     C.cacheTimer = setInterval(pollCaches, 500);
@@ -208,9 +441,12 @@ export function createCompare(host){
     assets.forEach((a) => addLayer(a));
     const focus = C.layers.find((l) => l.a.id === focusId) || C.layers[0];
     C.sel = focus.a.id; C.sound = focus.a.id;
+    snd = loadSound(); // (the lightbox's sound button may have changed it)
     // A fresh compare puts the file it was opened from first: it sets the frame and is the top of a Stack, so the picture you came from stays what you see. A note's session
     // keeps its stored order (an old note's `ref` is ignored: the order is what the user arranged).
     if (!session) C.layers = [focus, ...C.layers.filter((l) => l !== focus)];
+    const lay0 = !session && readLayout(opts.layout);
+    if (lay0){ C.pBase = { ...P }; C.userSet = new Set(); P = { ...P, layout: lay0.layout }; if (lay0.swipe != null) P.swipe = lay0.swipe; }
     if (session){
       C.pBase = { ...P }; C.userSet = new Set();
       if (layer(session.sel)) C.sel = C.sound = session.sel;
@@ -232,10 +468,38 @@ export function createCompare(host){
     C.fpsReady = loadFps();
     loadCandidates(focus.a.id);
     // The panel opening / closing (annotating) or anything else that resizes the stage re-places the media.
-    C.ro = new ResizeObserver(() => place());
+    // (and the layers panel's height cap: the stage's own height, so a short window never puts it over the bar)
+    C.ro = new ResizeObserver(() => { if (C) C.el.style.setProperty("--cmp-stage-h", C.stage.clientHeight + "px"); place(); paintHostMarks(); });
     C.ro.observe(C.stage);
+    C.ro.observe(el.querySelector(".cmp-track")); // (host marks merge by px: a narrower track merges more)
     if (mount !== document.body) C.ro.observe(mount); // (a host's container resized: the stage follows it)
+    if (cut) setTimeout(() => { if (C?.el === el) toast(T("compare.msg.limit", { n: fit, total: fit + cut }), 4000); }, 300);
     return true;
+  }
+  async function resolve(ids){
+    const out = [];
+    for (const id of ids){
+      let a = null;
+      try { a = await host.assetById?.(id); } catch { a = null; } // (a host's assetById may answer a promise)
+      if (!a && host.api){ try { a = await host.api(`/api/assets/${id}`); } catch { a = null; } }
+      if (comparable(a) && !out.some((x) => x.id === a.id)) out.push(a);
+    }
+    return out;
+  }
+  // Files dropped on an open comparison (the library beside it): new layers at the end, as many as CMP_LIMIT allows.
+  // Answers { added, cut } (cut: comparable files left out by the limit).
+  async function add(ids){
+    if (!C) return { added: 0, cut: 0 };
+    const c0 = C;
+    const list = (await resolve(ids)).filter((a) => !C?.layers.some((l) => l.id === a.id));
+    if (C !== c0 || !list.length) return { added: 0, cut: 0 };
+    const fit = cmpFit(list, C.layers.map((l) => l.a));
+    list.slice(0, fit).forEach((a) => addLayer(a));
+    if (fit){ resetSplits(); retune(); ensureScrubs(); loadFps(); }
+    const cut = list.length - fit;
+    if (cut) toast(T("compare.msg.limit", { n: C.layers.length, total: C.layers.length + cut }), 4000);
+    else toast(T("compare.msg.added", { n: fit }));
+    return { added: fit, cut };
   }
   function close(){
     if (!C) return;
@@ -247,6 +511,8 @@ export function createCompare(host){
     C.input?.destroy(); // (ends a picture drag, forgets fingers still down: they never send a pointerup here)
     C.dropScrubListeners?.();
     C.scrub = null;
+    sa?.scrubAudioStop();
+    closeDd();
     host.onClose?.();
     C.ro?.disconnect();
     if (C.pBase) P = prefsToSave();
@@ -268,9 +534,11 @@ export function createCompare(host){
     if (!v) return;
     try {
       const f = await host.store.fps(v.a); // (the video viewer's: the file's info rows)
-      if (C && f > 0) C.fps = f;
+      if (C && f > 0){ C.fps = f; C.fpsKnown = true; }
     } catch {}
+    paintHostMarks(); // (lane marks sit at the lane's offset in frames / fps)
     paintTime();
+    paintRateBtn();
   }
   // Versions of the focused asset that are not in the compare yet — the "+ Add" menu.
   async function loadCandidates(id){
@@ -296,7 +564,8 @@ export function createCompare(host){
       m = document.createElement("video");
       m.preload = "auto";
       m.playsInline = true;
-      m.muted = !(primary && C.sound === l.id);
+      m.muted = !(primary && C.sound === l.id) || sndMuted();
+      try { m.volume = snd.vol; } catch {}
       m.loop = false;
       m.src = host.mediaSrc(a);
       m.addEventListener("loadedmetadata", () => {
@@ -519,8 +788,7 @@ export function createCompare(host){
     // (prefixed: a bare "row" is the sidebar's menu-row class, whose fixed height flattened the Row layout to nothing)
     st.className = "cmp-stage lay-" + P.layout + curs.map((c) => " " + c).join(""); // (cursors.js keeps its classes)
     setCursor(st, "base", vids().length ? null : "grab"); // pictures only: a left drag pans
-    C.el.querySelector(".cmp-hint").textContent = host.showHelp ? T("compare.hint") : ""; // (it points at "?": no hook, no button, no hint; the span stays as the bar's spacer)
-    host.paintModes?.(C.el.querySelector(".cmp-modes"), C.layers.map((l) => l.a)); // (One / Sequence / Compare)
+    host.paintModes?.(C.el.querySelector(".cmp-modes"), C.layers.map((l) => l.a)); // (the mode menu: Single / Sequence / Compare)
     setCursor(st, "hover", null); // (the splits are rebuilt: the next pointer move finds one again)
     const name = (l) => `<i style="background:${l.color}"></i>${esc(l.a.name)}`;
     if (stacked()){
@@ -675,11 +943,12 @@ export function createCompare(host){
         layerHost = wrap ? q(wrap, ".cmp-ly", l.id) : null;
       }
     }
+    paintViewBtns(!!(wrap && media));
     if (wrap === C.viewWrap && media === C.viewMedia && layerHost === C.viewLayer) return;
     C.viewWrap = wrap;
     C.viewMedia = media;
     C.viewLayer = layerHost;
-    if (!wrap || !media){ host.onView(null); paintMirBtns(); paintDraws(); return; }
+    if (!wrap || !media){ host.onView(null); paintViewBtns(false); paintMirBtns(); paintDraws(); return; } // (again: onView(null) stopped annotating)
     const geom = () => {
       const x = parseFloat(media.style.left) || 0, y = parseFloat(media.style.top) || 0;
       const w = parseFloat(media.style.width) || 1, h = parseFloat(media.style.height) || 1;
@@ -705,6 +974,14 @@ export function createCompare(host){
     host.onView({ asset: l.a, wrap, media, isVid: isVideo(l.a), geom, unturn, layerHost });
     paintMirBtns();
     paintDraws();
+  }
+  // Guides and ✎ need the selected layer on show (a hidden one has no picture to draw on): disabled, not hidden, so
+  // the bar keeps its shape. (✎ stays live while annotating: it is how drawing is turned off.)
+  function paintViewBtns(on){
+    const gb = C.el.querySelector("#guidesBtn");
+    if (gb) gb.disabled = !on; // (its menu: the host's guides close it on onView(null))
+    const ab = C.el.querySelector(".cmp-annb");
+    if (ab) ab.disabled = !on && !host.annotating?.();
   }
   // Positions every media element (shared zoom / pan, the frame layer's size) and the swipe regions.
   function place(){
@@ -771,12 +1048,17 @@ export function createCompare(host){
     paintTime();
   }
   function step(n){ setT(snapT(C.T) + n / C.fps); }
-  // A click on the picture waiting out its 250 ms (a double-click may still come) is dropped by anything else
-  // that plays, pauses or seeks first (Space, ▶, a pinch, the annotator), or it would undo that a moment later.
+  // A click on the picture toggles at once and for 250 ms a second click undoes it (a double-click: viewer-input.js
+  // instantClick). Anything else that plays, pauses or seeks first (Space, a pinch, the annotator) ends that window,
+  // or the next click would undo it instead of toggling.
   function dropClick(){ C?.input?.dropClick(); }
-  function togglePlay(){
+  // undo: a double-click's second click (viewer-input.js instantClick) — a play the first one started goes back to
+  // the time it started from.
+  function togglePlay(undo){
     dropClick();
     if (!vids().length) return;
+    if (undo === true && C.clickT != null && C.playing){ const t = C.clickT; C.clickT = null; setT(t); return; }
+    C.clickT = !C.playing ? C.T : null;
     const [lo, hi] = range();
     if (!C.playing && C.T >= hi - 1.5 / C.fps) C.T = lo;
     C.playing = !C.playing;
@@ -793,14 +1075,14 @@ export function createCompare(host){
     // The clock stands while a clip is still seeking / buffering (C.wait) or the playhead is being dragged.
     if (C.playing && !C.wait && !C.scrub){
       const dt = Math.min(0.25, (now - C.last) / 1000);
-      C.T += dt;
+      C.T += dt * C.rate;
       const [lo, hi] = range();
       if (C.T >= hi){
         if (P.loop) C.T = lo;
         else { C.T = snapT(hi - 1 / C.fps); C.playing = false; }
         C.syncNow = true;
       }
-      paintTime(true);
+      paintTime();
     }
     C.last = now;
     syncVideos(now);
@@ -822,6 +1104,9 @@ export function createCompare(host){
   // there, paused; when the clock reaches that point the full file plays and the copy is hidden. If the clock
   // gets there first, the full file is aimed further ahead (the lead grows). l.br = {target, t0} while it runs.
   // Clips without a copy (under 3 s, still encoding) keep the old way: the clock waits for their seek.
+  // How far off (clip seconds) a playing clip may drift before it is seeked: 0.3 s at ×1, more when faster (a tick
+  // moves the clock dt × C.rate, a play() start lags the clock C.rate times as far).
+  const slack = () => 0.3 * Math.max(1, C.rate);
   const fullEnd = (l, m) => (Number.isFinite(m.duration) ? m.duration : l.dur) - 1e-3;
   function leadOf(l, miss){
     return Math.min(6, Math.max(0.3, (l.seekCost || 0.6) * 1.5 + 0.15) * 1.5 ** (miss || 0));
@@ -858,9 +1143,9 @@ export function createCompare(host){
     // jumped (a click, the loop wrapping, a big offset change) — then it starts over from there. A tick moves the
     // clock at most 0.25 s, so a bigger step is a jump.
     if (l.br && (!sc || sc.error)){ m._want = null; endBridge(l, true); return null; }
-    if (l.br && Math.abs(local - l.br.last) > 0.3){ endBridge(l, false); l.brJumped = true; } // (the copy stays up for a new bridge)
+    if (l.br && Math.abs(local - l.br.last) > slack()){ endBridge(l, false); l.brJumped = true; } // (the copy stays up for a new bridge)
     if (!l.br){
-      const far = m.seeking || m._want != null || Math.abs(m.currentTime - local) > 0.3;
+      const far = m.seeking || m._want != null || Math.abs(m.currentTime - local) > slack();
       // (no bridge where the full file could not be parked ahead of the clock before the clip's end)
       if (!far || !sc || !l.scrubReady || sc.error || !(fullEnd(l, m) - local > leadOf(l, 0) + 0.3)) return giveBack();
       if (!sc.getAttribute("src")) sc.src = host.store.video.scrubUrl(l.id);
@@ -886,7 +1171,7 @@ export function createCompare(host){
         b.miss++; aimFull(l, m, local, now);
       } else if (local >= b.target - 0.5 / C.fps){
         if (C.wait){ if (!m.paused) m.pause(); }
-        else if (m.paused){ m.playbackRate = 1; m.play().catch(() => {}); }
+        else if (m.paused){ m.playbackRate = C.rate; m.play().catch(() => {}); }
         // Playing near the clock: it presents its own frames now — hand over (the normal path trims the drift).
         else if (m.currentTime > b.target + 0.5 / C.fps && Math.abs(m.currentTime - local) < 0.15){ endBridge(l, true); return "go"; }
         // Playing but late (a slow start after a paused seek): a bigger lead would not help — hand over, the normal
@@ -901,11 +1186,11 @@ export function createCompare(host){
     sc = l.scrub;
     if (sc.readyState < 1 || sc.seeking) return "wait";
     const ds = sc.currentTime - local;
-    if (Math.abs(ds) > 0.3){ sc.currentTime = local; return "wait"; }
+    if (Math.abs(ds) > slack()){ sc.currentTime = local; return "wait"; }
     if (!canGo(sc, l, local)) return "wait";
     sc.hidden = false;
     if (C.wait){ if (!sc.paused) sc.pause(); return "go"; }
-    sc.playbackRate = clamp(1 - ds * 2, 0.85, 1.15);
+    sc.playbackRate = C.rate * clamp(1 - ds * 2, 0.85, 1.15);
     if (sc.paused) sc.play().catch(() => {});
     return "go";
   }
@@ -1017,9 +1302,9 @@ export function createCompare(host){
         }
         m._stuck = 0;
         const d = m.currentTime - local;
-        if (force || catchUp || Math.abs(d) > 0.3){
+        if (force || catchUp || Math.abs(d) > slack()){
           if (Math.abs(d) > 0.5 / C.fps){ m.currentTime = local; m._low = 0; waiting = true; }
-          m.playbackRate = 1;
+          m.playbackRate = C.rate;
           catchUp = false;
           if (waiting) continue;
         } else catchUp = false;
@@ -1042,7 +1327,7 @@ export function createCompare(host){
         }
         m._low = 0;
         if (C.wait){ if (!m.paused) m.pause(); continue; } // ready: waits for the others
-        m.playbackRate = clamp(1 - d * 2, 0.85, 1.15);
+        m.playbackRate = C.rate * clamp(1 - d * 2, 0.85, 1.15);
         if (m.paused) m.play().catch(() => {});
       }
       if (catchUp) l._catch = true;
@@ -1109,26 +1394,90 @@ export function createCompare(host){
   }
 
   // ---- painting --------------------------------------------------------------------------------
-  function paintAll(){ paintBar(); paintLayers(); paintTimeline(); }
+  function paintAll(){ paintBar(); paintLayers(); paintLayerPanel(); paintTimeline(); }
   function paintBar(){
     const el = C.el;
-    el.querySelectorAll(".cmp-seg[data-g=layout] button").forEach((b) => b.classList.toggle("on", b.dataset.v === P.layout));
-    el.querySelectorAll(".cmp-seg[data-g=blend] button").forEach((b) => b.classList.toggle("on", b.dataset.v === P.blend));
-    // Swipe and Over / Difference are Stack options: hidden in Tile / Row / Column (the blend is kept for Stack).
-    el.querySelector(".cmp-seg[data-g=blend]").hidden = !stacked();
-    el.querySelector("[data-a=flip]").hidden = !flipOn();
-    const sw = el.querySelector("[data-a=swipe]");
-    sw.hidden = !stacked();
-    sw.classList.toggle("on", !!P.swipe);
-    sw.setAttribute("aria-pressed", P.swipe ? "true" : "false");
+    // The layout drop-down: the current layout's icon; its menu names them (1–4).
+    paintDd("layout", ICON[P.layout] || ICON.stack, false, T("compare.layout.btn", { name: T(layOf(P.layout)[1]) }),
+      LAYOUTS.map(([k, n, combo]) => ({ v: k, icon: ICON[k], label: T(n), key: combo.replace("Digit", ""), on: k === P.layout })), false);
+    // Swipe, See-through and Over / Difference are Stack options: in Tile / Row / Column they stay, disabled (the bar
+    // keeps its shape; the blend is kept for Stack). The swipe drop-down is Off / Side by side / Top / bottom, as the
+    // guides button is Off / Grid / Perspective.
+    const sv = P.swipe ? P.dir : "off";
+    paintDd("swipe", ICON[SWIPES.find((x) => x[0] === sv)[2]], !!P.swipe, T("compare.swipe.title"),
+      SWIPES.map(([k, n, ic]) => ({ v: k, icon: ICON[ic], label: T(n), key: k === "off" ? "S" : "V", on: k === sv })), !stacked());
+    // Over / Difference: one button showing the blend in use; a click toggles it (D).
+    const bl = el.querySelector("[data-a=blend]");
+    if (bl.dataset.v !== P.blend){
+      bl.dataset.v = P.blend;
+      bl.innerHTML = ICON[P.blend] || ICON.over;
+      bl.title = T(`compare.blend.${P.blend}.title`);
+      bl.setAttribute("aria-label", T("compare.blend", { name: T(`compare.blend.${P.blend}`) }));
+    }
+    bl.classList.toggle("on", P.blend === "difference");
+    bl.setAttribute("aria-pressed", P.blend === "difference" ? "true" : "false");
+    bl.disabled = !stacked();
+    const fl = el.querySelector("[data-a=flip]");
+    fl.disabled = !flipOn();
     const th = el.querySelector("[data-a=thru]");
-    th.hidden = !stacked();
+    th.disabled = !stacked();
     th.classList.toggle("on", !!P.thru);
     th.setAttribute("aria-pressed", P.thru ? "true" : "false");
-    const dir = el.querySelector("[data-a=dir]");
-    dir.hidden = !swiping();
-    dir.textContent = T(P.dir === "x" ? "compare.dir.x" : "compare.dir.y");
     paintMirBtns();
+  }
+  const layOf = (k) => LAYOUTS.find((x) => x[0] === k) || LAYOUTS[0];
+  // A bar drop-down (layout, swipe): its button shows `icon` (+ ▾), "on" when the option is in use; its menu rows
+  // {v, icon, label, key, on}. Rewritten only when it changed, so an open menu keeps its focus.
+  function paintDd(name, icon, on, title, rows, disabled){
+    const dd = C.el.querySelector(`.cmp-dd[data-dd="${name}"]`);
+    if (!dd) return;
+    const btn = dd.firstElementChild, pop = dd.lastElementChild;
+    const bh = icon + `<span class="car" aria-hidden="true">▾</span>`;
+    if (btn._h !== bh){ btn._h = bh; btn.innerHTML = bh; }
+    btn.classList.toggle("on", !!on);
+    btn.title = title;
+    if (name === "layout") btn.setAttribute("aria-label", title);
+    btn.disabled = !!disabled;
+    if (disabled && !pop.hidden) closeDd();
+    const ph = rows.map((r) => `<button type="button" role="menuitemradio" aria-checked="${r.on}" data-v="${r.v}" class="${r.on ? "on" : ""}"><span class="chk">${r.on ? "✓" : ""}</span>${r.icon}<span class="nm">${esc(r.label)}</span>${r.key ? `<kbd>${esc(r.key)}</kbd>` : ""}</button>`).join("");
+    if (pop._h !== ph){
+      const fv = pop.contains(document.activeElement) ? document.activeElement.dataset.v : null;
+      pop._h = ph; pop.innerHTML = ph;
+      if (fv) pop.querySelector(`[data-v="${fv}"]`)?.focus({ preventScroll: true });
+    }
+  }
+  // One drop-down open at a time; a press outside it or Esc (onKey) closes it.
+  function openDd(dd){
+    closeDd();
+    const btn = dd.firstElementChild, pop = dd.lastElementChild;
+    if (btn.disabled) return;
+    pop.hidden = false;
+    btn.setAttribute("aria-expanded", "true");
+    dd.classList.add("open");
+    // Under the button, left-aligned; flipped to its right edge when it would run off the window.
+    pop.style.left = pop.style.right = "";
+    if (pop.getBoundingClientRect().right > window.innerWidth - 8){ pop.style.left = "auto"; pop.style.right = "0"; }
+    (pop.querySelector("button.on") || pop.querySelector("button"))?.focus({ preventScroll: true });
+    C.ddOut = (e) => { if (!dd.contains(e.target)) closeDd(); };
+    document.addEventListener("pointerdown", C.ddOut, true);
+  }
+  function closeDd(){
+    if (!C) return;
+    if (C.ddOut){ document.removeEventListener("pointerdown", C.ddOut, true); C.ddOut = null; }
+    for (const dd of C.el.querySelectorAll(".cmp-dd.open")){
+      dd.classList.remove("open");
+      dd.lastElementChild.hidden = true;
+      dd.firstElementChild.setAttribute("aria-expanded", "false");
+    }
+  }
+  const ddOpen = () => !!C?.el.querySelector(".cmp-dd.open");
+  function pickDd(name, v){
+    closeDd();
+    if (name === "layout"){ setPref("layout", v); return; }
+    if (v === "off"){ if (P.swipe) setPref("swipe", false); return; }
+    if (P.dir !== v){ P.dir = v; C.userSet?.add("dir"); }
+    if (!P.swipe) setPref("swipe", true);
+    else setPref("dir", v);
   }
   function paintLayers(){
     const box = C.el.querySelector(".cmp-layers");
@@ -1159,10 +1508,29 @@ export function createCompare(host){
       el.innerHTML = html;
     });
   }
+  // Lanes scrolled out of the track: a fade on the edge that has more (the scrollbar is hidden — it would narrow the
+  // lanes against the playhead and marks, which span the whole track).
+  function paintLaneFade(){
+    const sp = C?.el.querySelector(".cmp-spans");
+    if (!sp) return;
+    const more = sp.scrollHeight - sp.clientHeight;
+    sp.classList.toggle("up", more > 1 && sp.scrollTop > 1);
+    sp.classList.toggle("dn", more > 1 && sp.scrollTop < more - 1);
+  }
+  // The layers panel (the files of the comparison as a vertical stack, the first on top), over the picture; its
+  // button sits left of the timeline. Open / closed is a preference.
+  function paintLayerPanel(){
+    const pan = C?.el.querySelector(".cmp-lpan"), b = C?.el.querySelector(".cmp-lpb");
+    if (!pan) return;
+    pan.hidden = !P.lpan;
+    b.classList.toggle("on", !!P.lpan);
+    b.setAttribute("aria-expanded", P.lpan ? "true" : "false");
+  }
   function paintTimeline(){
     const tl = C.el.querySelector(".cmp-tl");
     const v = vids();
-    tl.hidden = !v.length;
+    // (stills only: the row keeps just the layers panel's button)
+    tl.classList.toggle("novid", !v.length);
     if (!v.length) return;
     const [lo, hi] = range(), span = Math.max(1e-6, hi - lo);
     const shown = v.filter((l) => l.vis);
@@ -1175,14 +1543,25 @@ export function createCompare(host){
         if (l.dur > 0 && m.t > l.dur + 1e-3) continue;
         const x = (l.start / C.fps + m.t - lo) / span * 100;
         if (x < -0.01 || x > 100.01) continue;
-        mks += `<i class="cmp-mk${m.note ? " note" : ""}" data-id="${l.id}" data-t="${m.t}" style="left:${x.toFixed(4)}%;--mk:${l.color}" title="${ea(m.note ? "compare.mark.note" : "compare.mark.drawing", { name: l.a.name, time: fmtT(m.t, C.fps) })}"></i>`;
+        mks += markHtml({ x, note: m.note, color: l.color, cls: "cmp-mk" + (m.txt ? " txt" : ""), attrs: `data-id="${l.id}" data-t="${m.t}"`, title: T(m.note ? "compare.mark.note" : m.txt && !m.draw ? "compare.mark.text" : "compare.mark.drawing", { name: l.a.name, time: fmtT(m.t, C.fps) }) + (m.txt ? "\n" + m.txt.slice(0, 200) : "") });
       }
     }
-    C.el.querySelector(".cmp-spans").innerHTML = shown.map((l) => {
+    // One row per shown clip (LANE_PITCH px each); the track grows up to LANE_ROWS rows, then the lanes scroll
+    // inside it (wheel, middle-drag, a vertical touch swipe on the track) under the fixed marks and playhead.
+    const spans = C.el.querySelector(".cmp-spans");
+    spans.innerHTML = shown.map((l, i) => {
       const a = (l.start / C.fps - lo) / span * 100, w = (l.dur || 0) / span * 100;
-      return `<span class="cmp-lane" data-id="${l.id}" style="left:${a}%;width:${Math.max(0, w)}%" title="${ea("compare.lane", { name: l.a.name })}"><i style="background:${l.color}"></i><span class="cmp-caches"></span></span>`;
-    }).join("") + mks; // (marks after the lanes: the lanes' nth-child rows count from the first child)
-    C.el.querySelector("[data-a=loop]").classList.toggle("on", P.loop);
+      return laneHtml({ left: a, width: w, color: l.color, cls: "cmp-lane", cachesCls: "cmp-caches", attrs: `data-id="${l.id}"`, title: T("compare.lane", { name: l.a.name }) });
+    }).join("") + `<i class="cmp-lsz" style="top:${LANE_TOP + shown.length * LANE_PITCH}px"></i>`;
+    spans.querySelectorAll(".cmp-lane").forEach((el, i) => { el.style.top = (LANE_TOP + i * LANE_PITCH) + "px"; });
+    const rows = Math.min(LANE_ROWS, Math.max(4, shown.length));
+    C.el.querySelector(".cmp-track").style.height = (LANE_TOP * 2 + rows * LANE_PITCH) + "px";
+    C.el.querySelector(".cmp-mks").innerHTML = mks;
+    paintHostMarks();
+    paintSnd(false);
+    paintLaneFade();
+    paintLoop(C.el.querySelector("[data-a=loop]"), P.loop, T(P.loop ? "compare.tl.loop" : "compare.tl.once"));
+    paintRateBtn();
     paintCmpCaches();
     paintTime();
   }
@@ -1222,7 +1601,7 @@ export function createCompare(host){
   function setMarks(id, marks){
     if (!C) return;
     let hit = false;
-    for (const l of C.layers) if (l.id === id && isVideo(l.a)){ l.marks = marks.map((m) => ({ t: m.t, note: !!m.note })); hit = true; }
+    for (const l of C.layers) if (l.id === id && isVideo(l.a)){ l.marks = marks.map((m) => ({ t: m.t, note: !!m.note, txt: m.txt || "", draw: m.draw !== false })); hit = true; }
     if (hit) paintTimeline();
   }
   function setDraws(id, items, noteIds){
@@ -1255,7 +1634,7 @@ export function createCompare(host){
   }
   function visibleDraws(l){
     const notes = l.noteIds || new Set();
-    const at = isVideo(l.a) ? localFrame(l) : null;
+    const at = isVideo(l.a) ? localFrame(l) : { pg: null };   // (a picture: its main drawing sheet, FORMAT ctx.pg)
     const list = [];
     for (const it of l.draws || []){
       if (it.kind === "note" || it.kind === "status") continue;
@@ -1323,7 +1702,7 @@ export function createCompare(host){
       svg.innerHTML = html;
     }
   }
-  function paintTime(fast){
+  function paintTime(){
     if (!C) return;
     const [lo, hi] = range(), span = Math.max(1e-6, hi - lo);
     const head = C.el.querySelector(".cmp-head");
@@ -1332,17 +1711,27 @@ export function createCompare(host){
     if (t) t.textContent = T(C.wait ? "compare.timeLoading" : "compare.time", { time: fmtT(C.T, C.fps), frame: Math.round(C.T * C.fps) });
     host.onTime?.();
     paintDraws();
-    if (fast) return;
-    C.el.querySelector(".cmp-play").textContent = C.playing ? "❚❚" : "▶";
+  }
+  // The speed button (video-timeline.js): the first clip's frame rate × the speed every clip plays at.
+  function paintRateBtn(){
+    if (!C) return;
+    paintRate(C.el.querySelector("[data-a=rate]"), C.fps, C.fpsKnown, C.rate,
+      (r) => T("compare.tl.rate", { x: r === 1 ? T("compare.tl.rateOwn") : "×" + Math.round(r * 100) / 100 }));
+  }
+  function setRate(r){
+    if (!C) return;
+    C.rate = r; // (the playing clips take it on the next tick: syncVideos sets every playbackRate; no forced sync —
+    // that would seek every clip a frame off and hold the clock at each step of a drag)
+    paintRateBtn();
   }
   let toastT = 0;
-  function toast(text){
+  function toast(text, ms = 1600){
     const el = C?.el.querySelector(".cmp-toast");
     if (!el) return;
     el.textContent = text;
     el.classList.add("on");
     clearTimeout(toastT);
-    toastT = setTimeout(() => el.classList.remove("on"), 1600);
+    toastT = setTimeout(() => el.classList.remove("on"), ms);
   }
 
   // ---- layer operations ------------------------------------------------------------------------
@@ -1364,13 +1753,19 @@ export function createCompare(host){
     C.focusDirty = true;
     retune();
   }
-  // A / B flip (X, the bar's A / B): in Stack with Swipe off, the layer after the one on top is shown alone (selected);
-  // again: the next one, round the chips. Two layers: A, B, A… A stack with every layer on starts with the second.
-  const flipOn = () => stacked() && !P.swipe && C.layers.length > 1;
-  function flip(){
-    if (!flipOn()){ if (C.layers.length > 1) toast(T("compare.msg.flipStack")); return; }
-    const i = C.layers.indexOf(frameLayer());
-    solo(C.layers[(i + 1) % C.layers.length].id);
+  // Cycle (X, the bar's round-arrows button): the layer order turns round — the first visible chip goes to the end and
+  // the next one comes first (on top in Stack, the first region / tile otherwise); Shift (Shift+X, Shift+click, right-click
+  // or long-press on the button) the other way. Nothing is hidden or shown: hidden layers keep their places and only
+  // the visible ones turn (all of them when fewer than two are visible). The selection stays (as a chip drag).
+  const flipOn = () => C.layers.length > 1;
+  function flip(back){
+    if (!flipOn()) return;
+    const vis = visible(), pool = vis.length > 1 ? vis : [...C.layers];
+    const slots = pool.map((l) => C.layers.indexOf(l));
+    const turned = back ? [pool[pool.length - 1], ...pool.slice(0, -1)] : [...pool.slice(1), pool[0]];
+    slots.forEach((s, i) => { C.layers[s] = turned[i]; });
+    C.focusDirty = true;
+    retune();
   }
   // Ctrl+click: this layer alone, or every layer when it already is. The clicked layer ends up selected.
   function solo(id){
@@ -1387,22 +1782,33 @@ export function createCompare(host){
     C.focusDirty = true;
     retune();
   }
+  // A removed layer (middle-click / its ×) is forgotten by the host too (host.onRemove: the viewer's set); the
+  // last file left goes on alone in the host's single viewer (host.openInLight), else the comparison closes.
   function remove(id){
-    if (C.layers.length <= 1){ close(); return; }
     const gone = layer(id);
+    if (!gone) return;
+    host.onRemove?.(id);
+    if (C.layers.length <= 2){
+      const rest = C.layers.find((l) => l.id !== id);
+      close();
+      if (rest) host.openInLight?.(rest.a, [rest.a]);
+      return;
+    }
     dropScrub(gone);
     for (const m of gone?.media || []) releaseMedia(m);
     C.layers = C.layers.filter((l) => l.id !== id);
     if (!visible().length) C.layers[0].vis = true;
     if (C.sel === id) C.sel = frameLayer().id; // (a visible one: the annotator keeps a viewer)
-    if (C.sound === id) C.sound = frameLayer().id;
+    if (C.sound === id){ C.sound = frameLayer().id; sa?.scrubSilence(); applySnd(); paintSnd(false); }
     C.focusDirty = true;
     retune();
   }
   function setSound(id){
     C.sound = C.sound === id ? null : id;
-    for (const l of C.layers) for (const m of l.media) if (m.tagName === "VIDEO") m.muted = !(m._primary && l.id === C.sound);
+    sa?.scrubSilence(); // (the lane heard changed: the next drag position starts the new one)
+    applySnd();
     paintLayers();
+    paintSnd(false);
   }
   function stashDraws(id){
     const pack = host.drawList?.();
@@ -1454,6 +1860,7 @@ export function createCompare(host){
     C?.userSet?.add(k);
     savePrefs();
     if (k === "loop"){ paintTimeline(); return; }
+    if (k === "lpan"){ paintLayerPanel(); return; }
     if (k === "dir"){ paintBar(); place(); return; }
     if (k === "thru"){ paintBar(); C?.stage.querySelectorAll(".cmp-box").forEach((b) => b.classList.toggle("thru", !!P.thru)); return; } // (no rebuild: only the look)
     retune(); // blend / swipe / layout: blend only restyles; a real skeleton change goes through build()
@@ -1520,11 +1927,14 @@ export function createCompare(host){
       l.scrub._settleToken = (l.scrub._settleToken || 0) + 1; // drops a hand-off still waiting to hide it
     }
     C.scrub = { pid };
+    const sl = snd.scrub && sndLane();
+    if (sl && sa) sa.scrubPrepare(sl.id, sndLocal() ?? 0); // (the sound clip's PCM, fetched while the drag starts)
     return true;
   }
   function scrubTo(t){
     setT(t, true);
     C.T = snapT(C.T);
+    scrubSound();
   }
   // Ctrl held: the nearest annotated frame on any visible clip (the ticks), as the lightbox's
   // scrubSnap / seqSnap. Selected layer lands through the annotator (a quarter into the frame).
@@ -1551,6 +1961,7 @@ export function createCompare(host){
   }
   function scrubEnd(){
     C.scrub = null;
+    sa?.scrubSilence();
     queueRelease();
     // Hold the clock while a clip still has the release time queued behind a seek already in flight.
     C.wait = false;
@@ -1635,30 +2046,42 @@ export function createCompare(host){
   function bindUi(){
     const el = C.el;
     el.querySelector(".cmp-bar").addEventListener("click", (e) => {
+      if (!C) return; // (the host's mode menu in the bar may have closed the comparison on this very click)
       if (C.scrub){ C.dropScrubListeners?.(); scrubEnd(); }
       const b = e.target.closest("button");
       if (!b) return;
-      const g = b.closest(".cmp-seg")?.dataset.g;
-      if (g){ setPref(g, b.dataset.v); return; }
+      const dd = b.closest(".cmp-dd");
+      if (dd){
+        if (b.classList.contains("cmp-ddb")){ if (dd.classList.contains("open")){ closeDd(); if (e.detail) b.blur(); } else openDd(dd); }
+        else if (b.dataset.v) pickDd(dd.dataset.dd, b.dataset.v);
+        return;
+      }
       const a = b.dataset.a;
       if (a === "close") close();
       else if (a === "annot") host.onAnnotButton?.();
+      else if (a === "lib") host.toggleLib?.();
       else if (a === "help") host.showHelp?.();
-      else if (a === "swipe") setPref("swipe", !P.swipe);
       else if (a === "thru") setPref("thru", !P.thru);
-      else if (a === "dir") setPref("dir", P.dir === "x" ? "y" : "x");
-      else if (a === "flip") flip();
+      else if (a === "flip") flip(e.shiftKey);
+      else if (a === "blend") setPref("blend", P.blend === "difference" ? "over" : "difference");
     });
+    // Cycle the other way without a keyboard: right-click, or a long-press on touch (contextmenu).
+    el.querySelector("[data-a=flip]").addEventListener("contextmenu", (e) => { e.preventDefault(); if (!e.target.closest("button").disabled) flip(true); });
     el.querySelector("#mirBtn").onclick = () => toggleMir("x");
     el.querySelector("#mirVBtn").onclick = () => toggleMir("y");
-    el.querySelector(".cmp-tl").addEventListener("click", (e) => {
-      const a = e.target.closest("button")?.dataset.a;
-      if (a === "play") togglePlay();
-      else if (a === "prev") step(-1);
-      else if (a === "next") step(1);
-      else if (a === "start") setT(range()[0]);
-      else if (a === "loop") setPref("loop", !P.loop);
-    });
+    el.querySelector("[data-a=loop]").addEventListener("click", () => setPref("loop", !P.loop));
+    bindSnd();
+    // Host marks: a tap seeks and tells the host (paintHostMarks). Not the track's scrub: the band sits above it.
+    const hm = el.querySelector(".cmp-hmks");
+    hm.addEventListener("pointerdown", (e) => { if (e.target.closest(".cmp-hmk")) e.stopPropagation(); });
+    hm.addEventListener("click", (e) => { const b = e.target.closest(".cmp-hmk"); if (b && C) hostMarkTap(Number(b.dataset.g)); });
+    el.querySelector("[data-a=lpan]").addEventListener("click", () => setPref("lpan", !P.lpan));
+    // Both scroll like the lightbox's panels: the wheel (native) and middle-drag (Sight's attachPanScroll).
+    host.panScroll?.(el.querySelector(".cmp-lpan"));
+    const spans = el.querySelector(".cmp-spans");
+    host.panScroll?.(spans);
+    spans.addEventListener("scroll", () => paintLaneFade(), { passive: true });
+    bindRate(el.querySelector("[data-a=rate]"), { fps: () => C?.fps || 25, rate: () => C?.rate || 1, set: (r) => setRate(r) });
     const track = el.querySelector(".cmp-track");
     // The timeline: the playhead goes where the pointer is; with Shift held it moves a tenth as fast from there.
     track.addEventListener("pointerdown", (e) => {
@@ -1668,7 +2091,18 @@ export function createCompare(host){
       if (mk){ e.preventDefault(); seekLayer(mk.dataset.id, Number(mk.dataset.t)); return; }
       const d = { x: 0, T0: 0, fine: false, rel: false };
       const abs = (ev) => { const r = track.getBoundingClientRect(), [lo, hi] = range(); return lo + clamp((ev.clientX - r.left) / r.width, 0, 1) * (hi - lo); };
+      // Lanes scrolled inside the track, on touch: a drag that starts mostly vertical (8 px) scrolls them and leaves
+      // the playhead where the press put it; sideways it scrubs as always.
+      const tv = { x: e.clientX, y: e.clientY, st: spans.scrollTop, t: null, mode: e.pointerType === "mouse" || spans.scrollHeight <= spans.clientHeight + 1 ? "x" : null };
       startScrub(e, track, (ev) => {
+        if (tv.mode !== "x"){
+          const dx = ev.clientX - tv.x, dy = ev.clientY - tv.y;
+          if (!tv.mode && Math.hypot(dx, dy) >= 8) tv.mode = Math.abs(dy) > Math.abs(dx) ? "y" : "x";
+          if (tv.mode === "y"){ spans.scrollTop = tv.st - dy; return tv.t; }
+        }
+        return (tv.t = scrubAt(ev));
+      });
+      function scrubAt(ev){
         // Once Shift has been used the drag stays relative (letting go of Shift must not jump to the pointer).
         if (ev.shiftKey !== d.fine){ d.fine = ev.shiftKey; d.x = ev.clientX; d.T0 = C.T; if (d.fine) d.rel = true; }
         let t;
@@ -1678,7 +2112,7 @@ export function createCompare(host){
           t = d.T0 + (ev.clientX - d.x) / Math.max(1, track.clientWidth) * (hi - lo) * (d.fine ? 0.1 : 1);
         }
         return maybeSnap(t, ev, track.clientWidth);
-      });
+      }
     });
     const layers = el.querySelector(".cmp-layers");
     layers.addEventListener("click", (e) => {
@@ -1715,7 +2149,7 @@ export function createCompare(host){
     // a click without a move types a number (click handler above).
     let offDragAt = -1e9;
     layers.addEventListener("pointerdown", (e) => {
-      if (e.button === 1 && e.target.closest(".cmp-chip")){ e.preventDefault(); return; } // (no autoscroll: a middle-click removes)
+      if (e.button === 1 && e.target.closest(".cmp-chip")){ e.preventDefault(); e._panScroll = true; return; } // (no autoscroll, no panel scroll: a middle-click removes)
       const em = e.target.closest("em[data-a=ov]");
       if (!em || e.button !== 0) return;
       const chip = em.closest(".cmp-chip"), l = layer(chip?.dataset.id);
@@ -1772,7 +2206,7 @@ export function createCompare(host){
       let before = chip?.dataset.id || null;
       if (chip){
         const r = chip.getBoundingClientRect();
-        if (e.clientX > r.left + r.width / 2){
+        if (e.clientY > r.top + r.height / 2){ // (a vertical list: the lower half drops after it)
           const i = C.layers.findIndex((l) => l.id === before);
           before = C.layers[i + 1]?.id || null;
           if (before === id) before = C.layers[i + 2]?.id || null;
@@ -1786,7 +2220,7 @@ export function createCompare(host){
     const dropAt = (x, y, id) => {
       const over = document.elementFromPoint(x, y)?.closest(".cmp-chip");
       if (!over || over.dataset.id === id) return { over: null, before: undefined };
-      const r = over.getBoundingClientRect(), after = x > r.left + r.width / 2;
+      const r = over.getBoundingClientRect(), after = y > r.top + r.height / 2;
       const i = C.layers.findIndex((l) => l.id === over.dataset.id);
       let before = after ? C.layers[i + 1]?.id || null : over.dataset.id;
       if (before === id) before = C.layers[i + 2]?.id || null;
@@ -1838,6 +2272,9 @@ export function createCompare(host){
       setTimeout(() => layers.removeEventListener("click", eat, { capture: true }), 400);
       if (e.type === "pointerup"){ const d = dropAt(e.clientX, e.clientY, h.id); if (d.before !== undefined) moveLayer(h.id, d.before); }
     };
+    // A held chip is being moved: the panel must not scroll under the finger (the chips allow a vertical pan so the
+    // list scrolls on touch; only a cancelled touchmove stops that once the hold has begun).
+    layers.addEventListener("touchmove", (e) => { if (hold?.on && e.cancelable) e.preventDefault(); }, { passive: false });
     layers.addEventListener("pointerup", endHold);
     layers.addEventListener("pointercancel", endHold);
     // (a long press is ours — Windows touch sends its press-and-hold menu after the release)
@@ -1848,6 +2285,7 @@ export function createCompare(host){
       menu.hidden = true;
       const a = b && C.candidates.find((x) => x.id === b.dataset.id);
       if (!a) return;
+      if (!cmpFit([a], C.layers.map((l) => l.a))){ toast(T("compare.msg.full"), 4000); return; }
       addLayer(a);
       resetSplits();
       retune();
@@ -1855,6 +2293,7 @@ export function createCompare(host){
       loadFps();
     });
     el.addEventListener("pointerdown", (e) => { if (!menu.hidden && !e.target.closest(".cmp-menu, [data-a=add]")) menu.hidden = true; }, true);
+    el.querySelector(".cmp-lpan").addEventListener("scroll", () => { menu.hidden = true; }, { passive: true }); // (+ Add's menu: its button moved)
     const st = C.stage;
     C.input = bindStageInput(st);
     st.addEventListener("pointermove", (e) => { if (C && !C.input.busy() && !C.scrub) hoverCursor(e); });
@@ -1865,19 +2304,20 @@ export function createCompare(host){
   function boxOf(e){ return e.target.closest(".cmp-box, .cmp-cell"); }
   // The split a press grabs: only one within reach of the pointer (a mouse needs to be close, a finger less so).
   // -1: none, the press is the picture's (scrub / play).
-  function splitNear(e, anyDistance){
+  function splitNear(e){
     if (!C || !swiping() || !C.splits.length) return -1;
     const box = C.stage.querySelector(".cmp-box");
     if (!box) return -1;
     const r = box.getBoundingClientRect(), horiz = P.dir === "x";
     const px = horiz ? e.clientX - r.left : e.clientY - r.top, span = horiz ? r.width : r.height;
-    const reach = anyDistance ? Infinity : e.pointerType === "touch" || e.pointerType === "pen" ? 24 : 10;
+    const reach = e.pointerType === "touch" || e.pointerType === "pen" ? 24 : 10;
     let k = -1, best = reach;
     C.splits.forEach((p, i) => { const d = Math.abs(p * span - px); if (d <= best){ best = d; k = i; } });
     return k;
   }
-  // While annotating (the annotator asks first, host.passThrough): in swipe a mouse moves the nearest split with
-  // Alt held (as Alt scrubs a video in the viewer), a finger or pen moves the split it lands on — drawing is
+  // While annotating (the annotator asks first, host.passThrough): in swipe Alt+left is the viewer's own press (as
+  // Alt scrubs a video in the lightbox while drawing) — the same as a plain press outside annotating: a split right
+  // under it moves, anywhere else it scrubs / plays; a finger or pen moves the split it lands on — drawing is
   // skipped then.
   function wantsPress(e){
     if (!C || !swiping() || !C.splits.length || e.button !== 0) return false;
@@ -1927,14 +2367,14 @@ export function createCompare(host){
           scrubEnd();
         }
         if (C.scrub) return {};
-        // (Alt+left pans, except while annotating: there Alt+left moves a split, see wantsPress.)
+        // (Alt+left pans, except while annotating: there Alt+left is a plain press, see wantsPress.)
         if (e.button === 0 && e.altKey && !host.annotating?.()) return "pan";
         if (e.button !== 0) return null;
-        // (annotating, Alt+left is the nearest split's wherever it is: the annotator let the press through for it)
-        const k = splitNear(e, e.altKey && !!host.annotating?.());
+        const k = splitNear(e);
         return k >= 0 ? splitDrag(e, box, k) : null;
       },
-      click: () => { if (C) togglePlay(); },
+      click: (undo) => { if (C) togglePlay(undo); },
+      instantClick: true, // (at once; a double-click's second click undoes it, then fits)
       dblclick: () => { if (C) fit(); },
       scrub: {
         begin: (e) => {
@@ -2019,6 +2459,31 @@ export function createCompare(host){
     place();
   }
 
+  // An open bar drop-down owns the keyboard (the host asks first, before its annotator / library keys): Esc and Tab
+  // close it (not the comparison), ↑ / ↓ walk its rows, Space / Enter pick the focused one. True when used.
+  function ddKey(e){
+    if (!ddOpen()) return false;
+    // (focus went elsewhere without a press — `/` to the library search: the menu closes, the field keeps its keys)
+    const ae = document.activeElement;
+    if (ae && ae !== document.body && !C.el.contains(ae)){ closeDd(); return false; }
+    const dd = C.el.querySelector(".cmp-dd.open"), pop = dd.lastElementChild;
+    if (hotkey(e, "Escape") || hotkey(e, "Tab") || hotkey(e, "Shift+Tab")){
+      e.preventDefault(); closeDd(); dd.firstElementChild.focus({ preventScroll: true }); return true;
+    }
+    const down = hotkey(e, "ArrowDown");
+    if (down || hotkey(e, "ArrowUp")){
+      e.preventDefault();
+      const bs = [...pop.querySelectorAll("button")], i = bs.indexOf(document.activeElement);
+      bs[i < 0 ? (down ? 0 : bs.length - 1) : (i + (down ? 1 : bs.length - 1)) % bs.length]?.focus({ preventScroll: true });
+      return true;
+    }
+    if ((hotkey(e, "Space") || hotkey(e, "Enter")) && pop.contains(document.activeElement)){
+      e.preventDefault();
+      if (!e.repeat) document.activeElement.click();
+      return true;
+    }
+    return false;
+  }
   function onKey(e){
     if (!C) return false;
     const tag = e.target?.tagName;
@@ -2029,6 +2494,7 @@ export function createCompare(host){
       if (alive) return true;
       try { e.target.blur(); } catch {}
     }
+    if (ddKey(e)) return true;
     runHotkeys(e, [
       ["Escape", () => close()], ["KeyK", () => close()],
       ["Space", () => { if (!e.repeat) togglePlay(); }],
@@ -2043,7 +2509,7 @@ export function createCompare(host){
       ["KeyS", () => { if (stacked()) setPref("swipe", !P.swipe); else toast(T("compare.msg.swipeStack")); }],
       ["KeyT", () => { if (stacked()) setPref("thru", !P.thru); else toast(T("compare.msg.thruStack")); }],
       ["KeyV", () => { if (swiping()) setPref("dir", P.dir === "x" ? "y" : "x"); }],
-      ["KeyX", () => { if (!e.repeat) flip(); }], // (held: one flip, not a strobe)
+      ["KeyX", () => { if (!e.repeat) flip(false); }], ["Shift+KeyX", () => { if (!e.repeat) flip(true); }], // (held: one turn, not a strobe)
       ["KeyF", () => fit()], ["Digit0", () => actual()],
       ["KeyH", () => toggleVis(C.sel)],
       ["Shift+KeyM", () => toggleMir("x")], ["Shift+KeyV", () => toggleMir("y")],
@@ -2195,9 +2661,10 @@ export function createCompare(host){
         [["T"], h("thru")],
       ] },
       { group: h("group.layers"), rows: [
+        [[k("layersBtn")], h("layersPanel")],
         [["↑", "↓"], h("selStep")],
         [["H"], h("hideSel")],
-        [["X"], h("flip")],
+        [["X", "Shift+X"], h("flip")],
         [[k("clickChip")], h("clickChip")],
         [[k("ctrlClickChip")], h("solo")],
         [[k("middleClickChip"), "×"], h("remove")],
@@ -2224,7 +2691,8 @@ export function createCompare(host){
         [[",", "."], h("step")],
         [["Shift+,", "Shift+."], h("step10")],
         [["Home", "End"], h("ends")],
-        [["L"], h("loop")],
+        [["L", k("loopBtn")], h("loop")],
+        [[k("fpsBtn")], h("rate")],
         [["[", "]"], h("offset")],
         [[k("dragOffset")], h("dragOffset")],
         [[k("clickTick")], h("tick")],
@@ -2233,14 +2701,16 @@ export function createCompare(host){
         ...(host.showHelp ? [[["?"], h("toggle")]] : []),
         ...(host.onAnnotButton ? [[["A"], h("annotate")], [["C"], h("notes")], [["Shift+H"], h("eye")]] : []),
         [["Esc", "K"], h("close")],
+        ...(host.paintModes ? [[[k("mode")], h("mode")]] : []),
+        ...(host.toggleLib ? [[["Tab", "◧"], h("lib")]] : []),
         [["Ctrl+K"], h("palette")],
       ] },
     ];
   }
 
-  return { open, close, isOpen: () => !!C, onKey, helpGroups, session, pause, seekLayer, relayout, setMarks, setDraws, selectedId: () => C?.sel || null, wantsPress, captureView,
-    selTime, layersHaveDraws, syncDraws: paintDraws,
-    ready: () => C?.fpsReady || Promise.resolve() };
+  return { open, add, close, isOpen: () => !!C, onKey, helpGroups, session, pause, seekLayer, relayout, setMarks, setDraws, setHostMarks, selectedId: () => C?.sel || null, wantsPress, captureView,
+    selTime, layersHaveDraws, syncDraws: paintDraws, isPlaying: () => !!C?.playing,
+    ready: () => C?.fpsReady || Promise.resolve(), ddKey: (e) => !!C && ddKey(e) };
 }
 
 let injected = false;
@@ -2253,20 +2723,36 @@ function injectStyles(){
 .cmp.on { opacity: 1; }
 /* host.container: the compare fills the host's element (its top bar stays the host's) */
 .cmp.cmp-in { position: absolute; inset: 0; }
-.cmp-bar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--border); background: var(--surface, #1b1c20); flex: none; flex-wrap: wrap; }
+.cmp-bar { display: flex; align-items: center; gap: 12px; padding: 8px 16px; border-bottom: 1px solid var(--border); background: var(--surface, #1b1c20); flex: none; flex-wrap: wrap; }
 /* (a narrow compare — beside the library — wraps its bar instead of squeezing the buttons' labels; --bar-h follows) */
 .cmp-bar > * { flex-shrink: 0; }
 .cmp-bar > .cmp-hint { flex-shrink: 1; }
 .cmp-bar > b { font-size: 13px; margin-right: 4px; }
 .cmp-hint { flex: 1; min-width: 0; color: var(--subtle); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: right; }
-.cmp-seg { display: inline-flex; background: var(--surface-2); border-radius: 7px; padding: 2px; gap: 1px; }
-.cmp-seg button { height: 24px; padding: 0 10px; border-radius: 5px; color: var(--muted); font-size: 12px; }
-.cmp-seg button:hover { color: var(--fg); }
-.cmp-seg button.on { background: var(--surface-3, #2a2b31); color: var(--accent); }
 .cmp-b { height: 28px; min-width: 28px; padding: 0 9px; border-radius: 7px; color: var(--muted); background: var(--surface-2); font-size: 12px; white-space: nowrap; }
 .cmp-b:hover { color: var(--fg); }
 .cmp-b.on { color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
-.cmp-b[hidden], .cmp-seg[hidden] { display: none; }
+.cmp-b[hidden] { display: none; }
+.cmp-b:disabled { opacity: .4; cursor: default; color: var(--muted); }
+.cmp-b:disabled.on { box-shadow: none; }
+.cmp-ib { display: inline-flex; align-items: center; justify-content: center; }
+.cmp-b.cmp-ib { padding: 0 5px; }
+/* Bar drop-downs (layout, swipe): an icon + ▾; the menu names the options. */
+.cmp-dd { position: relative; display: inline-flex; flex: none; }
+.cmp-ddb { display: inline-flex; align-items: center; gap: 3px; padding: 0 5px 0 6px; }
+.cmp-ddb .car { font-size: 9px; color: var(--muted); }
+.cmp-dd.open > .cmp-ddb { color: var(--fg); box-shadow: inset 0 0 0 1px var(--border); }
+.cmp-dd.open > .cmp-ddb.on { color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.cmp-ddpop { position: absolute; top: calc(100% + 4px); left: 0; z-index: 130; min-width: 190px; display: flex; flex-direction: column; gap: 1px; padding: 4px;
+  background: var(--surface, #1b1c20); border: 1px solid var(--border); border-radius: 9px; box-shadow: 0 10px 28px rgba(0,0,0,.45); }
+.cmp-ddpop button { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px 0 6px; border-radius: 6px; color: var(--fg); background: none; font-size: 12px; text-align: left; white-space: nowrap; }
+.cmp-ddpop button:hover, .cmp-ddpop button:focus-visible { background: var(--surface-2); outline: none; }
+.cmp-ddpop button.on { color: var(--accent); }
+.cmp-ddpop .chk { width: 12px; flex: none; text-align: center; }
+.cmp-ddpop svg { flex: none; }
+.cmp-ddpop .nm { flex: 1; }
+.cmp-ddpop kbd { margin-left: 12px; color: var(--subtle, var(--muted)); font: 11px var(--font, inherit); }
+@media (pointer: coarse) { .cmp-ddpop button { height: 44px; } }
 .cmp-bar [hidden] { display: none !important; } /* (a host's own .btn rules must not show a button the compare hid) */
 .cmp-stage { flex: 1; min-height: 0; position: relative; overflow: hidden; display: grid; gap: 2px; background: #000; touch-action: none; user-select: none; }
 .cmp-stage.lay-grid, .cmp-stage.lay-row, .cmp-stage.lay-col { grid-template-columns: repeat(var(--cols), minmax(0, 1fr)); grid-template-rows: repeat(var(--rows), minmax(0, 1fr)); background: #19191c; }
@@ -2304,28 +2790,52 @@ function injectStyles(){
 .cmp-split.y b { top: -8px; left: calc(50% - 15px); width: 30px; height: 14px; }
 .cmp-stage.lay-stack { grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
 .cmp-empty { display: grid; place-items: center; color: var(--subtle); }
-.cmp-foot { flex: none; border-top: 1px solid var(--border); background: var(--surface, #1b1c20); padding: 8px 12px; display: flex; flex-direction: column; gap: 8px; }
-.cmp-tl { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; } /* (a narrow frame, e.g. a phone: the track wraps onto a row of its own) */
-.cmp-tl[hidden] { display: none; }
-.cmp-time { min-width: 150px; font-variant-numeric: tabular-nums; color: var(--muted); text-align: center; }
-.cmp-track { flex: 1 1 240px; min-width: 0; position: relative; height: 26px; border-radius: 6px; background: var(--surface-2); cursor: pointer; overflow: hidden; touch-action: none; }
-.cmp-spans .cmp-mk { position: absolute; top: 0; bottom: 0; width: 11px; margin-left: -5.5px; cursor: pointer; z-index: 1; }
-.cmp-spans .cmp-mk::after { content: ""; position: absolute; left: 4.5px; width: 2px; top: 14px; bottom: 2px; border-radius: 1px; background: var(--mk, #f5c542); }
-.cmp-spans .cmp-mk.note::after { top: 8px; }
-.cmp-spans .cmp-lane { position: absolute; height: 4px; border-radius: 2px; overflow: hidden; pointer-events: none; }
-.cmp-spans .cmp-lane:nth-child(1) { top: 3px; } .cmp-spans .cmp-lane:nth-child(2) { top: 8px; } .cmp-spans .cmp-lane:nth-child(3) { top: 13px; } .cmp-spans .cmp-lane:nth-child(4) { top: 18px; }
-.cmp-spans .cmp-lane:nth-child(n+5) { top: 21px; height: 2px; }
-.cmp-spans .cmp-lane > i { position: absolute; inset: 0; opacity: .35; }
-.cmp-spans .cmp-caches { position: absolute; inset: 0; }
-.cmp-spans .cmp-caches i { position: absolute; top: 0; bottom: 0; background: #2f9d5b; }
-.cmp-head { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: #fff; box-shadow: 0 0 3px rgb(0 0 0 / .8); }
-.cmp-layers { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
-.cmp-chip { display: inline-flex; align-items: center; gap: 4px; height: 30px; padding: 0 6px 0 9px; border-radius: 8px; background: var(--surface-2); border: 1px solid transparent; cursor: pointer; max-width: 420px; }
+.cmp-foot { flex: none; position: relative; border-top: 1px solid var(--border); background: var(--surface, #1b1c20); padding: 8px 16px; display: flex; flex-direction: column; gap: 8px; }
+.cmp-tl { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; } /* (a narrow frame, e.g. a phone: the track wraps onto a row of its own) */
+.cmp-tl.novid > :not(.cmp-lpb) { display: none; } /* (stills: only the layers panel's button) */
+.cmp-time { min-width: 150px; text-align: center; }
+/* The track, its lanes / marks / playhead, the clock text and the loop / speed buttons: video-timeline.js (.tline,
+   .tl-*), the same as the lightbox's video bar. */
+.cmp-trk { flex: 1 1 240px; min-width: 0; display: flex; flex-direction: column; }
+.cmp-tl.hm { align-items: flex-end; }
+/* host marks (setHostMarks): a band of its own above the track; each button a finger wide and tall */
+.cmp-hmks { position: relative; height: 44px; }
+.cmp-hmks[hidden] { display: none; }
+.cmp-hmk { position: absolute; top: 0; height: 44px; min-width: 44px; padding: 0; border: 0; background: transparent; cursor: pointer; touch-action: manipulation; }
+.cmp-hmk:hover, .cmp-hmk:focus-visible { background: rgb(255 255 255 / .06); border-radius: 6px; outline: none; }
+.cmp-hmk .pin { position: absolute; bottom: 0; width: 12px; height: 18px; margin-left: -6px; background: var(--mk, var(--accent, #4c9aff)); clip-path: polygon(0 0, 100% 0, 100% 62%, 50% 100%, 0 62%); }
+.cmp-hmk .rng { position: absolute; bottom: 0; height: 8px; pointer-events: none; /* (past the button: never a target) */ min-width: 2px; border-radius: 3px 3px 0 0; background: var(--mk, var(--accent, #4c9aff)); opacity: .85; }
+.cmp-hmk b { position: absolute; top: 2px; left: 50%; transform: translateX(-50%); min-width: 16px; padding: 0 4px; border-radius: 8px; font: 600 10px/16px var(--font, sans-serif); color: #111; background: var(--fg, #e9eaec); }
+.cmp-snd { position: relative; flex: none; display: inline-flex; }
+.cmp-sndb.scrub { color: var(--accent, #4c9aff); }
+.cmp-vpop { position: absolute; left: 50%; bottom: calc(100% + 8px); width: 30px; height: 112px; transform: translateX(-50%); border-radius: 8px; background: var(--surface-2, #26272c); border: 1px solid var(--border, #333); box-shadow: 0 8px 24px rgb(0 0 0 / .4); overflow: hidden; pointer-events: none; z-index: 5; }
+.cmp-vpop[hidden] { display: none; }
+.cmp-vpop i { position: absolute; left: 0; right: 0; bottom: 0; background: var(--accent, #4c9aff); opacity: .85; }
+.cmp-vpop b { position: absolute; left: 0; right: 0; top: 4px; text-align: center; font-size: 10px; font-weight: 500; color: var(--fg, #e9eaec); mix-blend-mode: difference; }
+/* The lanes scroll inside the track (paintTimeline sets each lane's top and the track's height); the marks and the
+   playhead stay over the whole track. touch-action: none again — a scroller resets the inherited one (Chromium), and a
+   finger's native pan would cancel the scrub; the touch lane scroll is the track's own (track pointerdown). No scrollbar (it would narrow the lanes): a fade on the edge with more. */
+.tline .cmp-spans { position: absolute; inset: 0; touch-action: none; overflow: hidden auto; scrollbar-width: none; overscroll-behavior: contain; }
+.tline .cmp-spans::-webkit-scrollbar { display: none; }
+.tline .cmp-spans.dn { -webkit-mask-image: linear-gradient(#000 calc(100% - 7px), transparent); mask-image: linear-gradient(#000 calc(100% - 7px), transparent); }
+.tline .cmp-spans.up { -webkit-mask-image: linear-gradient(transparent, #000 7px); mask-image: linear-gradient(transparent, #000 7px); }
+.tline .cmp-spans.up.dn { -webkit-mask-image: linear-gradient(transparent, #000 7px, #000 calc(100% - 7px), transparent); mask-image: linear-gradient(transparent, #000 7px, #000 calc(100% - 7px), transparent); }
+.tline .cmp-spans > .tl-lane.cmp-lane { height: 4px; }
+.cmp-lsz { position: absolute; left: 0; width: 1px; height: 3px; pointer-events: none; }
+.cmp-mks { position: absolute; inset: 0; pointer-events: none; }
+/* The layers panel: Sight's lightbox panel (.v3d-panel: look, max height, scrolls when it overflows), over the
+   picture above the timeline's left end; the chips are a vertical stack, the first (top of the stack) first. */
+.cmp-foot > .cmp-lpan { position: absolute; left: 16px; right: auto; top: auto; bottom: calc(100% + 8px); width: max-content; min-width: 260px; max-width: min(460px, calc(100% - 32px)); max-height: min(520px, calc(var(--cmp-stage-h, 60vh) - 16px)); overflow: auto; z-index: 6; padding: 6px; border-radius: 12px; background: rgb(18 18 20 / .92); border: 1px solid var(--border); box-shadow: 0 24px 64px rgb(0 0 0 / .5); }
+.cmp-foot > .cmp-lpan[hidden] { display: none; }
+.cmp-layers { display: flex; flex-direction: column; gap: 4px; align-items: stretch; }
+.cmp-chip { display: flex; align-items: center; gap: 4px; height: 30px; flex: none; padding: 0 6px 0 9px; border-radius: 8px; background: var(--surface-2); border: 1px solid transparent; cursor: pointer; }
+.cmp-chip .cmp-nm { flex: 1; max-width: none; }
+.cmp-layers > .cmp-addb { align-self: flex-start; }
 .cmp-chip.sel { border-color: var(--accent); }
-.cmp-chip { touch-action: none; -webkit-touch-callout: none; user-select: none; }
+.cmp-chip { touch-action: pan-y; -webkit-touch-callout: none; user-select: none; } /* (pan-y: the panel scrolls on touch; a held chip cancels it) */
 .cmp-chip.lift { opacity: .7; transform: scale(1.04); box-shadow: 0 6px 18px rgb(0 0 0 / .5); }
-.cmp-chip.dnd-b { box-shadow: inset 3px 0 0 var(--accent); }
-.cmp-chip.dnd-a { box-shadow: inset -3px 0 0 var(--accent); }
+.cmp-chip.dnd-b { box-shadow: inset 0 3px 0 var(--accent); }
+.cmp-chip.dnd-a { box-shadow: inset 0 -3px 0 var(--accent); }
 .cmp-chip.off { opacity: .5; }
 .cmp-nm { min-width: 0; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-right: 2px; }
 .cmp-chip button { height: 22px; min-width: 20px; padding: 0 3px; border-radius: 5px; color: var(--muted); font-size: 12px; }

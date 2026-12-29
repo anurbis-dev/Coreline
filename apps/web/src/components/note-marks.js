@@ -4,22 +4,18 @@
 // the item's notes (rule 5), read through the permission-checked query and realtime paths.
 
 import { t } from "../i18n/index.js";
-import { api } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
-import { frameLabel, groupMarks, layoutMarks, noteFrame, previewText } from "../lib/note-frames.js";
-import { realtime } from "../lib/realtime.js";
+import { FrameNotes } from "../lib/frame-notes.js";
+import { frameLabel, groupMarks, layoutMarks, previewText } from "../lib/note-frames.js";
 
 /**
  * @typedef {import("../lib/note-frames.js").FrameRoles} FrameRoles
  * @typedef {import("../lib/note-frames.js").Clock} Clock
- * @typedef {import("../lib/note-frames.js").FrameNote} FrameNote
- * @typedef {{ api: typeof api, subscribe: typeof realtime.subscribe }} Deps
+ * @typedef {import("../lib/frame-notes.js").Deps} Deps
  */
 
 /** How long a tap's preview stays (ms). */
 const TIP_MS = 3500;
-/** The most notes one item's marks read at once. */
-const LIMIT = 500;
 /** Marks closer than this (px) share one press target: a finger's width on touch screens. */
 const NEAR_PX = { fine: 14, coarse: 32 };
 
@@ -30,12 +26,7 @@ export class NoteMarks {
    *   `anchor`: the note link to the item; `body`: the note's text field; `skip`: frames Sight already marks
    */
   constructor(o) {
-    /** @type {Deps} */
-    this.deps = { api, subscribe: (q, on) => realtime.subscribe(q, on), ...(o.deps ?? {}) };
     this.o = o;
-    /** @type {Map<number, FrameNote>} */
-    this.notes = new Map();
-    this.ticket = 0;
     /** @type {ReturnType<typeof setTimeout> | undefined} */
     this.tipTimer = undefined;
     this.tip = h("div", { class: "ct-note-marks__tip", role: "tooltip", hidden: true });
@@ -48,61 +39,13 @@ export class NoteMarks {
     // Grouping depends on the track's width (a phone turned, a panel opened).
     this.resize = typeof ResizeObserver === "function" ? new ResizeObserver(() => this.draw()) : null;
     this.resize?.observe(o.track);
-    const roles = o.roles;
-    /** @type {any} */
-    this.filter = {
-      and: [
-        { field: o.anchor, op: "is", value: { type: o.item.type, id: o.item.id } },
-        { field: /** @type {string} */ (roles.frame), op: "is_not_null" },
-      ],
-    };
-    this.stop = this.deps.subscribe({ type: roles.type, filter: this.filter }, (msg) => {
-      if (msg.t === "view") void this.read(msg.ids);
-      else if (msg.t === "delta") {
-        for (const c of msg.changes) {
-          if (c.op === "remove" || c.record?.deleted) this.notes.delete(c.id);
-          else this.take(c.record);
-        }
-        this.draw();
-      }
-    });
-  }
-
-  /**
-   * Reads the notes of the view's id list (the first list, and after a reconnect or a dropped view).
-   * @param {number[]} ids
-   */
-  async read(ids) {
-    const ticket = ++this.ticket;
-    if (!ids.length) {
-      this.notes.clear();
-      return this.draw();
-    }
-    try {
-      const res = await this.deps.api("POST", "/query", { type: this.o.roles.type, filter: { field: "id", op: "in", value: ids.slice(0, LIMIT) }, limit: LIMIT });
-      if (ticket !== this.ticket) return;
-      this.notes.clear();
-      for (const r of res?.records ?? []) this.take(r);
-      this.draw();
-    } catch {
-      // The marks are extra: a failed read leaves the ones shown; the next list or delta brings them up to date.
-    }
-  }
-
-  /** @param {{ id: number, fields?: Record<string, unknown> }} rec */
-  take(rec) {
-    const f = noteFrame(this.o.roles, rec);
-    if (!f || f.frame === null) {
-      this.notes.delete(rec.id);
-      return;
-    }
-    this.notes.set(rec.id, { id: rec.id, frame: f.frame, end: f.end, text: String(rec.fields?.[this.o.body] ?? "") });
+    this.view = new FrameNotes({ roles: o.roles, anchor: o.anchor, body: o.body, item: o.item, onChange: () => this.draw(), ...(o.deps ? { deps: o.deps } : {}) });
   }
 
   /** Lays the marks out again (the clip's length arrived, a note changed, the track was resized). */
   draw() {
     const { clock } = this.o;
-    const marks = layoutMarks([...this.notes.values()], clock, this.o.duration(), this.o.skip);
+    const marks = layoutMarks(this.view.list(), clock, this.o.duration(), this.o.skip);
     const coarse = typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
     const groups = groupMarks(marks, this.o.track.clientWidth ?? 0, coarse ? NEAR_PX.coarse : NEAR_PX.fine);
     const labelOf = (/** @type {import("../lib/note-frames.js").Mark} */ m) => t("noteMarks.mark", { frame: frameLabel(m.frame, m.end, clock.fps), text: previewText(m.text) });
@@ -166,8 +109,7 @@ export class NoteMarks {
   }
 
   destroy() {
-    this.ticket++;
-    this.stop();
+    this.view.destroy();
     this.resize?.disconnect();
     clearTimeout(this.tipTimer);
     this.box.remove();

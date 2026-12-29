@@ -205,7 +205,8 @@ export function compareExtra(session) {
 /**
  * The version compare on screen as its annotator sees it (ADR-0111): the compare, its overlay, the selected layer's
  * viewer (compare.js `onView`) and file, that file's live subscription, and the files annotated while it was open.
- * @typedef {{ cmp: any, el: HTMLElement | null, view: any, aid: string | null, unwatch: (() => void) | null, used: Set<string> }} CompareContext
+ * `onMarks` is told when the selected layer's own marks change (the host's note marks leave those frames to Sight).
+ * @typedef {{ cmp: any, el: HTMLElement | null, view: any, aid: string | null, unwatch: (() => void) | null, used: Set<string>, onMarks?: () => void }} CompareContext
  */
 
 /**
@@ -256,6 +257,7 @@ export function compareAnnotatorHooks(cx, store, annot) {
       c.cmp.setMarks(c.aid, a.marks());
       const d = a.drawList();
       c.cmp.setDraws(c.aid, d.items, d.noteIds);
+      c.onMarks?.();
     },
   };
 }

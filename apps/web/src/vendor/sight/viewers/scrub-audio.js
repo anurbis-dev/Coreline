@@ -14,6 +14,24 @@
 //   flash(s)   a short message ("Caching sound for scrubbing…")
 import { viewerT } from "./viewer.js";
 
+// The player's sound settings, shared by the lightbox's video bar and the compare's sound button (one setting:
+// localStorage "sight.vsnd" = { vol 0…1, muted, scrub: sound while scrubbing }). Read again by each viewer when it
+// opens, so a change made in one is what the other starts with.
+export const SOUND_KEY = "sight.vsnd";
+export function loadSound(){
+  let o = null;
+  try { o = JSON.parse(localStorage.getItem(SOUND_KEY) || "null"); } catch {}
+  o = o && typeof o === "object" ? o : {};
+  return {
+    vol: typeof o.vol === "number" && o.vol >= 0 && o.vol <= 1 ? o.vol : 1,
+    muted: o.muted === true,
+    scrub: o.scrub === true,
+  };
+}
+export function saveSound(o){
+  try { localStorage.setItem(SOUND_KEY, JSON.stringify({ vol: o.vol, muted: !!o.muted, scrub: !!o.scrub })); } catch {}
+}
+
 export function createScrubAudio(host){
   const lt = () => host.ctl();
   const T = viewerT(host);   // UI strings (labels.js)
