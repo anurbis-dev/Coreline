@@ -7,7 +7,7 @@ import { normalizeLogin } from "@coreline/shared";
 import { appendEvents, inTransaction, notifyEvents } from "../journal.ts";
 import { openSecret, sealSecret } from "../webhooks/secrets.ts";
 import { loadSettings } from "../settings.ts";
-import { iso, journalUser, rowToUser, sha256, USER_COLUMNS, type AuthService, type SessionMeta, type SignedIn } from "./auth.ts";
+import { iso, journalUser, rowToUser, sha256, USER_COLUMNS, type AuthService } from "./auth.ts";
 import { isAllowedEndpoint, OidcClient, OidcError, pkcePair, randomToken } from "./oidc.ts";
 import { authSecretKey } from "./totp.ts";
 
@@ -24,6 +24,8 @@ export type ClaimMap = { email: string; name: string; login: string };
 export class SsoError extends Error {
   readonly status: number;
   readonly code: string;
+  /** Set when the refused sign-in was started for a waiting program (ADR-0117): the error goes back to it. */
+  handoffId: number | null = null;
   constructor(status: number, code: string, message: string) {
     super(message);
     this.status = status;
@@ -140,11 +142,16 @@ export function safeNextPath(next: unknown): string {
   return next;
 }
 
-export interface CallbackResult {
-  session: SignedIn;
+/** A provider sign-in that proved who the person is, before anything is opened for them. */
+export interface ProviderSignIn {
+  /** The account's users row, selected with USER_COLUMNS. */
+  row: Record<string, any>;
   next: string;
   /** How the account was found: an existing link, a new link by verified email, or a new account. */
   via: "identity" | "email" | "provisioned";
+  provider: string;
+  /** The waiting program this sign-in was started for (ADR-0117), or null for the browser itself. */
+  handoffId: number | null;
 }
 
 export class SsoService {
@@ -298,7 +305,7 @@ export class SsoService {
   }
 
   /** Starts a sign-in: the provider's authorization URL; the sign-in waits in oidc_logins for the callback. */
-  async start(key: string, options: { redirectUri: string; browser: string; next: unknown }): Promise<string> {
+  async start(key: string, options: { redirectUri: string; browser: string; next: unknown; handoffId?: number | null }): Promise<string> {
     const row = (await this.pool.query("SELECT * FROM identity_providers WHERE key = $1 AND enabled", [key])).rows[0];
     if (!row) throw new SsoError(404, "not_found", `no enabled provider "${key}"`);
     const doc = await this.oidc.discover(row.issuer);
@@ -307,9 +314,9 @@ export class SsoService {
     const { verifier, challenge } = pkcePair();
     await this.pool.query(
       `WITH gone AS (DELETE FROM oidc_logins WHERE expires_at <= now())
-       INSERT INTO oidc_logins (state_hash, provider_id, browser_hash, nonce, code_verifier, redirect_uri, next_path, expires_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, now() + make_interval(mins => $8))`,
-      [sha256(state), row.id, sha256(options.browser), nonce, verifier, options.redirectUri, safeNextPath(options.next), OIDC_LOGIN_MINUTES],
+       INSERT INTO oidc_logins (state_hash, provider_id, browser_hash, nonce, code_verifier, redirect_uri, next_path, expires_at, handoff_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, now() + make_interval(mins => $8), $9)`,
+      [sha256(state), row.id, sha256(options.browser), nonce, verifier, options.redirectUri, safeNextPath(options.next), OIDC_LOGIN_MINUTES, options.handoffId ?? null],
     );
     const url = new URL(doc.authorization_endpoint);
     url.searchParams.set("response_type", "code");
@@ -324,10 +331,11 @@ export class SsoService {
   }
 
   /**
-   * Finishes a sign-in. The waiting sign-in is taken (deleted) in the same statement that finds it, so a callback
-   * replayed with the same state and code is refused; it must also come from the browser that started it.
+   * Checks a provider's answer and finds the account. The waiting sign-in is taken (deleted) in the same statement that
+   * finds it, so a callback replayed with the same state and code is refused; it must also come from the browser that
+   * started it. Errors after the waiting sign-in is known carry its hand-off, so a waiting program hears of them.
    */
-  async callback(query: { state?: string; code?: string; error?: string }, browser: string | undefined, meta: SessionMeta): Promise<CallbackResult> {
+  async finish(query: { state?: string; code?: string; error?: string }, browser: string | undefined): Promise<ProviderSignIn> {
     if (!query.state) throw new SsoError(400, "invalid_state", "the provider sent no state");
     const taken = (
       await this.pool.query(
@@ -336,7 +344,18 @@ export class SsoService {
       )
     ).rows[0];
     if (!taken || new Date(taken.expires_at).getTime() <= Date.now()) throw new SsoError(400, "invalid_state", "this sign-in is unknown, already used or expired; start again");
+    // Another browser's callback learns nothing about the hand-off: its error goes to that browser only.
     if (!browser || !sha256(browser).equals(taken.browser_hash)) throw new SsoError(400, "invalid_state", "this sign-in was started in another browser");
+    const handoffId = taken.handoff_id === null || taken.handoff_id === undefined ? null : Number(taken.handoff_id);
+    try {
+      return { ...(await this.verifyAndResolve(taken, query)), handoffId };
+    } catch (e) {
+      if (e instanceof SsoError) e.handoffId = handoffId;
+      throw e;
+    }
+  }
+
+  private async verifyAndResolve(taken: Record<string, any>, query: { code?: string; error?: string }): Promise<Omit<ProviderSignIn, "handoffId">> {
     if (query.error) throw new SsoError(400, "provider_denied", `the provider refused the sign-in (${query.error.slice(0, 100)})`);
     if (!query.code) throw new SsoError(400, "invalid_state", "the provider sent no code");
     if (!taken.enabled) throw new SsoError(400, "provider_disabled", "this provider was switched off");
@@ -371,7 +390,7 @@ export class SsoService {
       domains: taken.allowed_domains ?? [],
     });
     const row = (await this.pool.query(`SELECT ${USER_COLUMNS} FROM users u WHERE u.id = $1`, [userId])).rows[0];
-    return { session: await this.auth.openSession(row, "sso", meta), next: taken.next_path, via };
+    return { row, next: taken.next_path, via, provider: provider.key };
   }
 
   /** The account an identity signs in: linked, linked now by verified email, or provisioned (ADR-0114). */
@@ -379,7 +398,7 @@ export class SsoService {
     provider: { id: number; key: string },
     subject: string,
     p: { email: string | null; emailVerified: boolean; name: string | null; login: string | null; jit: boolean; groups: string[]; admin: boolean; domains: string[] },
-  ): Promise<{ userId: number; via: CallbackResult["via"] }> {
+  ): Promise<{ userId: number; via: ProviderSignIn["via"] }> {
     const linked = (
       await this.pool.query(
         `UPDATE user_identities i SET last_used_at = now(), email = COALESCE($3, i.email) FROM users u

@@ -32,6 +32,8 @@ import { CtRecordView } from "./components/entity/record-view.js";
 import { CtReview } from "./components/ct-review.js";
 import { CtScreenSummary } from "./components/ct-screen-summary.js";
 import { CtSignIn } from "./components/ct-sign-in.js";
+import { CtDeviceSignIn } from "./components/ct-device-sign-in.js";
+import { CtAppSignedIn } from "./components/ct-app-signed-in.js";
 import { CtThemeStudio } from "./components/ct-theme-studio.js";
 import { CtTopbar } from "./components/ct-topbar.js";
 
@@ -42,6 +44,8 @@ installPanScroll();
 installScrub();
 await initI18n();
 customElements.define("ct-sign-in", CtSignIn);
+customElements.define("ct-device-sign-in", CtDeviceSignIn);
+customElements.define("ct-app-signed-in", CtAppSignedIn);
 customElements.define("ct-not-found", CtNotFound);
 customElements.define("ct-star", CtStar);
 customElements.define("ct-deck", CtDeck);

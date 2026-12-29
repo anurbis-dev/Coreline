@@ -40,7 +40,9 @@ import { AuthError, rowToUser, USER_COLUMNS, type Authenticated, type AuthServic
 import { PermissionError, type Access, type PermissionService } from "../auth/permissions.ts";
 import { registerAuthRoutes, sessionCookie } from "./auth-routes.ts";
 import { registerSsoRoutes } from "./sso-routes.ts";
+import { registerHandoffRoutes } from "./handoff-routes.ts";
 import { SsoService } from "../auth/sso.ts";
+import { HandoffService } from "../auth/handoff.ts";
 import { TwoFactorService } from "../auth/two-factor.ts";
 import type { OidcClient } from "../auth/oidc.ts";
 import { registerFileRoutes } from "./file-routes.ts";
@@ -241,15 +243,20 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
       api.setErrorHandler((err, _req, reply) => sendError(reply, err));
 
       registerAuthRoutes(api, deps, { signedIn, requireAdmin, schema: () => schemas.get() });
+      const sso = new SsoService(deps.pool, deps.auth, deps.sessionSecret, deps.oidc);
+      const handoffs = new HandoffService(deps.pool, deps.auth);
       registerSsoRoutes(api, {
         pool: deps.pool,
-        sso: new SsoService(deps.pool, deps.auth, deps.sessionSecret, deps.oidc),
+        auth: deps.auth,
+        sso,
+        handoffs,
         twoFactor: new TwoFactorService(deps.pool, deps.auth, deps.sessionSecret),
         secureCookies: deps.secureCookies,
         publicUrl: deps.publicUrl,
         signedIn,
         requireAdmin,
       });
+      registerHandoffRoutes(api, { sso, handoffs, secureCookies: deps.secureCookies, publicUrl: deps.publicUrl });
       registerFileRoutes(api, { files: deps.files, signedIn, accessOf, schema: () => schemas.get(), pool: deps.pool, requireAdmin });
       registerReviewRoutes(api, { pool: deps.pool, files: deps.files, signedIn, accessOf, schema: () => schemas.get(), reloadSchema: () => schemas.reload(), version: deps.version ?? "dev" });
       registerClientRoutes(api, { pool: deps.pool, auth: deps.auth, perms: deps.perms, secureCookies: deps.secureCookies, signedIn, requireAdmin, schema: () => schemas.get(), ...(deps.files ? { files: deps.files } : {}) });

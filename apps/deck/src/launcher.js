@@ -10,7 +10,10 @@ import {
   localSignInLogin,
   myProjects,
   openLocalSession,
+  openProviderSession,
   openSession,
+  providerSignIn,
+  signInProviders,
   readConfig,
   removeExplicitCache,
   removeSharedData,
@@ -81,7 +84,7 @@ export function connectionStatus(s) {
  */
 export class Launcher extends EventEmitter {
   /**
-   * @param {{ configPath: string, keys: Keys, agent?: Omit<import("./agent-process.js").AgentProcess["opts"], "configPath">, held?: boolean }} opts
+   * @param {{ configPath: string, keys: Keys, agent?: Omit<import("./agent-process.js").AgentProcess["opts"], "configPath">, held?: boolean, openUrl?: (url: string) => unknown, hostName?: string }} opts
    */
   constructor(opts) {
     super();
@@ -109,6 +112,8 @@ export class Launcher extends EventEmitter {
     /** Sign-in, sign-out, and agent starts run one at a time, so two of them never start or stop the agent together. */
     /** @type {Promise<unknown>} */
     this.queue = Promise.resolve();
+    /** A provider sign-in waiting for the browser (ADR-0117); cancelSignIn() stops it. @type {AbortController | null} */
+    this.providerWait = null;
     this.agent = new AgentProcess({ ...(opts.agent ?? {}), configPath: opts.configPath });
     this.agent.on("ready", () => {
       void this.poll();
@@ -298,21 +303,68 @@ export class Launcher extends EventEmitter {
   }
 
   /**
-   * Signs in, with login and password or, with `local: true`, through the server's local sign-in (ADR-0029). The
-   * running agent is stopped first, because it serves the previous identity. Signing in as another user or on another
-   * server removes the previous user's local copy and the pre-ADR-0033 shared one.
+   * The identity providers the server offers, for "Sign in with …" buttons (ADR-0117).
+   * @param {unknown} server
+   */
+  async providers(server) {
+    return typeof server === "string" ? signInProviders(server) : [];
+  }
+
+  /** Stops a provider sign-in that is waiting for the browser (ADR-0117). */
+  cancelSignIn() {
+    this.providerWait?.abort();
+  }
+
+  /**
+   * Signs in, with login and password, with `local: true` through the server's local sign-in (ADR-0029), or with
+   * `provider` through the studio's identity provider in the browser (ADR-0117). The running agent is stopped first,
+   * because it serves the previous identity. Signing in as another user or on another server removes the previous
+   * user's local copy and the pre-ADR-0033 shared one.
    * @param {unknown} input
    */
   signIn(input) {
-    const body = /** @type {{ server?: unknown, login?: unknown, password?: unknown, code?: unknown, local?: unknown } | null} */ (input);
+    const body = /** @type {{ server?: unknown, login?: unknown, password?: unknown, code?: unknown, local?: unknown, provider?: unknown } | null} */ (input);
     const local = body?.local === true;
-    if (!body || typeof body.server !== "string" || (!local && (typeof body.login !== "string" || typeof body.password !== "string"))) {
+    const provider = typeof body?.provider === "string" && /^[a-z][a-z0-9_]{0,39}$/.test(body.provider) ? body.provider : null;
+    if (!body || typeof body.server !== "string" || (!local && !provider && (typeof body.login !== "string" || typeof body.password !== "string"))) {
       return Promise.resolve(failure(new ApiError(400, "invalid", "server, login, and password are required")));
     }
     const server = body.server;
+    if (provider) return this.providerSignIn(server, provider);
     const login = typeof body.login === "string" ? body.login : "";
     const password = typeof body.password === "string" ? body.password : "";
     const code = typeof body.code === "string" ? body.code.slice(0, 64) : "";
+    return this.openAndStore((previous) => (local ? openLocalSession(server, previous) : openSession(server, login, password, previous, code)));
+  }
+
+  /**
+   * The browser part runs outside the sign-in queue, so the tray and the agent keep working while the person signs in
+   * at the provider (up to ten minutes); only storing the result is queued.
+   * @param {string} server
+   * @param {string} provider
+   */
+  async providerSignIn(server, provider) {
+    if (!this.opts.openUrl) return failure(new ApiError(400, "invalid", "this Deck cannot open a browser"));
+    this.providerWait?.abort();
+    const wait = new AbortController();
+    this.providerWait = wait;
+    /** @type {{ token: string, user: User }} */
+    let session;
+    try {
+      session = await providerSignIn(server, provider, { openUrl: this.opts.openUrl, ...(this.opts.hostName ? { hostName: this.opts.hostName } : {}), signal: wait.signal });
+    } catch (error) {
+      return failure(error);
+    } finally {
+      if (this.providerWait === wait) this.providerWait = null;
+    }
+    return this.openAndStore((previous) => openProviderSession(server, session, previous));
+  }
+
+  /**
+   * Opens Deck's key with `open` and stores it as the signed-in session.
+   * @param {(previous: Record<string, any> | null) => Promise<Session & { apiKeyId: number }>} open
+   */
+  openAndStore(open) {
     return this.serial(async () => {
       try {
         const path = this.opts.configPath;
@@ -323,7 +375,7 @@ export class Launcher extends EventEmitter {
         this.connected = false;
         this.task = null;
         const previousSession = previous ? { ...previous, ...(previousKey ? { apiKey: previousKey } : {}) } : null;
-        const opened = local ? await openLocalSession(server, previousSession) : await openSession(server, login, password, previousSession, code);
+        const opened = await open(previousSession);
         const before = storedUser(previous?.user);
         if (!before || typeof previous?.server !== "string" || previous.server !== opened.server || before.id !== opened.user.id) {
           // Another user (or an unknown one) used this config: an explicit cache file is theirs.

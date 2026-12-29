@@ -109,14 +109,39 @@ Client (review site) accounts never sign in through SSO.
   (**Reset two-factor**) or with `coreline users 2fa-reset LOGIN`. This also ends their sessions. They enrol again at
   their next sign-in if the policy requires it.
 
-## API keys, the CLI, Deck and the agent
+## Deck and the CLI
 
-API keys keep working whatever the policy: they are the credential of the CLI, Deck and the desktop agent.
+People sign in to Coreline Deck and the `coreline` command through the same provider, in the system browser
+([ADR-0117](decisions/0117-sso-for-deck-and-cli.md)). Nothing extra needs registering at the provider: the browser
+goes through the same redirect URI as a web sign-in.
+
+- **Deck**: the sign-in window shows **Sign in with *Name*** for each enabled provider of the server typed in the form.
+  The browser opens; once the person has signed in there, Deck continues by itself (the tab says it can be closed).
+  **Cancel** stops waiting. Deck keeps an API key named `desktop`, as after a password sign-in.
+- **CLI on a computer with a browser**: `coreline login --server URL --sso` (add `--provider KEY` when the server has
+  several). The browser opens at the provider; the link is also printed, for a browser that does not open by itself
+  (`--no-browser` only prints it). The CLI keeps an SSO session, listed under the account's sessions as
+  *Coreline CLI (host name)*; it lasts as long as the policy's session lifetime, and `coreline logout` ends it.
+- **CLI over SSH or on a headless machine**: `coreline login --server URL --sso --device` prints an address
+  (`<PUBLIC_URL>/device`) and a code such as `BCDF-GHJK`. Open the address on any device, type the code, check that
+  the page names the computer you are signing in, and continue with the provider. **This was not me** refuses it.
+  Never type a code someone else sent you: whoever started the sign-in gets your account. Use `--device` also on
+  machines several people are logged in to at once (terminal servers, shared render nodes).
+
+How it is kept safe: the program proves with a PKCE verifier that it started the sign-in, so a code seen in a browser
+history or a log is useless on its own; codes work once and for a minute (loopback) or ten minutes (device code); the
+loopback address must be `127.0.0.1` or `[::1]` and match exactly; the session token travels only in a response body,
+never in an address; every approval is in the journal as `appSignIn` with the program and the provider. The policy
+applies as for a browser sign-in: SSO required is satisfied, the provider's own MFA stands in for Coreline's second
+factor, and a deactivated account gets nothing.
+
+## API keys and the agent
+
+API keys keep working whatever the policy: they are the credential of scripts, Deck and the desktop agent.
 
 - **Password accounts with a second factor:** `coreline login` asks for the code (`--code`, `--recovery-code`, or a
   second line on stdin); Deck shows a code field.
-- **SSO-only accounts** have no password. They create an API key in the browser (**My account → API keys → New key**),
-  then `printf '%s' "$KEY" | coreline login --server URL --token-stdin`. Deck sign-in through the provider is not
-  available yet; until then Deck needs a password account or local sign-in.
-- Revoking a key, deactivating the account or removing its identity link does not depend on the provider: do it in
-  Coreline when someone leaves.
+- **Scripts and pipelines** use an API key (**My account → API keys → New key**), then
+  `printf '%s' "$KEY" | coreline login --server URL --token-stdin`, `CORELINE_TOKEN`, or the Python client.
+- Revoking a key or session, deactivating the account or removing its identity link does not depend on the provider:
+  do it in Coreline when someone leaves.
