@@ -55,14 +55,17 @@ schema metadata; they are out of scope (see Consequences).
   else the primary name. The server keeps one localized copy of the loaded schema per language
   (`localizeSchema(loaded, language)`, memoized per loaded schema; the same object when the schema has no translation
   for that language). Every reader path compiles access from that copy (`accessFor`'s cache key includes the
-  language), so `access.schema` — what REST, CSV export, search, the client site, realtime subscriptions and
-  notification checks read — carries names in the reader's language with no per-module code. Writes, the admin
+  language), so `access.schema` — what REST, CSV export, search, the client site and realtime subscriptions
+  read — carries names in the reader's language with no per-module code. Writes, the admin
   editor's responses, schema export, the journal and automation descriptions use the primary names.
 - **Reader language.** `users.language`, else the best `Accept-Language` match among `UI_LANGUAGES` (`en-GB` → `en`;
   `*` and unknown tags count as none), else English. `GET /api/schema?language=xx` asks for one language explicitly and
   `language=primary` asks for the stored names (the admin editor, `coreline schema show --language primary`).
   `GET /api/schema` reports the language it resolved (`language`, null for primary) and every item's translations
-  (`names`, and `pluralNames` on types, only when present), so an editor can show them.
+  (`names`, and `pluralNames` on types, only when present), so an editor can show them; an item whose `label` is a
+  translation also carries `primaryLabel`, so a name typed in any language still matches (CSV import).
+- **Notifications** store record references and changed field keys, not names; the web client draws them with the
+  reader's schema, so they follow the reader's language with no server change.
 - **Caches.** The web client sends the page language as `Accept-Language` on every API call and keys the stored
   schema document by it (`schema:<language>:<project>`); the admin editor's primary schema is a separate document.
   A language switch reloads the page (ADR-0115), so a page never mixes languages. Realtime carries keys and values

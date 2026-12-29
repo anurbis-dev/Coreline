@@ -59,7 +59,7 @@ Sight strings, and whether schema display names are translated.
   the translation layer, with a short allowlist of technical examples (paths, codes).
 - **Schema display names are data.** Entity type, field, status and layout names stay as the admin typed them. Proposed
   follow-up: optional per-language display names in the metadata tables (`display_i18n jsonb`, edited in the admin
-  panel), read through the same `locale()`.
+  panel), read through the same `locale()`. Done in ADR-0119 (resolved on the server instead).
 - **Coreline Deck** has its own small catalog (`apps/deck/src/locales`), now with `ru.json`, and follows the system
   language (Electron's preferred system languages in the main process, `navigator.languages` in the window). Following
   the signed-in account's language there is a follow-up; the agent's panels in integrated software are not translated

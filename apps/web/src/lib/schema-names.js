@@ -3,9 +3,11 @@
 
 import { h } from "./dom.js";
 import { availableLanguages, t } from "../i18n/index.js";
-import { languageName } from "./language-menu.js";
 
 /** @typedef {import("./schema.js").Names} Names */
+
+/** A language's own name ("Русский"), as the language menu shows it. */
+const languageName = (/** @type {string} */ language) => t(`language.name.${language}`);
 
 /**
  * The map to save from what the inputs hold: trimmed names, empty inputs left out.
