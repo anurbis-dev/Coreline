@@ -30,6 +30,7 @@ import { forgetContainer, readContainer, recentContainer, rememberContainer } fr
 import { clientLive } from "../../lib/client-live.js";
 import { pictureBox } from "./ct-client-home.js";
 import { setTitle } from "../../lib/client-branding.js";
+import { scrubAudioStore } from "../../lib/scrub-audio.js";
 
 /** Sight's strings through Coreline's i18n (rule 7): `sight.<key>`, else Sight's own English. */
 const sightT = (/** @type {string} */ key, /** @type {Record<string, unknown> | undefined} */ vars) => tOptional(`sight.${key}`, /** @type {any} */ (vars)) ?? undefined;
@@ -429,7 +430,12 @@ export class CtClientReview extends HTMLElement {
     /** @type {Record<string, any>} */
     let hooks = {};
     if (isVideo) {
-      const made = sightVideoHooks({ ctl: () => (this.mounted ? ctl : null), annot, store: { fps: async () => fileFps }, asset, mediaUrl: () => url, scrubUrl: () => String(file?.urls?.scrub_copy ?? ""), t: sightT });
+      // The scrub sound (ADR-0116) reads the file's signed URLs; an expired link (403) reads the file again.
+      const refreshFile = () =>
+        readFile().then((/** @type {any} */ fresh) => {
+          if (token === this.token && fresh) file = fresh;
+        });
+      const made = sightVideoHooks({ ctl: () => (this.mounted ? ctl : null), annot, store: { fps: async () => fileFps, video: { scrubAudio: scrubAudioStore(() => file, { refresh: refreshFile }) } }, asset, mediaUrl: () => url, scrubUrl: () => String(file?.urls?.scrub_copy ?? ""), t: sightT });
       this.vbar = made.vbar;
       hooks = made.hooks;
     }

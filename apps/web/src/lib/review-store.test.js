@@ -114,15 +114,40 @@ test("the scrub copy (ADR-0107): Sight's convertForPlayback answers at once, vid
   assert.deepEqual(await store.convertForPlayback(AID, null, () => true, "scrub"), { ok: true });
   // No other copy: the web version is the playback copy, so a playback conversion is never offered.
   assert.equal((await store.convertForPlayback(AID, null, () => true)).ok, false);
-  // Sight skips the RAM window and the scrub sound when the store has none.
+  // Sight skips the RAM window when the store has none; the scrub sound is the store's (ADR-0116).
   assert.equal("focus" in store.video, false);
-  assert.equal("scrubAudio" in store.video, false);
+  assert.equal(typeof store.video.scrubAudio.range, "function");
   // A video processed before scrub copies existed: no copy, so Sight seeks the web version.
   const old = "version/8/media";
   await store.loadRows("asset", old);
   assert.equal(store.video.scrubUrl(old), "");
   assert.equal((await store.convertForPlayback(old, null, () => true, "scrub")).ok, false);
   assert.equal(fetch.calls.filter((c) => c.url.includes("scrub")).length, 0, "no request: the worker made the copy with the upload");
+  store.close();
+});
+
+test("the scrub sound (ADR-0116): status from the review's file, ranges from its signed URL, new URLs on a 403", async () => {
+  const withSound = reviewAnswer();
+  withSound.body.file.duration = 4;
+  withSound.body.file.processedAt = "2026-12-28T00:00:00.000Z";
+  withSound.body.file.urls = { ...withSound.body.file.urls, scrub_audio: "/api/media/3/scrub_audio?exp=1&sig=a" };
+  withSound.body.file.renditions = { scrub_audio: { sampleRate: 16000, channels: 1, format: "s16le" } };
+  let expired = true;
+  const fetch = fakeFetch({
+    [`GET ${BASE}`]: () => withSound,
+    "GET /api/media/3/scrub_audio": () => (expired ? ((expired = false), { status: 403 }) : { status: 206 }),
+  });
+  const store = createCorelineStore({ userId: 1, fetch, storage: memoryStorage() });
+  await store.loadRows("asset", AID);
+  const st = await (await store.video.scrubAudio.status(AID)).json();
+  assert.deepEqual(st, { state: "ready", sr: 16000, duration: 4, rev: "2026-12-28T00:00:00.000Z" });
+  const before = fetch.calls.filter((c) => c.url.startsWith(BASE)).length;
+  const res = await store.video.scrubAudio.range(AID, st.rev, 0, 1535999);
+  assert.equal(res.status, 206);
+  const reads = fetch.calls.filter((c) => c.url.includes("scrub_audio"));
+  assert.equal(reads.length, 2, "asked again once with new URLs");
+  assert.deepEqual(reads.map((c) => c.init.headers.range), ["bytes=0-1535999", "bytes=0-1535999"]);
+  assert.equal(fetch.calls.filter((c) => c.url.startsWith(BASE)).length, before + 1, "the review read once more for new URLs");
   store.close();
 });
 
