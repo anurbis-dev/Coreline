@@ -26,7 +26,7 @@ import { finishApplySmoke, runApplySmoke, runUpdateSmoke } from "./update-smoke.
 import { installAppImage, installNow, macBundle, macReadOnly, relaunchArgs, Updates, updateMode } from "./updater.js";
 import { MacZipUpdater, relocate } from "./mac-updater.js";
 import { isUxpHost, Panels, UXP_HOSTS } from "./uxp-panels.js";
-import { createTranslator, messagesFor } from "./ui/i18n.js";
+import { createTranslator, languageFor, messagesFor, preferredLanguages } from "./ui/i18n.js";
 import en from "./locales/en.json" with { type: "json" };
 import ru from "./locales/ru.json" with { type: "json" };
 
@@ -41,7 +41,22 @@ function systemLanguages() {
   return [Intl.DateTimeFormat().resolvedOptions().locale];
 }
 
-const t = createTranslator(messagesFor(systemLanguages(), { en, ru }));
+const catalogs = { en, ru };
+/** The language Deck speaks: the account's choice when signed in, else the system's (ADR-0120). */
+let language = languageFor(systemLanguages(), catalogs);
+let t = createTranslator(messagesFor(systemLanguages(), catalogs));
+/**
+ * Switches Deck's own strings to the account language (null: the system's). True when the language changed.
+ * @param {string | null} account
+ */
+function followAccountLanguage(account) {
+  const preferred = preferredLanguages(account, systemLanguages());
+  const next = languageFor(preferred, catalogs);
+  if (next === language) return false;
+  language = next;
+  t = createTranslator(messagesFor(preferred, catalogs));
+  return true;
+}
 const uiRoot = fileURLToPath(new URL(".", import.meta.url));
 
 // The window is a small plain page: software rendering draws it fine, and without a hardware GPU process an idle Deck
@@ -180,7 +195,9 @@ function pluginsDir() {
 /** How the agent runs: the bundle from the installer's resources when packaged, the TypeScript source in development. */
 function agentOptions() {
   const entry = app.isPackaged ? join(process.resourcesPath, "agent", "agent.cjs") : devAgentEntry;
-  return { entry, execPath: process.execPath, execArgv: ["--no-warnings=ExperimentalWarning"], env: { ...process.env, CORELINE_PLUGINS_DIR: pluginsDir() } };
+  // Schema names follow the system when the account has no language (ADR-0120): the agent sends these to the server.
+  const env = { ...process.env, CORELINE_PLUGINS_DIR: pluginsDir(), CORELINE_ACCEPT_LANGUAGE: systemLanguages().join(",") };
+  return { entry, execPath: process.execPath, execArgv: ["--no-warnings=ExperimentalWarning"], env };
 }
 
 /** @type {BrowserWindow | null} */
@@ -394,21 +411,46 @@ if (updateSmokeOut) {
     if (win && !win.isDestroyed()) win.webContents.send("state", windowState());
   };
 
+  /** The last program list, and a counter so a slower read of type names never replaces a newer list. */
+  /** @type {import("./programs.js").Program[] | null} */
+  let programList = null;
+  let programSends = 0;
+  /**
+   * Sends the program list with each task's type name in the account language (ADR-0120).
+   * @param {import("./programs.js").Program[]} list
+   */
+  const sendPrograms = async (list) => {
+    programList = list;
+    const sent = ++programSends;
+    const names = await launcher.typeNames(list.flatMap((p) => (p.task ? [p.task.type] : [])));
+    if (sent !== programSends || !win || win.isDestroyed()) return;
+    const named = list.map((p) => (p.task ? { ...p, task: { ...p.task, ...(names[p.task.type] ? { label: names[p.task.type] } : {}) } } : p));
+    win.webContents.send("programs", { running: true, list: named });
+  };
+
   /** Follows connected programs while the window is open and an agent runs. */
   const followPrograms = () => {
     feed?.close();
     feed = null;
+    programList = null;
     if (!win || win.isDestroyed()) return;
     const next = launcher.programs(
-      (list) => {
-        if (win && !win.isDestroyed()) win.webContents.send("programs", { running: true, list });
-      },
+      (list) => void sendPrograms(list),
       () => {
-        if (feed === next) feed = null;
+        if (feed === next) {
+          feed = null;
+          // A type-name read still in flight must not bring the list back.
+          programList = null;
+          programSends++;
+        }
         if (win && !win.isDestroyed()) win.webContents.send("programs", { running: false, list: [] });
       },
       (project) => {
         if (win && !win.isDestroyed()) win.webContents.send("software-changed", { project });
+      },
+      // The schema or the account language changed: the type names are read again.
+      () => {
+        if (feed === next && programList) void sendPrograms(programList);
       },
     );
     if (!next) {
@@ -558,6 +600,13 @@ if (updateSmokeOut) {
   };
 
   launcher.on("change", () => {
+    // The account language may have changed (ADR-0120): the tray is drawn again in it, the window redraws from state,
+    // and the program rows read their type names again.
+    if (followAccountLanguage(launcher.state().language)) {
+      lastTray = "";
+      if (win && !win.isDestroyed()) win.setTitle(t("app.title"));
+      if (programList) void sendPrograms(programList);
+    }
     updateTray();
     sendState();
     // A sign-in after the start checks at once; a newer version then installs while nothing is connected yet.
