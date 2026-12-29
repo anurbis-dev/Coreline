@@ -434,7 +434,9 @@ const MODEL_RENDER_HEAP_MB = 3072;
 const RENDER_SCRIPT = fileURLToPath(new URL("./render3d.ts", import.meta.url));
 
 /** What the renderer process answered: drawn with its stats, or nothing to draw and why. */
-export type ModelRender = { drawn: true; triangles: number; points: number; coverage: number } | { drawn: false; reason: string };
+export type ModelRender =
+  | { drawn: true; triangles: number; points: number; splats?: number; of?: number; coverage: number; width?: number; height?: number }
+  | { drawn: false; reason: string };
 
 /**
  * Runs the renderer process (render3d.ts) on a 3D file: raw RGB at `width` × `height` into `output`. Rejects with a
@@ -503,8 +505,9 @@ export async function archiveHasModel(path: string, name: string): Promise<boole
 }
 
 /**
- * A 3D file's renditions (ADR-0112): a poster (the large picture) and a thumbnail, both WebP, drawn from the same
- * still. None for a file the renderer does not draw (Gaussian splats, an archive without a model): it keeps its icon.
+ * A 3D file's renditions (ADR-0112, splats ADR-0118): a poster (the large picture) and a thumbnail, both WebP, drawn
+ * from the same still. None for a file the renderer does not draw (an archive without a model, a splat variant it
+ * does not read): it keeps its icon.
  */
 export async function makeModelRenditions(input: string, dir: string, name: string): Promise<Rendition[]> {
   const raw = join(dir, "model.rgb");
@@ -515,10 +518,13 @@ export async function makeModelRenditions(input: string, dir: string, name: stri
     console.log(`${name}: no 3D preview (${r.reason})`);
     return [];
   }
+  // The renderer says what size it wrote (splats are drawn at the poster's size, models at twice it).
+  const rw = r.width ?? w;
+  const rh = r.height ?? h;
   const out: Rendition[] = [];
   for (const [kind, size] of [["poster", MODEL_POSTER], ["thumb", MODEL_THUMB]] as const) {
     const file = join(dir, `${kind}.webp`);
-    await runTool("ffmpeg", ["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", `${w}x${h}`, "-i", raw, "-frames:v", "1", "-vf", `scale=${size.width}:${size.height}:flags=area`, "-quality", "85", file]);
+    await runTool("ffmpeg", ["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", `${rw}x${rh}`, "-i", raw, "-frames:v", "1", "-vf", `scale=${size.width}:${size.height}:flags=area`, "-quality", "85", file]);
     out.push({ kind, file, mime: "image/webp", width: size.width, height: size.height, ...(kind === "thumb" ? await colorExtra(file, dir) : {}) });
   }
   await rm(raw, { force: true });

@@ -2,9 +2,11 @@
 //   node render3d.ts <input> <file name> <output.rgb> <width> <height>
 // Reads the model with the same vendored three.js loaders the review screen uses (ADR-0040), frames it to its bounds
 // from Sight's opening direction, shades it with neutral light (material colours, no textures) and writes raw RGB
-// bytes (width × height × 3). Prints one JSON line: { drawn: true, triangles, points, coverage } or
-// { drawn: false, reason } when there is nothing it draws (a Gaussian splat, an archive without a model). Fails with
-// a message on stderr and a non-zero exit when the file cannot be read or drawn.
+// bytes (width × height × 3). Gaussian splats (ADR-0118) are read by splat.ts and drawn by splat-render.ts at half
+// the asked size (Gaussians are smooth: supersampling buys nothing). Prints one JSON line:
+// { drawn: true, triangles, points, splats?, coverage, width, height } (the size of what was written) or
+// { drawn: false, reason } when there is nothing it draws (an archive without a model, a splat variant it does not
+// read). Fails with a message on stderr and a non-zero exit when the file cannot be read or drawn.
 //
 // Nothing here reaches the network: fetch only answers data: and blob: URLs and an archive's own members.
 
@@ -17,9 +19,11 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { buffer } from "node:stream/consumers";
 import { Readable } from "node:stream";
 import { createReadStream } from "node:fs";
-import { extOf, pickMainModel, plyHeaderIsSplat, SPLAT_EXT } from "../../server/src/files/model3d.ts";
+import { extOf, pickMainModel, plyHeaderIsSplat } from "../../server/src/files/model3d.ts";
 import { findMember, openMember, readZipIndex, type ZipMember } from "../../server/src/files/zip.ts";
 import { createCanvas, drawPoint, drawTriangle, coverage, linearToSrgb8, type Canvas, type Rgb, type Texture } from "./raster.ts";
+import { bufferSource, readSplats, splatFormatOf, SplatUnsupported, type ByteSource, type SplatFormat } from "./splat.ts";
+import { drawSplats, framePoints } from "./splat-render.ts";
 
 // The vendored three.js is plain JavaScript with no types here.
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -40,6 +44,10 @@ const BG_TOP: Rgb = [92, 96, 102];
 const BG_BOTTOM: Rgb = [46, 48, 52];
 /** More triangles than this are refused: the still would take minutes. */
 export const MAX_TRIANGLES = 12_000_000;
+/** At most this many splats are drawn; a larger file is read with a stride (every k-th splat). */
+export const SPLAT_BUDGET = 3_000_000;
+/** Splats are drawn at the asked size divided by this. */
+const SPLAT_DOWNSCALE = 2;
 
 /** Resolves the bare names of the vendored modules as the page's import map does (ADR-0040). */
 function hookThree(): void {
@@ -530,17 +538,81 @@ function worldPoints(THREE: Any, list: Item[]): Float64Array {
   return out.subarray(0, o);
 }
 
+/** A local file as a byte source (read on demand: a large splat file is never held whole). */
+async function fileSource(path: string): Promise<{ src: ByteSource; close(): Promise<void> }> {
+  const fh = await open(path, "r");
+  const size = (await fh.stat()).size;
+  return {
+    src: {
+      size,
+      read: async (start, length) => {
+        const b = Buffer.alloc(Math.max(0, Math.min(length, size - start)));
+        const { bytesRead } = await fh.read(b, 0, b.length, start);
+        return b.subarray(0, bytesRead);
+      },
+    },
+    close: () => fh.close(),
+  };
+}
+
+/**
+ * Draws a Gaussian splat (ADR-0118): read with a stride under the budget, framed to the opaque splats' percentile
+ * bounds from Sight's opening direction, blended front to back. A strided read draws its splats larger (the cube
+ * root of the stride) so surfaces stay closed.
+ */
+export async function renderSplat(src: ByteSource, format: SplatFormat, width: number, height: number, budget = SPLAT_BUDGET): Promise<{ canvas: Canvas; splats: number; of: number; coverage: number }> {
+  const splats = await readSplats(src, format, budget);
+  // A file that reads fine but gives nothing to show (one splat, all at one point, too faint or small to cover a
+  // pixel) keeps its icon: it is not broken, so it is not a failure.
+  const points = framePoints(splats);
+  if (!points.length) throw new SplatUnsupported("the splats have no position to frame");
+  let cam: ReturnType<typeof frame>;
+  try {
+    cam = frame(points, width / height);
+  } catch {
+    throw new SplatUnsupported("the splats have no size to frame");
+  }
+  const canvas = createCanvas(width, height, BG_TOP, BG_BOTTOM);
+  const { drawn, covered } = drawSplats(splats, cam, canvas, Math.cbrt(splats.stride));
+  if (!drawn || !covered) throw new SplatUnsupported("the splats are too faint or small to draw");
+  return { canvas, splats: splats.count, of: splats.total, coverage: covered / (width * height) };
+}
+
 async function main(): Promise<void> {
   const [input, name, output, w, h] = process.argv.slice(2);
   const width = Number(w);
   const height = Number(h);
   if (!input || !name || !output || !(width > 0) || !(height > 0)) throw new Error("usage: render3d.ts <input> <name> <output.rgb> <width> <height>");
   const say = (o: unknown): void => void process.stdout.write(`${JSON.stringify(o)}\n`);
-  if (SPLAT_EXT.has(extOf(name))) return say({ drawn: false, reason: "a Gaussian splat" });
+  const splat = async (src: ByteSource, format: SplatFormat) => {
+    const sw = Math.max(1, Math.round(width / SPLAT_DOWNSCALE));
+    const sh = Math.max(1, Math.round(height / SPLAT_DOWNSCALE));
+    try {
+      const r = await renderSplat(src, format, sw, sh);
+      await writeFile(output, r.canvas.rgb);
+      say({ drawn: true, triangles: 0, points: 0, splats: r.splats, of: r.of, coverage: r.coverage, width: sw, height: sh });
+    } catch (e) {
+      if (e instanceof SplatUnsupported) return say({ drawn: false, reason: e.message });
+      throw e;
+    }
+  };
+  // A splat file is read where it lies, in parts; anything else is read whole by source().
+  const ext = extOf(name);
+  if (ext !== ".zip") {
+    const file = await fileSource(input);
+    try {
+      const format = splatFormatOf(ext, await file.src.read(0, 65536), plyHeaderIsSplat);
+      if (format) return await splat(file.src, format);
+    } finally {
+      await file.close();
+    }
+  }
   const src = await source(input, name);
   if ("skip" in src) return say({ drawn: false, reason: src.skip });
-  if (SPLAT_EXT.has(src.ext)) return say({ drawn: false, reason: "a Gaussian splat" });
-  if (src.ext === ".ply" && plyHeaderIsSplat(src.bytes.subarray(0, 4096).toString("latin1"))) return say({ drawn: false, reason: "a Gaussian splat" });
+  if (ext === ".zip") {
+    const format = splatFormatOf(src.ext, src.bytes.subarray(0, 65536), plyHeaderIsSplat);
+    if (format) return splat(bufferSource(src.bytes), format);
+  }
   hookThree();
   installGlobals(src.resources);
   const THREE: Any = await import("three" as string);
@@ -556,7 +628,7 @@ async function main(): Promise<void> {
   const covered = coverage(canvas);
   if (!covered) throw new Error("nothing of the model was drawn");
   await writeFile(output, canvas.rgb);
-  say({ drawn: true, ...stats, coverage: covered / (width * height) });
+  say({ drawn: true, ...stats, coverage: covered / (width * height), width, height });
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
