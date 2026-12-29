@@ -14,7 +14,7 @@ import type { LoadedSchema } from "../meta/meta.ts";
 import { PROJECT_TYPE } from "../meta/meta.ts";
 import { loadSettings } from "../settings.ts";
 import { RC, type ReviewRow } from "./core.ts";
-import { anchorFor, resolveMirror, sightState, stateFor, statusFor, type NoteMirrorConfig, type ResolvedMirror } from "./mirror-config.ts";
+import { anchorFor, DEFAULT_NOTE_MIRROR, resolveFrames, resolveMirror, sightState, stateFor, statusFor, type NoteMirrorConfig, type ResolvedMirror } from "./mirror-config.ts";
 import { loadRows, mergeReviewIn, resolveTarget, REVIEW_EVENT, ReviewError, reviewIdOf, type ResolvedTarget, type Target } from "./review.ts";
 
 const isObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -28,10 +28,39 @@ export async function loadMirror(db: pg.ClientBase | pg.Pool, schema: LoadedSche
 }
 
 /** Whether the mirror runs, and why not. */
-export async function mirrorStatus(pool: pg.Pool, schema: LoadedSchema): Promise<{ active: boolean; problem: string | null; config: NoteMirrorConfig }> {
+export async function mirrorStatus(
+  pool: pg.Pool,
+  schema: LoadedSchema,
+): Promise<{ active: boolean; problem: string | null; config: NoteMirrorConfig; frames: ReturnType<typeof resolveFrames> & { type: string } }> {
   const config = (await loadSettings(pool))["review.noteMirror"] as NoteMirrorConfig;
   const r = resolveMirror(schema, config);
-  return { active: "mirror" in r, problem: "problem" in r ? r.problem : null, config };
+  // The note frame roles (ADR-0123) hold whether or not the mirror runs: the dailies box writes them too.
+  return { active: "mirror" in r, problem: "problem" in r ? r.problem : null, config, frames: { type: config.type, ...resolveFrames(schema, config) } };
+}
+
+/** The time a review note was written on (`ctx.t`, seconds), or null (a picture, a 3D view, no time). */
+function timeOf(data: Record<string, unknown> | undefined): number | null {
+  const c = data && isObj(data.ctx) ? data.ctx : null;
+  return c && typeof c.t === "number" && Number.isFinite(c.t) && c.t >= 0 ? c.t : null;
+}
+
+/**
+ * How a reviewed file's times become source frames (ADR-0123): its frame rate (measured by the media worker) and the
+ * reviewed record's first frame (`startFrame`, else 0). Null when the file has no rate.
+ */
+async function frameClock(c: pg.ClientBase, schema: LoadedSchema, m: ResolvedMirror, t: ResolvedTarget): Promise<{ fps: number; start: number } | null> {
+  if (t.fileId === null) return null;
+  const fps = Number((await c.query("SELECT fps FROM files WHERE id = $1", [t.fileId])).rows[0]?.fps);
+  if (!(fps > 0)) return null;
+  const key = resolveFrames(schema, m.config).startFrame[t.type];
+  const type = schema.types.get(t.type);
+  let start = 0;
+  if (key && type) {
+    const row = (await c.query(`SELECT ${selectColumns(type)} FROM "${type.table}" WHERE id = $1`, [t.id])).rows[0];
+    const v = row ? rowToRecord(type, row).fields[key] : null;
+    if (typeof v === "number" && Number.isFinite(v)) start = Math.round(v);
+  }
+  return { fps, start };
 }
 
 interface Link {
@@ -161,6 +190,14 @@ export async function mirrorReviewRows(
   const authors = new Authors((m.author && m.type.fields.get(m.author)?.def.targets) || [], writer);
   let to: EntityRef[] | null = null;
   const toOf = async () => (to ??= await recipients(c, schema, m, t));
+  // The note's frame (ADR-0123): read once per write, only when a note with a time needs it.
+  let clock: { fps: number; start: number } | null | undefined;
+  const frameOf = async (data: Record<string, unknown>) => {
+    const at = m.frame ? timeOf(data) : null;
+    if (at === null) return null;
+    if (clock === undefined) clock = await frameClock(c, schema, m, t);
+    return clock ? clock.start + Math.round(at * clock.fps) : null;
+  };
 
   const ops: WriteOp[] = [];
   /** The link each create makes, by op index. */
@@ -203,7 +240,7 @@ export async function mirrorReviewRows(
     const authorPerson = authors.person(row.data.author);
     const text = textOf(row.data);
     // The text or its author changed in the review (or nothing is stored to compare): the body is written again.
-    const contentChanged = !old || old.kind !== "note" || textOf(old.data) !== text || old.data.author !== row.data.author;
+    const contentChanged = !old || old.kind !== "note" || textOf(old.data) !== text || old.data.author !== row.data.author || timeOf(old.data) !== timeOf(row.data);
     const subject = firstLine(typeof row.data.text === "string" && row.data.text.trim() ? row.data.text : text);
     const state = sightState(row.data);
     const stateChanged = !old || old.kind !== "note" || old.deleted_at != null || sightState(old.data) !== state;
@@ -218,6 +255,8 @@ export async function mirrorReviewRows(
       set(fields, m.status, statusFor(m.config, state, null));
       // Set even when nobody matches: an author field defaulting to "me" must not credit the writer (ADR-0044).
       set(fields, m.author, authorPerson ?? null);
+      const frame = await frameOf(row.data);
+      if (frame !== null) set(fields, m.frame, frame);
       parentTo = (await toOf()).filter((p) => !(authorPerson && p.type === authorPerson.type && p.id === authorPerson.id));
       if (parentTo.length) set(fields, m.to, parentTo);
       const ref = `n${ops.length}`;
@@ -232,6 +271,10 @@ export async function mirrorReviewRows(
       if (contentChanged || note.deleted) {
         want(m.body, withName(row.data.author, m.author ? note.fields[m.author] : null, text));
         want(m.subject, subject);
+        if (m.frame) {
+          want(m.frame, await frameOf(row.data));
+          want(m.frameEnd, null);
+        }
       }
       if (stateChanged || note.deleted) want(m.status, statusFor(m.config, state, m.status ? note.fields[m.status] : null));
       updateNote(note, fields);
@@ -362,7 +405,8 @@ export async function noteWriteHook(
       const l = linkOf(o.type, o.id)!;
       if (!r.event) continue;
       const f = config.fields;
-      const owned = new Set(["project", f.body, f.subject, f.author, f.replyTo, ...config.anchors, ...(m ? anchorsOf(m, r.before) : [])].filter((x): x is string => !!x));
+      const frames = m ? [m.frame, m.frameEnd] : [f.frame === undefined ? DEFAULT_NOTE_MIRROR.fields.frame : f.frame, f.frameEnd === undefined ? DEFAULT_NOTE_MIRROR.fields.frameEnd : f.frameEnd];
+      const owned = new Set(["project", f.body, f.subject, f.author, f.replyTo, ...frames, ...config.anchors, ...(m ? anchorsOf(m, r.before) : [])].filter((x): x is string => !!x));
       const bad = Object.keys(r.event.changes).find((k) => owned.has(k));
       if (bad) throw new WriteError(i, `mirrors a review note; change it on the review screen`, bad);
       if (m?.status && m.status in r.event.changes && !l.replyId) {

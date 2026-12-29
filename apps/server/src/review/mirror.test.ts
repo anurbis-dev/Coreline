@@ -10,7 +10,7 @@ import { PermissionService } from "../auth/permissions.ts";
 import { SchemaCache } from "../api/schema-cache.ts";
 import { Notifier } from "../notifications/notifier.ts";
 import { createTestDb, skipWithoutDb, type TestDb } from "../db/testing.ts";
-import { DEFAULT_NOTE_MIRROR, anchorFor, checkMirrorShape, resolveMirror, stateFor, statusFor } from "./mirror-config.ts";
+import { DEFAULT_NOTE_MIRROR, anchorFor, checkMirrorShape, resolveFrames, resolveMirror, stateFor, statusFor } from "./mirror-config.ts";
 
 const T0 = 1_790_000_000_000;
 const hex = (n: number) => n.toString(16).padStart(16, "0");
@@ -366,5 +366,49 @@ describe("review notes mirrored into note records (ADR-0042)", { skip: skipWitho
     assert.equal((await linked(hex(5))).length, 1);
     // A second pass finds nothing to do.
     assert.deepEqual((await call("ann", "POST", `${review()}/mirror`)).body, { seq: null, notes: 0 });
+  });
+  test("a note's frame (ADR-0123): the source frame from the file's rate and the record's first frame, owned by the review", async () => {
+    const schema = await new MetaService(db.pool).load();
+    assert.deepEqual(resolveFrames(schema, DEFAULT_NOTE_MIRROR), { frame: "frame", frameEnd: "frame_end", startFrame: { version: "first_frame" } });
+    // Roles left out take their defaults; null, a missing field or a field that is no number turns a role off.
+    const { frame: _f, frameEnd: _e, ...older } = DEFAULT_NOTE_MIRROR.fields;
+    assert.equal(resolveFrames(schema, { ...DEFAULT_NOTE_MIRROR, fields: older }).frame, "frame");
+    assert.deepEqual(resolveFrames(schema, { ...DEFAULT_NOTE_MIRROR, fields: { ...older, frame: null } }), { frame: null, frameEnd: null, startFrame: { version: "first_frame" } });
+    assert.equal(resolveFrames(schema, { ...DEFAULT_NOTE_MIRROR, fields: { ...older, frame: "subject" } }).frame, null);
+    assert.deepEqual(resolveFrames(schema, { ...DEFAULT_NOTE_MIRROR, startFrame: { version: "nope", shot: "cut_in" } }).startFrame, { shot: "cut_in" });
+    assert.ok("mirror" in resolveMirror(schema, { ...DEFAULT_NOTE_MIRROR, fields: { ...older, frame: "nope" } }), "a missing frame field never stops the mirror");
+    assert.match(checkMirrorShape({ ...DEFAULT_NOTE_MIRROR, startFrame: { version: 3 } }) ?? "", /startFrame/);
+    assert.deepEqual((await call("ann", "GET", "/api/review/note-mirror")).body.frames, { type: "note", frame: "frame", frameEnd: "frame_end", startFrame: { version: "first_frame" } });
+
+    const file = Number((await db.pool.query("INSERT INTO files (storage, key, name, size, mime, sha256, status, kind, fps) VALUES ('disk', 'k/f1', 'f1.mov', 1, 'video/quicktime', '', 'ready', 'video', 24) RETURNING id")).rows[0].id);
+    const made = await batch("admin", [{ op: "create", type: "version", fields: { project: { type: "project", id: ids.p }, code: "v3", first_frame: 1001, media: { id: file } } }]);
+    assert.equal(made.status, 200, JSON.stringify(made.body));
+    const v3 = made.body.records[0].id as number;
+    await putRow("ann", note(hex(30), { text: "Flicker here", ctx: { t: 0.5 } }), v3);
+    const [link] = await linked(hex(30));
+    let n = (await getNote("ann", link!.id))!;
+    assert.equal(n.fields.frame, 1013, "1001 + round(0.5 s × 24 fps)");
+    assert.equal(n.fields.frame_end, null);
+    // The frame is journaled with the note's create, in the review write's transaction.
+    const ev = (await db.pool.query("SELECT changes FROM events WHERE entity_type = 'note' AND entity_id = $1 ORDER BY seq", [n.id])).rows;
+    assert.deepEqual(ev[0].changes.frame, [null, 1013]);
+    // The note moved to another time in the review: the frame follows.
+    await putRow("ann", note(hex(30), { text: "Flicker here", ctx: { t: 1 }, edited_at: T0 + 5 }), v3);
+    n = (await getNote("ann", link!.id))!;
+    assert.equal(n.fields.frame, 1025);
+    // A note with no time (a picture note) has no frame; neither does a file with no frame rate.
+    await putRow("ann", note(hex(31), { text: "Still" }), v3);
+    assert.equal((await getNote("ann", (await linked(hex(31)))[0]!.id))!.fields.frame, null);
+    await putRow("ann", note(hex(32), { text: "No rate", ctx: { t: 2 } }));
+    assert.equal((await getNote("ann", (await linked(hex(32)))[0]!.id))!.fields.frame, null);
+    // The review owns the frame: changing it on the mirrored note is refused.
+    const moved = await batch("bob", [{ op: "update", type: "note", id: n.id, version: n.version, fields: { frame: 1 } }]);
+    assert.equal(moved.status, 400);
+    assert.match(JSON.stringify(moved.body), /review screen/);
+    // A note written in Coreline holds any frame or range, and filters see it.
+    const own = await batch("bob", [{ op: "create", type: "note", fields: { project: { type: "project", id: ids.p }, body: "Range", about: { type: "version", id: v3 }, frame: 1010, frame_end: 1020 } }]);
+    assert.equal(own.status, 200, JSON.stringify(own.body));
+    const hits = await call("bob", "POST", "/api/query", { type: "note", filter: { and: [{ field: "frame", op: "lte", value: 1015 }, { field: "frame_end", op: "gte", value: 1015 }] } });
+    assert.deepEqual(hits.body.records.map((r: { fields: { body: string } }) => r.fields.body), ["Range"]);
   });
 });

@@ -2330,6 +2330,32 @@
               "version"
             ]
           }
+        },
+        {
+          "key": "frame",
+          "label": "Frame",
+          "names": {
+            "ru": "Кадр"
+          },
+          "type": "number",
+          "required": false,
+          "filterable": true,
+          "settings": {
+            "decimals": 0
+          }
+        },
+        {
+          "key": "frame_end",
+          "label": "Frame end",
+          "names": {
+            "ru": "Последний кадр"
+          },
+          "type": "number",
+          "required": false,
+          "filterable": true,
+          "settings": {
+            "decimals": 0
+          }
         }
       ],
       "core": true

@@ -194,6 +194,19 @@ class TestWrites(Base):
         self.assertEqual(self.cl.undo(9, partial=True)["undone"], 2)
         self.assertEqual(self.srv.requests[-1].json, {"tx": 9, "partial": True})
 
+    def test_note_frames(self):
+        roles = {"type": "note", "frame": "frame", "frameEnd": "frame_end", "startFrame": {"version": "first_frame"}}
+        self.route({("GET", "/api/review/note-mirror"): (200, {"active": True, "frames": roles}, {})})
+        self.assertEqual(self.cl.note_frames(), roles)
+        self.assertEqual(self.cl.note_frame_filter(1020, 1010), {"and": [
+            {"field": "frame", "op": "lte", "value": 1020},
+            {"or": [{"field": "frame_end", "op": "gte", "value": 1010}, {"and": [{"field": "frame_end", "op": "is_null"}, {"field": "frame", "op": "gte", "value": 1010}]}]},
+        ]})
+        single = self.cl.note_frame_filter(5, frames={"frame": "f", "frameEnd": None})
+        self.assertEqual(single, {"and": [{"field": "f", "op": "lte", "value": 5}, {"field": "f", "op": "gte", "value": 5}]})
+        with self.assertRaises(ValueError):
+            self.cl.note_frame_filter(1, frames={"frame": None})
+
     def test_history_schema_and_follows(self):
         schema = {"version": 3, "entityTypes": [{"key": "shot", "fields": [{"key": "code", "type": "text"}, {"key": "status", "type": "status"}]}]}
         self.route({

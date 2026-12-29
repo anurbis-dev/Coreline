@@ -199,7 +199,7 @@ Journal      journal [--actor LOGIN|ID] [--type T [--id N]] [--project ID] [--op
 Review       review get TYPE ID FIELD | review export TYPE ID FIELD [--out FILE] | review import TYPE ID FIELD FILE|-
                                                        (a file field's review, ADR-0037; FILE is a Sight .srev package)
              review mirror TYPE ID FIELD | review note TYPE ID | review mirror-config
-                                                       (review notes mirrored into note records, ADR-0042)
+                                                       (review notes mirrored into note records, ADR-0042; mirror-config also gives the note frame fields, ADR-0123)
 Files        upload FILE [--attach TYPE:ID:FIELD --version N] [--wait] [--color-space S] [--project ID]
                   (resumable, 8 MB chunks; the file's colour space and project for its previews, ADR-0106)
              files show ID | files limits | files members ID   (a .zip's members; ADR-0040)
