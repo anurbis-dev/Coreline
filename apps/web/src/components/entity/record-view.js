@@ -1708,7 +1708,7 @@ export class CtRecordView extends HTMLElement {
         ? h(
             "div",
             { class: "ct-record__linked", role: "table", "data-pan": "" },
-            sized(h("div", { class: "ct-record__linked-row ct-record__linked-row--head", role: "row" }, h("span", { role: "columnheader" }, display?.label ?? "#"), columns.map((f) => h("span", { role: "columnheader" }, f.builtin && f.key === "project" ? t("grid.project") : f.label)))),
+            sized(h("div", { class: "ct-record__linked-row ct-record__linked-row--head", role: "row" }, h("span", { role: "columnheader" }, display?.label ?? "#"), columns.map((f) => h("span", { role: "columnheader" }, f.label)))),
             rows.map((id) => {
               const r = view.records.get(id);
               if (!r) return sized(h("div", { class: "ct-record__linked-row", role: "row" }, h("span", { class: "ct-table__placeholder" })));

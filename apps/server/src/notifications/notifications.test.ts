@@ -21,6 +21,8 @@ describe("notifications", { skip: skipWithoutDb }, () => {
   let app: FastifyInstance;
   let notifier: Notifier;
   let hub: RealtimeHub;
+  let auth: AuthService;
+  let perms: PermissionService;
   const tokens: Record<string, string> = {};
   const ids: Record<string, number> = {};
   const versions: Record<string, number> = {};
@@ -51,8 +53,8 @@ describe("notifications", { skip: skipWithoutDb }, () => {
     const meta = new MetaService(db.pool);
     await meta.ensureBuiltins();
     await importSchema(db.pool, meta, null, JSON.parse(await readFile(new URL("production-schema.json", templates), "utf8")));
-    const auth = new AuthService(db.pool);
-    const perms = new PermissionService(db.pool);
+    auth = new AuthService(db.pool);
+    perms = new PermissionService(db.pool);
     await auth.createUser({ login: "admin", name: "Admin", password: "admin-password", isAdmin: true });
     app = buildApp({ checkDatabase: async () => {}, version: "test", api: { pool: db.pool, meta, auth, perms, secureCookies: false } });
     tokens.admin = (await auth.login("admin", "admin-password"))!.token;
@@ -238,5 +240,40 @@ describe("notifications", { skip: skipWithoutDb }, () => {
     assert.deepEqual(await inbox("ann"), ["task_status:anim"], "nothing new");
     const journal = await db.pool.query("SELECT count(*)::int AS n FROM events WHERE entity_type = '_notification_rule'");
     assert.equal(journal.rows[0].n, 11, "7 created, 1 changed, 1 deleted, and note_cc deleted and saved again by the Inbox test");
+  });
+
+  test("each reader gets the names in their own language, only of fields they see (ADR-0122)", async () => {
+    // Ann reads Russian (her account's choice, whatever her browser says); Bob reads English and cannot see shot
+    // descriptions.
+    await auth.setLanguage(ids.ann!, "ru");
+    await perms.saveRole("no_secret", "No secret", [
+      { entityType: "project", ops: ["view"] },
+      { entityType: "person", ops: ["view"] },
+      { entityType: "note", ops: ["view", "create"] },
+      { entityType: "shot", ops: ["view", "create", "edit"], fields: { view: ["code", "status"] } },
+      { entityType: "task", ops: ["view", "edit"], where: { field: "name", op: "is_not", value: "secret" } },
+    ]);
+    const shot = (await write("admin", [{ op: "create", type: "shot", fields: { project: { type: "project", id: ids.p }, code: "sh020" } }]))[0]!.id;
+    for (const who of ["ann", "bob"]) assert.equal((await call(who, "PUT", `/api/follows/shot/${shot}`)).status, 204);
+    await write("admin", [{ op: "update", type: "shot", id: shot, version: versions[`shot:${shot}`], fields: { code: "sh020a", description: "Secret notes" } }]);
+    await notifier.runOnce();
+    const latest = async (who: string, headers: Record<string, string> = {}) => {
+      const res = await app.inject({ method: "GET", url: "/api/notifications?limit=1", headers: { authorization: `Bearer ${tokens[who]}`, ...headers } });
+      const n = res.json().notifications[0];
+      return { typeLabel: n.typeLabel, fields: n.fields, changes: Object.keys(n.changes).sort() };
+    };
+    assert.deepEqual(await latest("ann", { "accept-language": "en" }), {
+      typeLabel: "Шот",
+      fields: [
+        { key: "code", label: "Код" },
+        { key: "description", label: "Описание" },
+      ],
+      changes: ["code", "description"],
+    });
+    assert.deepEqual(await latest("bob"), { typeLabel: "Shot", fields: [{ key: "code", label: "Code" }], changes: ["code"] }, "no hidden field, by key or by name");
+    // Read time: Ann switching back to English reads the same notification in English.
+    await auth.setLanguage(ids.ann!, null);
+    assert.deepEqual((await latest("ann")).typeLabel, "Shot");
+    assert.deepEqual((await latest("ann", { "accept-language": "ru-RU,ru;q=0.9" })).typeLabel, "Шот");
   });
 });

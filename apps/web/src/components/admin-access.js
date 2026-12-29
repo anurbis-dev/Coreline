@@ -451,10 +451,8 @@ function drawAccess(report, schema, projects) {
   const fieldsOf = (/** @type {string} */ key) => entityType(schema, key)?.fields ?? [];
   const listOf = (/** @type {"all" | string[]} */ list, /** @type {string} */ key, /** @type {"view" | "edit"} */ which) =>
     list === "all" ? fieldsOf(key).filter((f) => which === "view" || !f.builtin).map((f) => f.key) : list;
-  // The record's system columns are named here: the schema gives them their keys as labels.
-  /** @type {Record<string, string>} */
-  const system = { id: "admin.systemField.id", created_at: "admin.systemField.created_at", updated_at: "admin.systemField.updated_at", project: "admin.systemField.project" };
-  const label = (/** @type {string} */ type, /** @type {string} */ key) => (system[key] ? t(system[key]) : (fieldsOf(type).find((f) => f.key === key)?.label ?? key));
+  // System columns have names in the schema like any field (ADR-0122).
+  const label = (/** @type {string} */ type, /** @type {string} */ key) => fieldsOf(type).find((f) => f.key === key)?.label ?? key;
   const roles = report.roles ?? [];
   const memberOf = report.memberOf ?? [];
   const names = (/** @type {string} */ type, /** @type {string[]} */ keys) => (keys.length ? keys.map((k) => label(type, k)).join(", ") : t("admin.accessNoFields"));

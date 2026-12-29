@@ -1364,6 +1364,17 @@ describe("coreline tasks on the starter setup (ADR-0059)", { skip: skipWithoutDb
     assert.equal((await cli(["schema", "show"])).entityTypes.find((t: { key: string }) => t.key === "shot").label, "Shot");
   });
 
+  test("system columns have names in every language and take a label and names only (ADR-0122)", async () => {
+    assert.deepEqual(await cli(["schema", "names", "shot.created_at"]), { label: "Created", names: { ru: "Создано" } });
+    assert.deepEqual(await cli(["schema", "names", "project.name"]), { label: "Name", names: { ru: "Название" } });
+    await cli(["schema", "update-field", "shot", "updated_at", "--label", "Last change", "--name", "ru=Изменено"]);
+    const ru = await cli(["schema", "show", "--language", "ru"]);
+    const shot = ru.entityTypes.find((t: { key: string }) => t.key === "shot");
+    assert.equal(shot.fields.find((f: { key: string }) => f.key === "updated_at").label, "Изменено");
+    assert.equal(shot.fields.find((f: { key: string }) => f.key === "created_at").label, "Создано");
+    await assert.rejects(cli(["schema", "update-field", "shot", "created_at", "--description", "x"]), /only its label and names/);
+  });
+
   test("client accounts, client groups and the client site flag (ADR-0098)", async () => {
     const schema = await new MetaService(db.pool).load();
     const p = { type: "project", id: ids.project! };

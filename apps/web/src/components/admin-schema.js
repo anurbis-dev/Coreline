@@ -392,7 +392,8 @@ export async function renderFields(el, typeKey) {
             f.builtin || f.computed ? null : filterable.status(f),
           ),
           f.builtin
-            ? null
+            ? // A system column: its label and translations only (ADR-0122).
+              h("div", { class: "ct-admin__actions" }, button(t("admin.edit"), () => void editSystemField(schema, type, f).then((ok) => ok && redraw())))
             : h(
                 "div",
                 { class: "ct-admin__actions" },
@@ -916,6 +917,34 @@ export async function editField(schema, type, field) {
         ...(v.projectDefault !== undefined && v.projectDefault !== field.projectDefault ? { projectDefault: v.projectDefault } : {}),
         ...(Object.keys(settings).length ? { settings } : {}),
       });
+    },
+  });
+}
+
+/**
+ * A system column's name on one type (ADR-0122): the label and its translations, nothing else of it can change.
+ * @param {Schema} schema
+ * @param {EntityType} type
+ * @param {Field} field
+ */
+export async function editSystemField(schema, type, field) {
+  // A page's schema has names in the page's language; the editor saves names as stored (ADR-0119).
+  if (schema.language !== null && schema.language !== undefined) {
+    schema = await editorSchema();
+    const storedField = schema.entityTypes.find((x) => x.key === type.key)?.fields.find((x) => x.key === field.key);
+    if (!storedField) return false;
+    field = storedField;
+  }
+  return openForm({
+    title: t("admin.editField", { name: field.label }),
+    fields: [
+      { key: "label", label: t("admin.label"), type: "text", required: true, value: field.label, hint: t("admin.systemFieldHint") },
+      namesField("names", field.names, () => field.label, t("admin.label")),
+    ],
+    submit: (v) => {
+      // Only what changed: an untouched name stays built in, following later renames (ADR-0122).
+      const body = { ...(v.label !== field.label ? { label: v.label } : {}), ...changedNames("names", field.names, v.names) };
+      return Object.keys(body).length ? api("PATCH", `/schema/entity-types/${type.key}/fields/${field.key}`, body) : Promise.resolve();
     },
   });
 }

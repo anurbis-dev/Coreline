@@ -3,7 +3,7 @@
 
 import { EMPTY_AUTOMATION, buildAutomation, type AutomationIndex, type RuleRow } from "../automation/rules.ts";
 import type pg from "pg";
-import { cleanNames, mergeNames, namesPatchProblem, namesProblem, type Names, type UiLanguage } from "@coreline/shared";
+import { BUILTIN_NAMES, cleanNames, isSystemField, mergeNames, namesPatchProblem, namesProblem, type Names, type SystemField, type UiLanguage } from "@coreline/shared";
 import { FIELD_TYPES, LIST_TYPES, formulaTypeOf, type FormulaError, NUMBER_TYPES, PUBLISH_FIELDS, TEXT_TYPES, checkFieldDefault, isEntityRef, minorUnits, type EntityTypeDef, type FieldDef, type FieldType, type Schema } from "@coreline/shared";
 import type { FieldStorage, StorageResolver } from "../filter/compile.ts";
 import { appendEvents, inTransaction, notifyEvents, type NewEvent } from "../journal.ts";
@@ -241,6 +241,8 @@ const LOAD_QUERIES = [
        WHERE s.doc->'publish'->>'entityType' IS NOT NULL`,
   // Rule edits move meta_version (ADR-0087), so the rules are always those of this version.
   "SELECT * FROM automation_rules WHERE deleted_at IS NULL ORDER BY position, id",
+  // Administrators' names of system columns (ADR-0122).
+  "SELECT entity_type, key, label, names FROM builtin_field_names",
 ];
 
 export class MetaService {
@@ -254,8 +256,10 @@ export class MetaService {
   async ensureBuiltins(): Promise<void> {
     const exists = await this.pool.query("SELECT 1 FROM entity_types WHERE key = $1", [PROJECT_TYPE]);
     if (exists.rowCount) return;
-    await this.createEntityType(null, { key: PROJECT_TYPE, label: "Project", labelPlural: "Projects", projectScoped: false });
-    await this.createField(null, PROJECT_TYPE, { key: "name", label: "Name", type: "text", required: true, filterable: true });
+    // Built-in names in every UI language (ADR-0122).
+    const { projectType, projectTypePlural, projectName } = BUILTIN_NAMES;
+    await this.createEntityType(null, { key: PROJECT_TYPE, label: projectType.label, names: projectType.names, labelPlural: projectTypePlural.label, pluralNames: projectTypePlural.names, projectScoped: false });
+    await this.createField(null, PROJECT_TYPE, { key: "name", label: projectName.label, names: projectName.names, type: "text", required: true, filterable: true });
   }
 
   async createStatusList(actorId: number | null, input: StatusListInput): Promise<void> {
@@ -308,11 +312,12 @@ export class MetaService {
         [input.key, input.label, input.labelPlural ?? input.label, projectScoped, table, input.description ?? "", input.core ?? false, input.projectDefault ?? true, input.searchable ?? true, names, pluralNames],
       );
       const thumbnail = input.thumbnailField ?? true;
+      const thumbName = BUILTIN_NAMES.thumbnail;
       if (thumbnail) {
         await c.query(
-          `INSERT INTO fields (entity_type, key, label, type, settings, required, filterable, storage, column_name, position, description)
-           VALUES ($1, 'thumbnail', 'Thumbnail', 'image', '{}', false, false, 'json', NULL, 0, '')`,
-          [input.key],
+          `INSERT INTO fields (entity_type, key, label, type, settings, required, filterable, storage, column_name, position, description, names)
+           VALUES ($1, 'thumbnail', $2, 'image', '{}', false, false, 'json', NULL, 0, '', $3)`,
+          [input.key, thumbName.label, thumbName.names],
         );
       }
       await c.query(`CREATE TABLE "${table}" (
@@ -337,7 +342,7 @@ export class MetaService {
       const { thumbnailField: _, names: _n, pluralNames: _p, ...created } = input;
       await schemaEvent(c, actorId, {
         entity_type: [null, { ...created, projectScoped, ...(Object.keys(names).length ? { names } : {}), ...(Object.keys(pluralNames).length ? { pluralNames } : {}) }],
-        ...(thumbnail ? { field: [null, { entityType: input.key, key: "thumbnail", label: "Thumbnail", type: "image", settings: {} }] } : {}),
+        ...(thumbnail ? { field: [null, { entityType: input.key, key: "thumbnail", label: thumbName.label, names: thumbName.names, type: "image", settings: {} }] } : {}),
       }, [input.key]);
     });
   }
@@ -572,6 +577,7 @@ export class MetaService {
   }
 
   async updateField(actorId: number | null, entityType: string, key: string, patch: FieldPatch): Promise<void> {
+    if (isSystemField(key)) return this.updateSystemField(actorId, entityType, key, patch);
     if (RESERVED_FIELD_KEYS.has(key)) throw new MetaError(`"${key}" is a built-in field`);
     // The display field and thumbnail sources are resolved by the loaded schema (ADR-0031).
     const loaded = await this.load();
@@ -630,6 +636,37 @@ export class MetaService {
     });
     // Index builds and drops run outside the transaction so they do not block writes on large tables.
     if (uniqueDdl) await this.pool.query(uniqueDdl);
+  }
+
+  /**
+   * A system column's label and translations on one type (ADR-0122): nothing else of it changes. The first edit stores
+   * the whole current name in builtin_field_names; from then on that row is the name.
+   */
+  private async updateSystemField(actorId: number | null, entityType: string, key: SystemField, patch: FieldPatch): Promise<void> {
+    const other = Object.keys(patch).filter((k) => k !== "label" && k !== "names" && (patch as Record<string, unknown>)[k] !== undefined);
+    if (other.length) throw new MetaError(`"${key}" is a built-in field; only its label and names can change`);
+    if (patch.label === undefined && patch.names === undefined) throw new MetaError("nothing to change");
+    if (patch.label !== undefined && (typeof patch.label !== "string" || !patch.label.trim())) throw new MetaError("label must be a non-empty string");
+    await inTransaction(this.pool, async (c) => {
+      const t = await this.liveType(c, entityType);
+      if (key === "project" && !t.project_scoped) throw new MetaError(`unknown field "${key}" on "${entityType}"`);
+      // FOR UPDATE locks nothing before the first edit: two first edits at once are serialized here instead.
+      await c.query("SELECT pg_advisory_xact_lock(hashtext('builtin_field_names'), hashtext($1))", [`${entityType}.${key}`]);
+      const held = await c.query("SELECT label, names FROM builtin_field_names WHERE entity_type = $1 AND key = $2 FOR UPDATE", [entityType, key]);
+      const before = held.rowCount ? { label: held.rows[0].label as string, names: cleanNames(held.rows[0].names) } : await systemFieldName(c, key);
+      const after = {
+        label: patch.label !== undefined ? patch.label.trim() : before.label,
+        names: patch.names !== undefined ? patchedNames(before.names, patch.names, `field "${key}"`) : before.names,
+      };
+      // Unchanged: nothing is stored, so a built-in name keeps following the catalog (and `project` the project type).
+      if (after.label === before.label && JSON.stringify(after.names) === JSON.stringify(before.names)) return;
+      await c.query(
+        `INSERT INTO builtin_field_names (entity_type, key, label, names) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (entity_type, key) DO UPDATE SET label = EXCLUDED.label, names = EXCLUDED.names, updated_at = now()`,
+        [entityType, key, after.label, after.names],
+      );
+      await schemaEvent(c, actorId, { field: [{ entityType, key, ...before }, { entityType, key, ...after }] }, [entityType]);
+    });
   }
 
   /** A query field's label, description, project default and definition; the type follows the definition. */
@@ -845,16 +882,25 @@ export class MetaService {
     } finally {
       c.release();
     }
-    const [version, typeRows, fieldRows, statusRows, listRows, projectRows, projectFieldRows, publishRows, ruleRows] = rows as [pg.QueryResult, pg.QueryResult, pg.QueryResult, pg.QueryResult, pg.QueryResult, pg.QueryResult, pg.QueryResult, pg.QueryResult, pg.QueryResult];
+    const [version, typeRows, fieldRows, statusRows, listRows, projectRows, projectFieldRows, publishRows, ruleRows, builtinNameRows] = rows as [pg.QueryResult, pg.QueryResult, pg.QueryResult, pg.QueryResult, pg.QueryResult, pg.QueryResult, pg.QueryResult, pg.QueryResult, pg.QueryResult, pg.QueryResult];
     const statusLists = new Map<string, StatusListMeta>();
     for (const l of listRows.rows) statusLists.set(l.key, withNames({ label: l.label as string, names: l.names as Names, statuses: [] as StatusMeta[] }));
     for (const r of statusRows.rows) statusLists.get(r.list_key)?.statuses.push(withNames({ key: r.key, label: r.label, color: r.color, hidden: r.hidden, names: r.names as Names }));
 
     const types = new Map<string, EntityTypeMeta>();
+    // System columns' names (ADR-0122): an administrator's, else the built-in ones; the project column reads the
+    // project type's names.
+    const named = new Map<string, { label: string; names: Names }>(builtinNameRows.rows.map((r) => [`${r.entity_type}.${r.key}`, { label: r.label as string, names: cleanNames(r.names) }]));
+    const projectRow = typeRows.rows.find((t) => t.key === PROJECT_TYPE);
+    const systemName = (type: string, key: SystemField) =>
+      named.get(`${type}.${key}`) ??
+      (key === "project" ? { label: (projectRow?.label as string | undefined) ?? BUILTIN_NAMES.projectType.label, names: cleanNames(projectRow ? projectRow.names : BUILTIN_NAMES.projectType.names) } : builtinName(key));
     for (const t of typeRows.rows) {
       const fields = new Map<string, FieldMeta>();
-      const builtin = (def: FieldDef, column: string) =>
-        fields.set(def.key, { def, label: def.key, required: false, filterable: true, storage: { kind: "column", column }, builtin: true, description: "", unique: false, settings: {}, projectDefault: true, alwaysOn: "builtin" });
+      const builtin = (def: FieldDef & { key: SystemField }, column: string) => {
+        const { label, names } = systemName(t.key, def.key);
+        fields.set(def.key, { def, label, required: false, filterable: true, storage: { kind: "column", column }, builtin: true, description: "", unique: false, settings: {}, projectDefault: true, alwaysOn: "builtin", ...(Object.keys(names).length ? { names } : {}) });
+      };
       builtin({ key: "id", type: "number" }, "id");
       builtin({ key: "created_at", type: "datetime" }, "created_at");
       builtin({ key: "updated_at", type: "datetime" }, "updated_at");
@@ -1293,6 +1339,19 @@ function patchedNames(before: unknown, patch: unknown, what: string): Names {
  */
 function keepNames<T extends { key: string; names?: unknown }>(items: T[], before: Array<{ key: string; names?: unknown }>): T[] {
   return items.map((x) => (x.names !== undefined ? x : { ...x, names: before.find((b) => b.key === x.key)?.names }));
+}
+
+/** A system column's built-in name (ADR-0122); `project` is not here: it reads the project type's names. */
+function builtinName(key: Exclude<SystemField, "project">): { label: string; names: Names } {
+  const n = BUILTIN_NAMES[key];
+  return { label: n.label, names: cleanNames(n.names) };
+}
+
+/** A system column's name as it reads now, before any edit of it (ADR-0122). */
+async function systemFieldName(c: pg.ClientBase, key: SystemField): Promise<{ label: string; names: Names }> {
+  if (key !== "project") return builtinName(key);
+  const r = await c.query("SELECT label, names FROM entity_types WHERE key = $1", [PROJECT_TYPE]);
+  return r.rowCount ? { label: r.rows[0].label as string, names: cleanNames(r.rows[0].names) } : { label: BUILTIN_NAMES.projectType.label, names: cleanNames(BUILTIN_NAMES.projectType.names) };
 }
 
 /** The item with its translations cleaned, and without `names` when it has none (choices, statuses, events). */
