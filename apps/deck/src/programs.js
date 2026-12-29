@@ -66,12 +66,13 @@ export function sseParser() {
 /**
  * Follows the connected programs of one agent while Deck's window is open. `onList` gets the whole list after every
  * change; `onSoftware` hears that a project's pipeline configuration changed (ADR-0052; null: the studio's), so the
- * window reads that project's software again. Stops on `close()` or when the stream ends (the agent stopped); Deck
+ * window reads that project's software again; `onSchema` hears that the agent dropped its schema copy (a schema change or
+ * a new account language, ADR-0120), so type names are read again. Stops on `close()` or when the stream ends (the agent stopped); Deck
  * opens a new feed for the next agent.
  */
 export class ProgramsFeed {
   /**
-   * @param {{ base: string, token: string, onList: (list: Program[]) => void, onSoftware?: (project: number | null) => void, onEnd?: () => void }} opts
+   * @param {{ base: string, token: string, onList: (list: Program[]) => void, onSoftware?: (project: number | null) => void, onSchema?: () => void, onEnd?: () => void }} opts
    */
   constructor(opts) {
     this.opts = opts;
@@ -114,6 +115,10 @@ export class ProgramsFeed {
               // Not JSON: treat it as the studio's, so every project is read again.
             }
             if (!this.closed) this.opts.onSoftware?.(project);
+            continue;
+          }
+          if (event === "schema") {
+            if (!this.closed) this.opts.onSchema?.();
             continue;
           }
           if (event !== "programs") continue;

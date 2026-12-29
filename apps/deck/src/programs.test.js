@@ -67,7 +67,8 @@ test("the feed opens the stream before reading the list, and applies changes tha
   let ended = false;
   /** @type {Array<number | null>} */
   const software = [];
-  const feed = new ProgramsFeed({ base: `http://127.0.0.1:${port}`, token: "tok", onList: (list) => lists.push(list.map((p) => p.id)), onSoftware: (p) => software.push(p), onEnd: () => (ended = true) });
+  let schemas = 0;
+  const feed = new ProgramsFeed({ base: `http://127.0.0.1:${port}`, token: "tok", onList: (list) => lists.push(list.map((p) => p.id)), onSoftware: (p) => software.push(p), onSchema: () => schemas++, onEnd: () => (ended = true) });
   try {
     await feed.start();
     assert.deepEqual(order, ["/events", "/programs"]);
@@ -85,6 +86,10 @@ data: {"project":null}
 `);
     for (let i = 0; i < 50 && software.length < 2; i++) await new Promise((r) => setTimeout(r, 20));
     assert.deepEqual(software, [7, null]);
+    // The agent dropped its schema copy (ADR-0120): type names are read again.
+    s.write(`event: schema\ndata: {"language":"ru"}\n\n`);
+    for (let i = 0; i < 50 && schemas < 1; i++) await new Promise((r) => setTimeout(r, 20));
+    assert.equal(schemas, 1);
     // The agent stopped: the feed ends by itself.
     s.end();
     for (let i = 0; i < 50 && !ended; i++) await new Promise((r) => setTimeout(r, 20));
