@@ -20,6 +20,7 @@
 
 import { t } from "../i18n/index.js";
 import { UNAUTHORIZED_EVENT } from "./api.js";
+import { scrubAudioStore } from "./scrub-audio.js";
 
 /** @typedef {{ type: string, id: number, field: string }} ReviewTarget */
 /** @typedef {Record<string, any> & { id: string }} Row */
@@ -700,8 +701,8 @@ export function createCorelineStore(options) {
      * @returns {Promise<{ ok: boolean, error?: string }>}
      */
     convertForPlayback: async (aid, _onProgress, _alive, kind) => (kind === "scrub" && scrubUrl(aid) ? { ok: true } : { ok: false, error: "" }),
-    // Only the scrub copy's URL: no RAM window (focus / cache / release) and no scrub sound, so Sight skips those.
-    video: { scrubUrl },
+    // The scrub copy's URL and the scrub sound (ADR-0116); no RAM window (focus / cache / release), so Sight skips it.
+    video: { scrubUrl, scrubAudio: scrubAudioStore((aid) => reviews.get(aid)?.file ?? null, { fetch: doFetch, refresh: (aid) => refresh(aid) }) },
     putShot,
     // Sight 0.151.0: the annotator offers only these exports (Coreline builds no PDF, HTML or ZIP report; ADR-0041).
     exportKinds: ["package"],

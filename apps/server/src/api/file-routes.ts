@@ -267,9 +267,11 @@ export function registerFileRoutes(api: FastifyInstance, ctx: Context): void {
       if (!files().verify(id, kind, exp, sig)) return reply.code(403).send({ error: { code: "forbidden", message: "link expired or invalid" } });
       const where = await files().locate(id, kind);
       if (!where) return reply.code(404).send({ error: { code: "not_found", message: "no such file or rendition" } });
-      // Object storages serve the bytes themselves through a link that expires with this one (ADR-0024).
+      // Object storages serve the bytes themselves through a link that expires with this one (ADR-0024). The scrub
+      // sound is the exception (ADR-0116): the player reads it with fetch(), which a cross-origin redirect would put
+      // under the bucket's CORS rules, so it is always sent from here (a 48 s window is about 1.5 MB).
       const storage = files().storage(where.storage);
-      if (storage.signedUrl) {
+      if (storage.signedUrl && kind !== "scrub_audio") {
         reply.header("cache-control", "no-store");
         return reply.redirect(storage.signedUrl(where.key, exp - Math.floor(Date.now() / 1000), { mime: where.mime, filename: where.name }), 302);
       }

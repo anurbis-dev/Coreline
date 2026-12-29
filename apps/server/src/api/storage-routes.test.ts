@@ -78,6 +78,21 @@ describe("files in an object storage", { skip: skipWithoutDb }, () => {
     assert.ok(Buffer.from(await direct.arrayBuffer()).equals(data.subarray(0, 10)));
   });
 
+  test("the scrub sound is sent from the server, not redirected, so the player's fetch stays on this origin (ADR-0116)", async () => {
+    const file = await upload(randomBytes(1000), "sound.mov");
+    const pcm = Buffer.from(Int16Array.from({ length: 4000 }, (_, i) => i).buffer);
+    s3.objects.set(`media/${file.id}/scrub_audio.pcm`, pcm);
+    await db.pool.query(`INSERT INTO renditions (file_id, kind, key, mime, size, extra) VALUES ($1, 'scrub_audio', $2, 'application/octet-stream', $3, '{"sampleRate":16000}')`, [file.id, `media/${file.id}/scrub_audio.pcm`, pcm.length]);
+    const described = (await call("ann", "GET", `/api/files/${file.id}`)).body as { urls: Record<string, string> };
+    const url = described.urls.scrub_audio!.replace(/^https?:\/\/[^/]+/, "");
+    const res = await app.inject({ method: "GET", url, headers: { range: "bytes=2000-2999" } });
+    assert.equal(res.statusCode, 206);
+    assert.equal(res.headers["content-range"], `bytes 2000-2999/${pcm.length}`);
+    assert.ok(res.rawPayload.equals(pcm.subarray(2000, 3000)));
+    // Other renditions of the same file still go straight to the storage.
+    assert.equal((await app.inject({ method: "GET", url: described.urls.original!.replace(/^https?:\/\/[^/]+/, "") })).statusCode, 302);
+  });
+
   test("administrators see storages, check them, and move older files", async () => {
     // A file written before S3 became the default, with a rendition.
     const old = Buffer.from("old file on disk");

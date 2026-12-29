@@ -23,3 +23,16 @@ test("times read m:ss.t, rounded by tenths", () => {
   assert.equal(fmtTime(59.96), "1:00.0");
   assert.equal(fmtTime(-1), "0:00.0");
 });
+
+test("the scrub sound hooks (ADR-0116): the bar's own when the store has video.scrubAudio, silent otherwise", async () => {
+  const { sightVideoHooks } = await import("./sight-player.js");
+  const frame = (/** @type {any} */ store) =>
+    sightVideoHooks({ ctl: () => null, annot: {}, store: { fps: async () => 24, ...store }, asset: { id: "a" }, mediaUrl: () => "/w", t: () => undefined });
+  const heard = frame({ video: { scrubAudio: { status: async () => new Response("{}"), start: async () => new Response("{}"), range: async () => new Response(null) } } });
+  assert.equal(heard.hooks.scrubPrepare, heard.vbar.scrubPrepare);
+  assert.equal(heard.hooks.scrubHear, heard.vbar.scrubHear);
+  assert.equal(heard.hooks.scrubSilence, heard.vbar.scrubSilence);
+  const silent = frame({});
+  assert.notEqual(silent.hooks.scrubHear, silent.vbar.scrubHear);
+  assert.equal(silent.hooks.scrubHear("a", 1), undefined);
+});
