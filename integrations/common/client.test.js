@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { copies, REPO, stale } from "../../tools/dev/sync-integrations.mjs";
 import {
   activeTask,
+  chooseLanguage,
   corelineOff,
   corelineState,
   extOf,
@@ -39,7 +40,7 @@ import {
   Presence,
   TOKEN_HEADER,
 } from "./client.js";
-import { STRINGS, text } from "./strings.js";
+import { CATALOGS, LANGUAGES, language, normalize, resolveLanguage, setLanguage, STRINGS, text } from "./strings.js";
 
 const ENV_KEYS = ["AGENT_URL", "AGENT_TOKEN", "TASK_TYPE", "TASK_ID"].flatMap((name) => [`CORELINE_${name}`, `CUETRACK_${name}`]);
 let savedEnv = {};
@@ -239,6 +240,8 @@ describe("AgentClient routes", () => {
     await client.publish("task", 7, "shot_publish", "/p/a.psd", { app: "photoshop", ext: "psd" }, "first look");
     await client.update("task", 7, 3, { status: "picked_custom" });
     await client.meta("task");
+    await client.meta("task", "ru");
+    await client.language();
     await client.context();
     await client.setContext("shot", 9);
     await client.plugins("photoshop");
@@ -253,6 +256,8 @@ describe("AgentClient routes", () => {
       ["POST", "http://127.0.0.1:9/publish"],
       ["POST", "http://127.0.0.1:9/update"],
       ["GET", "http://127.0.0.1:9/meta/task"],
+      ["GET", "http://127.0.0.1:9/meta/task?language=ru"],
+      ["GET", "http://127.0.0.1:9/language"],
       ["GET", "http://127.0.0.1:9/context"],
       ["PUT", "http://127.0.0.1:9/context"],
       ["GET", "http://127.0.0.1:9/plugins?program=photoshop"],
@@ -270,7 +275,7 @@ describe("AgentClient routes", () => {
       version: 3,
       fields: { status: "picked_custom" },
     });
-    assert.deepEqual(JSON.parse(seen[9].body), { type: "shot", id: 9 });
+    assert.deepEqual(JSON.parse(seen[11].body), { type: "shot", id: 9 });
   });
 
   it("reads a server error object and a refused connection", async () => {
@@ -344,12 +349,66 @@ describe("integration copies", () => {
 });
 
 describe("strings", () => {
-  it("strings.js is the same table as coreline_common/strings.json", () => {
-    const table = JSON.parse(readFileSync(new URL("./coreline_common/strings.json", import.meta.url), "utf8"));
-    assert.deepEqual({ ...STRINGS }, table);
+  afterEach(() => setLanguage("en"));
+
+  it("strings.js holds the same tables as coreline_common/strings*.json", () => {
+    for (const code of LANGUAGES) {
+      const file = code === "en" ? "strings.json" : `strings.${code}.json`;
+      const table = JSON.parse(readFileSync(new URL(`./coreline_common/${file}`, import.meta.url), "utf8"));
+      assert.deepEqual(JSON.parse(JSON.stringify(CATALOGS[code])), table, code);
+    }
+    assert.deepEqual(Object.keys(CATALOGS), [...LANGUAGES]);
     assert.equal(text("save.done", { version: 3, path: "/p/a.psd" }), "Saved version 3: /p/a.psd");
     assert.equal(text("open.done"), "Opened {path}");
     assert.equal(text("no.such.key"), "no.such.key");
+  });
+
+  it("every catalog has the English keys, placeholders and plural shape", () => {
+    const placeholders = (value) => new Set(Object.values(typeof value === "object" ? value : { v: value }).flatMap((form) => [...form.matchAll(/\{(\w+)\}/g)].map((m) => m[1])));
+    for (const code of LANGUAGES.slice(1)) {
+      assert.deepEqual(Object.keys(CATALOGS[code]).sort(), Object.keys(STRINGS).sort(), code);
+      for (const [key, value] of Object.entries(CATALOGS[code])) {
+        assert.equal(typeof value, typeof STRINGS[key], `${code} ${key}`);
+        for (const form of typeof value === "object" ? Object.values(value) : [value]) assert.deepEqual(placeholders(form), placeholders(STRINGS[key]), `${code} ${key}`);
+      }
+    }
+  });
+
+  it("chooses the account language, then the host's, and pluralizes", async () => {
+    assert.equal(normalize("ru_RU"), "ru");
+    assert.equal(normalize("Russian_Russia"), "ru");
+    assert.equal(normalize("ja_JP"), null);
+    assert.equal(resolveLanguage("en", "ru_RU"), "en");
+    assert.equal(resolveLanguage(null, "ru-RU"), "ru");
+    assert.equal(resolveLanguage("fr", null), "en");
+    const agent = (answer) => ({
+      async language() {
+        if (answer instanceof Error) throw answer;
+        return answer;
+      },
+    });
+    assert.equal(await chooseLanguage(agent({ language: "ru" }), "en_US"), "ru");
+    assert.equal(text("tasks.listed", { count: 21 }), "21 задача");
+    assert.equal(text("tasks.listed", { count: 3 }), "3 задачи");
+    assert.equal(text("tasks.listed", { count: 14 }), "14 задач");
+    assert.equal(await chooseLanguage(agent({ language: null }), "en_US"), "en");
+    assert.equal(await chooseLanguage(agent(new AgentError("HTTP 404", "error.http", {}, 404)), "ru_RU"), "ru");
+    assert.equal(await chooseLanguage(agent(new TypeError("broken")), undefined), "en");
+    assert.equal(language(), "en");
+  });
+
+  it("asks for status labels in the panel language", async () => {
+    const asked = [];
+    const client = {
+      async meta(type, lang) {
+        asked.push([type, lang]);
+        return { fields: [{ key: "status", type: "status", statuses: [{ key: "ip", label: "В работе" }] }] };
+      },
+    };
+    setLanguage("ru");
+    const choices = await statusChoices(client, "task");
+    assert.deepEqual(asked, [["task", "ru"]]);
+    assert.equal(choices.statuses[0].label, "В работе");
   });
 
   it("every string id the shared code and the UXP panels use exists", () => {
@@ -448,7 +507,7 @@ describe("actions", () => {
     const listed = await listTasks(client);
     assert.equal(listed.ok, true);
     assert.equal(listed.code, "tasks.listed");
-    assert.equal(listed.message, "1 tasks");
+    assert.equal(listed.message, "1 task");
     assert.deepEqual(listed.tasks, [{
       type: "task",
       id: 7,

@@ -16,6 +16,7 @@ if _COMMON not in sys.path:
 
 from coreline_common import actions  # noqa: E402
 from coreline_common import presence  # noqa: E402
+from coreline_common import strings  # noqa: E402
 from coreline_common import client  # noqa: E402
 from coreline_common.host import LINK_TYPES, PUBLISH_TEMPLATE, WORK_TEMPLATE  # noqa: E402
 from coreline_common.strings import text  # noqa: E402
@@ -38,6 +39,14 @@ except ImportError:
         from PySide2 import QtCore, QtWidgets
     except ImportError:
         from PySide6 import QtCore, QtWidgets
+
+
+def _qt_locale():
+    """The program's interface language from Qt ("ru_RU"), else the system's (ADR-0121)."""
+    try:
+        return QtCore.QLocale().name() or strings.system_locale()
+    except Exception:
+        return strings.system_locale()
 
 
 def _enum(owner, name, group):
@@ -106,8 +115,10 @@ class CorelinePanel(QtWidgets.QWidget):
     def __init__(self, parent=None):
         QtWidgets.QWidget.__init__(self, parent)
         self.setObjectName("coreline")
-        self.setWindowTitle(text("panel.title"))
         self.client = client.AgentClient()
+        # The account's language, else Houdini's; the panel is built in it (reopen it to switch).
+        actions.choose_language(self.client, _qt_locale())
+        self.setWindowTitle(text("panel.title"))
         # Houdini is reported at start (coreline_startup.py); this keeps the same session, or starts one if that did not run.
         presence.connect("houdini", _houdini_version)
         self.selection = actions.Selection(on_change=presence.task_changed)

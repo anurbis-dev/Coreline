@@ -17,7 +17,7 @@ _COMMON = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__
 if _COMMON not in sys.path:
     sys.path.append(_COMMON)
 
-from coreline_common import actions, presence  # noqa: E402
+from coreline_common import actions, presence, strings  # noqa: E402
 from coreline_common.client import AgentClient  # noqa: E402
 from coreline_common.host import LINK_TYPES, PUBLISH_TEMPLATE, WORK_TEMPLATE  # noqa: E402
 from coreline_common.strings import text  # noqa: E402
@@ -283,11 +283,22 @@ def _designer_version():
     return get() if callable(get) else None
 
 
+def _qt_locale():
+    """Designer's interface language from Qt ("ru_RU"), else the system's (ADR-0121)."""
+    try:
+        QtCore, _QtWidgets = _qt()
+        return QtCore.QLocale().name() or strings.system_locale()
+    except Exception:
+        return strings.system_locale()
+
+
 def initializeSDPlugin():
     """Designer calls this when the plugin loads."""
     global _panel
     import sd
     presence.connect("substance_designer", _designer_version)
+    # The account's language, else Designer's; the panel is built in it (restart the plugin to switch).
+    actions.choose_language(AgentClient(), _qt_locale())
     ui = sd.getContext().getSDApplication().getQtForPythonUIMgr()
     dock = ui.newDockWidget(identifier="coreline.substance_designer", title=text("panel.title"))
     _panel = _Panel(dock)

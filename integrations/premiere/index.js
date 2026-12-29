@@ -5,6 +5,7 @@ import {
   Selection,
   WORK_TEMPLATE,
   activeTask,
+  chooseLanguage,
   corelineState,
   handIn,
   listTasks,
@@ -22,6 +23,15 @@ function uxpRequire(name) {
   const req = typeof require === "function" ? require : globalThis.require;
   if (typeof req !== "function") throw new Error(text("error.api_missing", { what: "require()", app: "Premiere UXP" }));
   return req(name);
+}
+
+/** The host's interface language from UXP ("ru_RU"), or null (ADR-0121). */
+function hostLocale() {
+  try {
+    return uxpRequire("uxp").host.uiLocale || null;
+  } catch {
+    return null;
+  }
 }
 
 /** The host's version from UXP, or null. */
@@ -210,6 +220,9 @@ async function loadTasks() {
 /** Discover the agent again (it may have started since), then reload the task list and the active task. */
 async function refresh() {
   agent = null;
+  // The account's language, else the host's (ADR-0121); the panel is drawn again in it.
+  await chooseLanguage(await connect(), hostLocale());
+  localize(document);
   await loadTasks();
   await showActive();
 }

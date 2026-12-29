@@ -63,7 +63,7 @@ Sight strings, and whether schema display names are translated.
 - **Coreline Deck** has its own small catalog (`apps/deck/src/locales`), now with `ru.json`, and follows the system
   language (Electron's preferred system languages in the main process, `navigator.languages` in the window). Following
   the signed-in account's language there is a follow-up; the agent's panels in integrated software are not translated
-  yet.
+  yet (done in ADR-0121).
 
 ## Consequences
 

@@ -28,7 +28,10 @@
   "pref.publish_template": "Publish template",
   "pref.link_types": "Linked entity types",
   "pref.default_link": "Default linked entity type",
-  "tasks.listed": "{count} tasks",
+  "tasks.listed": {
+    "one": "{count} task",
+    "other": "{count} tasks"
+  },
   "task.using": "Using {task}",
   "task.none": "No active task. Select one in the list and press Use.",
   "coreline.off": "Coreline is switched off for this project in the project configuration.",

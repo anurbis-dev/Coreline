@@ -11,7 +11,7 @@ _COMMON = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__
 if _COMMON not in sys.path:
     sys.path.append(_COMMON)
 
-from coreline_common import actions, presence  # noqa: E402
+from coreline_common import actions, presence, strings  # noqa: E402
 from coreline_common.client import AgentClient  # noqa: E402
 from coreline_common.host import LINK_TYPES, PUBLISH_TEMPLATE, WORK_TEMPLATE  # noqa: E402
 from coreline_common.strings import text  # noqa: E402
@@ -209,7 +209,17 @@ def _on_hand_in(*_args):
         _set_message(kept)
 
 
+def _maya_locale():
+    """Maya's interface language ("ru_RU"), else the system's (ADR-0121)."""
+    try:
+        return cmds.about(uiLanguage=True) or strings.system_locale()
+    except Exception:
+        return strings.system_locale()
+
+
 def _build():
+    # The account's language, else Maya's; the window is built in it (close and reopen it to switch).
+    actions.choose_language(_client(), _maya_locale())
     cmds.window(_WINDOW, title=text("panel.title"), widthHeight=(420, 520))
     cmds.columnLayout(adjustableColumn=True, columnOffset=("both", 8), rowSpacing=6)
     _ui["active"] = cmds.text(label="", align="left", font="boldLabelFont")

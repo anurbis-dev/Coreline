@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { chmod, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { PathError } from "@coreline/shared";
+import { PathError, uiLanguageOf, type UiLanguage } from "@coreline/shared";
 import { CONFIG_DIR, envPair, latestWorkFile, makeFolders, nextWorkFile, publishFile, TargetExistsError, type ApiCall } from "@coreline/shared/node";
 import type { AgentCache, CachedRecord } from "./cache.ts";
 import { currentOs } from "@coreline/shared/node";
@@ -57,6 +57,9 @@ function panelMeta(doc: SchemaDocument, type: string): { key: string; fields: Pa
 export const TOKEN_HEADER = "x-coreline-agent-token";
 /** Sent by plugins installed before the rename (ADR-0035); accepted for one transition period. */
 export const LEGACY_TOKEN_HEADER = "x-cuetrack-agent-token";
+
+/** How long GET /language trusts the account language it read from the server (ADR-0121). */
+export const LANGUAGE_TTL_MS = 30_000;
 
 /** Version of this agent, from its package.json. The window reuses a running agent only of its own version. */
 export const AGENT_VERSION = (JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }).version;
@@ -244,8 +247,13 @@ export function startLocalApi(opts: {
   const programs = new ProgramRegistry({ ...(opts.now ? { now: opts.now } : {}), onChange: (change) => emit("programs", change) });
   // Only a path: the config folder is moved by the entry point (main.ts), not by a library call.
   const contextPath = opts.contextPath ?? join(homedir(), CONFIG_DIR, "context.json");
-  let schemaDoc: SchemaDocument | null = null;
+  /** GET /api/schema per asked language ("" = the server's choice for this key), until a schema event (ADR-0121). */
+  const schemaDocs = new Map<string, SchemaDocument>();
   let schemaGeneration = 0;
+  /** The account's interface language from GET /api/auth/me (ADR-0121): kept for LANGUAGE_TTL_MS, and while offline. */
+  let accountLanguage: { language: UiLanguage | null; at: number } | null = null;
+  let languageAsk: Promise<UiLanguage | null> | null = null;
+  const clock = opts.now ?? Date.now;
   /**
    * Tasks the web opened that no view of the agent holds (ADR-0050). Kept in memory only, read fresh from the server on
    * every command, and dropped on a schema event: sync does not follow them, so they never go into the cache.
@@ -260,7 +268,7 @@ export function startLocalApi(opts: {
   };
   const dropSchema = opts.sync.whenSchema(() => {
     extra.clear();
-    schemaDoc = null;
+    schemaDocs.clear();
     schemaGeneration++;
   });
   // A project's pipeline configuration changed (ADR-0052): its software is read again on the next ask, and Deck's
@@ -322,9 +330,18 @@ export function startLocalApi(opts: {
     if (req.method === "POST" && path[0] === "update" && path.length === 1) return update(req, reply);
     if (req.method === "POST" && path.length === 1 && (path[0] === "folders" || path[0] === "workfile" || path[0] === "publish")) return onDisk(path[0], req, reply);
     if (req.method === "GET" && path[0] === "meta" && path.length === 2) {
-      return void meta(decodeURIComponent(path[1]!)).then(
+      const asked = new URL(req.url ?? "/", "http://127.0.0.1").searchParams.get("language");
+      const language = asked === null || asked === "" ? null : uiLanguageOf(asked);
+      if (asked && !language) return reply(400, { error: "unknown language" });
+      return void meta(decodeURIComponent(path[1]!), language).then(
         (r) => reply(r.status, r.body),
         (e) => (e instanceof ServerError ? reply(e.status, e.body) : reply(500, { error: (e as Error).message })),
+      );
+    }
+    if (req.method === "GET" && path[0] === "language" && path.length === 1) {
+      return void languageOfAccount().then(
+        (language) => reply(200, { language }),
+        (e) => (e instanceof ServerError ? reply(e.status, e.body) : reply(503, { error: `the server is not reachable: ${(e as Error).message}` })),
       );
     }
     if ((req.method === "GET" || req.method === "PUT") && path[0] === "context" && path.length === 1) return contextRoute(req, reply);
@@ -433,20 +450,51 @@ export function startLocalApi(opts: {
     });
   }
 
-  /** Panel fields for one entity type, from the permission-filtered schema, cached until a schema event. */
-  async function meta(type: string): Promise<{ status: number; body: unknown }> {
+  /**
+   * Panel fields for one entity type, from the permission-filtered schema, cached until a schema event. With a language,
+   * names are in that language (ADR-0119, ADR-0121); without, the server resolves the account's.
+   */
+  async function meta(type: string, language: UiLanguage | null): Promise<{ status: number; body: unknown }> {
     if (!opts.call) return { status: 503, body: { error: "the agent has no server connection configured" } };
-    let doc = schemaDoc;
+    const key = language ?? "";
+    let doc = schemaDocs.get(key);
     if (!doc) {
       const generation = schemaGeneration;
-      const fetched = (await opts.call("GET", "/api/schema")) as SchemaDocument;
+      const fetched = (await opts.call("GET", language ? `/api/schema?language=${language}` : "/api/schema")) as SchemaDocument;
       // A schema event during this fetch dropped the cache. Do not put the pre-event body back.
-      if (schemaGeneration === generation) schemaDoc = fetched;
+      if (schemaGeneration === generation) schemaDocs.set(key, fetched);
       doc = fetched;
     }
     const panel = panelMeta(doc, type);
     if (!panel) return { status: 404, body: { error: "unknown type" } };
     return { status: 200, body: panel };
+  }
+
+  /**
+   * The signed-in account's interface language (`users.language`, null: none chosen), for the panels in integrated
+   * software (ADR-0121). Read from the server at most every LANGUAGE_TTL_MS; when the server cannot be reached, the
+   * last answer is kept. One request at a time.
+   */
+  async function languageOfAccount(): Promise<UiLanguage | null> {
+    if (accountLanguage && clock() - accountLanguage.at < LANGUAGE_TTL_MS) return accountLanguage.language;
+    if (!opts.call) {
+      if (accountLanguage) return accountLanguage.language;
+      throw new ServerError(503, { error: "the agent has no server connection configured" });
+    }
+    languageAsk ??= (async () => {
+      try {
+        const me = (await opts.call!("GET", "/api/auth/me")) as { user?: { language?: unknown } } | null;
+        const language = uiLanguageOf(me?.user?.language);
+        accountLanguage = { language, at: clock() };
+        return language;
+      } catch (e) {
+        if (accountLanguage) return accountLanguage.language;
+        throw e;
+      } finally {
+        languageAsk = null;
+      }
+    })();
+    return languageAsk;
   }
 
   /**

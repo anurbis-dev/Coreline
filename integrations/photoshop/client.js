@@ -312,8 +312,15 @@ export class AgentClient {
     });
   }
 
-  meta(entityType) {
-    return this._json("GET", `/meta/${encodeURIComponent(String(entityType))}`);
+  /** Panel fields for one entity type, with names in `language` when given (ADR-0121). */
+  meta(entityType, language) {
+    const query = language ? `?language=${encodeURIComponent(String(language))}` : "";
+    return this._json("GET", `/meta/${encodeURIComponent(String(entityType))}${query}`);
+  }
+
+  /** The Coreline account's interface language: { language: "en" | "ru" | null } (ADR-0121). */
+  language() {
+    return this._json("GET", "/language");
   }
 
   context() {

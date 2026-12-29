@@ -11,12 +11,14 @@ English, or the agent's own error text. `list_tasks` also returns `tasks`
 ({type, id, version, name, status, due}). `status_choices` also returns
 `field` (the status field's key) and `statuses` ({key, label, color}).
 `active_task` returns what a panel shows about the task its actions use.
+`choose_language` sets the language of every message (ADR-0121).
 """
 
 import os
 
 from . import host as _host
 from .client import AgentError, context_task
+from . import strings as _strings
 from .strings import text
 
 
@@ -79,6 +81,23 @@ class Selection:
         self._picked = True
         self._changed()
         return task
+
+
+def choose_language(client, host_locale=None):
+    """Set the panel language: the Coreline account's (GET /language), else `host_locale`, else English.
+
+    An agent that is not reachable, or too old to answer /language, counts as an
+    account without a language. Returns the language now in use.
+    """
+    account = None
+    try:
+        data = client.language()
+        if isinstance(data, dict):
+            account = data.get("language")
+    except Exception:
+        # Any failure (unreachable, too old, a malformed answer) leaves the host's language.
+        pass
+    return _strings.set_language(_strings.resolve(account, host_locale))
 
 
 def _task(client, selection):
@@ -296,7 +315,8 @@ def status_choices(client, entity_type):
     hand_in writes. The list is not filtered again.
     """
     try:
-        meta = client.meta(entity_type)
+        # Status labels in the language the panel shows, resolved by the server (ADR-0119, ADR-0121).
+        meta = client.meta(entity_type, _strings.language())
     except AgentError as e:
         return _failed(e, field=None, statuses=[])
     fields = meta.get("fields") if isinstance(meta.get("fields"), list) else []
