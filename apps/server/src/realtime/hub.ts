@@ -288,7 +288,8 @@ export class RealtimeHub {
         if (this.deckMessage(conn, deckSocket, raw)) return;
         this.serialize(() => this.onMessage(conn, raw)).catch((e: unknown) => send(conn, { t: "error", message: (e as Error).message }));
       });
-      send(conn, { t: "hello", seq: this.lastSeq, head: journalHead, schemaVersion: schema.version, unread });
+      // The account's own language choice (ADR-0120), so Deck and its agent follow it; null: the device's.
+      send(conn, { t: "hello", seq: this.lastSeq, head: journalHead, schemaVersion: schema.version, unread, language: authenticated.user.language });
       send(conn, { t: "decks", decks: this.decks.list(authenticated.user.id) });
     });
   }
@@ -1081,7 +1082,10 @@ export class RealtimeHub {
     }
   }
 
-  /** Closes sockets whose session ended and refreshes the user record of the others. */
+  /**
+   * Closes sockets whose session ended and refreshes the user record of the others. A socket whose account language
+   * changed reads the schema in the new language from now on and hears `{ t: "language" }` (ADR-0120).
+   */
   private async recheckSessions(): Promise<void> {
     for (const conn of [...this.conns]) {
       const a = await this.deps.auth.authenticate(conn.token);
@@ -1089,7 +1093,16 @@ export class RealtimeHub {
         conn.ws.close(CLOSE_SESSION_ENDED, "session ended");
         this.conns.delete(conn);
       } else {
+        const was = conn.user.language;
         conn.user = a.user;
+        if (was === a.user.language) continue;
+        try {
+          conn.access = await this.deps.perms.accessFor(conn.user, localizeSchema(await this.deps.schemas.get(), readerLanguage(conn.user.language, conn.acceptLanguage)));
+          if (this.conns.has(conn)) send(conn, { t: "language", language: a.user.language });
+        } catch (e) {
+          // Keep the old names for this socket; the session checks of the other sockets must still run.
+          console.error("realtime: language refresh", e);
+        }
       }
     }
   }

@@ -20,7 +20,8 @@ import { createTestDb, skipWithoutDb, type TestDb } from "../../server/src/db/te
 import { AgentCache } from "./cache.ts";
 import { Sync } from "./sync.ts";
 import type { ApiCall } from "@coreline/shared/node";
-import { defaultViews, LANGUAGE_TTL_MS, LEGACY_TOKEN_HEADER, serverCaller, ServerError, startLocalApi, TOKEN_HEADER } from "./local-api.ts";
+import { WebSocketServer } from "ws";
+import { acceptLanguageHeader, defaultViews, LANGUAGE_TTL_MS, LEGACY_TOKEN_HEADER, serverCaller, ServerError, startLocalApi, TOKEN_HEADER } from "./local-api.ts";
 import { PipelineService } from "../../server/src/pipeline/pipeline.ts";
 import { keyIdentity, userDataDir, userIdentity } from "./data-dir.ts";
 
@@ -563,6 +564,7 @@ describe("agent panel routes", () => {
         };
       },
       whenPipeline: () => () => {},
+      whenLanguage: () => () => {},
     } as unknown as Sync;
     const stale = { entityTypes: [{ key: "task", fields: [{ key: "name", label: "Name", type: "text" }] }] };
     const fresh = {
@@ -840,6 +842,85 @@ describe("agent ownership and server answers (ADR-0033)", () => {
       cache.close();
       denied.srv.close();
       busy.srv.close();
+    }
+  });
+});
+
+describe("the account language (ADR-0120)", () => {
+  test("Accept-Language keeps only language tags", () => {
+    assert.equal(acceptLanguageHeader("ru-RU, en-US"), "ru-RU,en-US");
+    assert.equal(acceptLanguageHeader("ru\r\nX-Evil: 1,en"), "en");
+    assert.equal(acceptLanguageHeader(""), null);
+    assert.equal(acceptLanguageHeader(undefined), null);
+  });
+
+  test("sync sends the system languages, follows the account language, and the schema copy and Deck hear a change", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "agent-language-"));
+    const cache = new AgentCache(join(dir, "cache.sqlite"));
+    const wss = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+    await new Promise((r) => wss.once("listening", r));
+    const headers: Array<string | undefined> = [];
+    let socket: import("ws").WebSocket | null = null;
+    wss.on("connection", (ws, req) => {
+      headers.push(req.headers["accept-language"]);
+      socket = ws;
+      ws.send(JSON.stringify({ t: "hello", seq: 0, language: null }));
+    });
+    const sync = new Sync({ server: `http://127.0.0.1:${(wss.address() as AddressInfo).port}`, token: "key", acceptLanguage: "ru-RU,en-US", views: [], cache });
+    const heard: Array<string | null> = [];
+    sync.whenLanguage((language) => heard.push(language));
+    const names = ["Shot", "Шот"];
+    let schemaGets = 0;
+    const call: ApiCall = async () => ({ entityTypes: [{ key: "shot", label: names[Math.min(schemaGets++, 1)], fields: [] }] });
+    const api = await startLocalApi({ cache, sync, port: 0, token: "local-test-token", call, contextPath: join(dir, "context.json") });
+    const base = `http://127.0.0.1:${(api.server.address() as AddressInfo).port}`;
+    const auth = { [TOKEN_HEADER]: "local-test-token" };
+    const status = async () => (await (await fetch(`${base}/status`, { headers: auth })).json()) as { language?: string | null };
+    const until = async (check: () => boolean | Promise<boolean>) => {
+      for (let i = 0; i < 100 && !(await check()); i++) await new Promise((r) => setTimeout(r, 20));
+    };
+    const events = await fetch(`${base}/events`, { headers: auth });
+    const reader = events.body!.getReader();
+    let streamed = "";
+    void (async () => {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) return;
+        streamed += new TextDecoder().decode(value);
+      }
+    })().catch(() => {});
+    try {
+      assert.equal("language" in (await status()), false, "unknown before hello");
+      sync.start();
+      await until(async () => "language" in (await status()));
+      assert.equal((await status()).language, null);
+      assert.equal(headers[0], "ru-RU,en-US");
+      assert.deepEqual(await (await fetch(`${base}/meta/shot`, { headers: auth })).json(), { key: "shot", label: "Shot", fields: [] });
+      assert.deepEqual(heard, [], "the first hello is no change");
+      const language = async () => ((await (await fetch(`${base}/language`, { headers: auth })).json()) as { language: string | null }).language;
+      assert.equal(await language(), null, "from the socket's hello (ADR-0121)");
+
+      socket!.send(JSON.stringify({ t: "language", language: "ru" }));
+      await until(() => heard.length > 0);
+      assert.deepEqual(heard, ["ru"]);
+      assert.equal((await status()).language, "ru");
+      await until(() => streamed.includes("event: schema"));
+      assert.match(streamed, /event: schema\ndata: \{"language":"ru"\}/);
+      assert.equal(((await (await fetch(`${base}/meta/shot`, { headers: auth })).json()) as { label: string }).label, "Шот", "the schema copy was dropped");
+      assert.equal(await language(), "ru", "pushed by the socket, no server read");
+      assert.equal(schemaGets, 2);
+
+      // A reconnect whose hello says the same language changes nothing.
+      socket!.send(JSON.stringify({ t: "language", language: "ru" }));
+      await new Promise((r) => setTimeout(r, 50));
+      assert.deepEqual(heard, ["ru"]);
+    } finally {
+      await reader.cancel().catch(() => {});
+      await sync.stop();
+      await api.close();
+      cache.close();
+      for (const c of wss.clients) c.terminate();
+      wss.close();
     }
   });
 });

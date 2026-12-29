@@ -98,7 +98,30 @@ export async function api(server, token, method, path, body) {
  * @param {string} apiKey
  */
 export async function whoami(server, apiKey) {
-  return /** @type {{ user: { id: number, login: string, name: string } }} */ (await api(server, apiKey, "GET", "/api/auth/me"));
+  return /** @type {{ user: { id: number, login: string, name: string, language?: unknown } }} */ (await api(server, apiKey, "GET", "/api/auth/me"));
+}
+
+/**
+ * The account's own language choice as the server sends it (ADR-0115, ADR-0120): a short lowercase code, or null for
+ * "follow this computer". Anything else counts as no choice.
+ * @param {unknown} value
+ * @returns {string | null}
+ */
+export function accountLanguage(value) {
+  return typeof value === "string" && /^[a-z]{2,3}$/.test(value) ? value : null;
+}
+
+/**
+ * Stores the account language with the signed-in user in agent.json (ADR-0120), so the next start is in that language
+ * before the server answers. Only `user.language` changes: the agent keeps its token.
+ * @param {string} path
+ * @param {string | null} language
+ */
+export async function writeUserLanguage(path, language) {
+  const cfg = await readConfig(path);
+  if (!cfg?.user || typeof cfg.user !== "object") return;
+  if ((cfg.user.language ?? null) === language) return;
+  await writeConfig(path, { ...cfg, user: { ...cfg.user, language } });
 }
 
 /**
@@ -123,7 +146,7 @@ export async function myProjects(server, apiKey) {
  */
 export async function openSession(serverInput, login, password, previous = null, code = "") {
   const server = normalizeServer(serverInput);
-  /** @typedef {{ token: string, user: { id: number, login: string, name: string }, passwordChangeRequired?: boolean, twoFactorSetupRequired?: boolean }} Session */
+  /** @typedef {{ token: string, user: { id: number, login: string, name: string, language?: unknown }, passwordChangeRequired?: boolean, twoFactorSetupRequired?: boolean }} Session */
   const answer = /** @type {Session | { twoFactorRequired: true, challenge: string }} */ (
     await api(server, null, "POST", "/api/auth/login", { login, password, returnToken: true })
   );
@@ -218,7 +241,7 @@ export async function localSignInLogin(serverInput) {
  */
 export async function openLocalSession(serverInput, previous = null) {
   const server = normalizeServer(serverInput);
-  const session = /** @type {{ token: string, user: { id: number, login: string, name: string } }} */ (
+  const session = /** @type {{ token: string, user: { id: number, login: string, name: string, language?: unknown } }} */ (
     await api(server, null, "POST", "/api/auth/local", { returnToken: true })
   );
   return keyForSession(server, session, previous);
@@ -258,7 +281,7 @@ export const SIGN_IN_TIMEOUT = "sign_in_timeout";
  * @param {string} serverInput
  * @param {string} provider
  * @param {{ openUrl: (url: string) => unknown, hostName?: string, signal?: AbortSignal, timeoutMs?: number }} options
- * @returns {Promise<{ token: string, user: { id: number, login: string, name: string } }>}
+ * @returns {Promise<{ token: string, user: { id: number, login: string, name: string, language?: unknown } }>}
  */
 export async function providerSignIn(serverInput, provider, options) {
   const server = normalizeServer(serverInput);
@@ -269,9 +292,9 @@ export async function providerSignIn(serverInput, provider, options) {
   const done = (error) => `${server}/app-signed-in?${new URLSearchParams({ app: "deck", ...(error ? { error } : {}) })}`;
   let redirect = "";
   let busy = false;
-  /** @type {(value: { token: string, user: { id: number, login: string, name: string } } | Error) => void} */
+  /** @type {(value: { token: string, user: { id: number, login: string, name: string, language?: unknown } } | Error) => void} */
   let finish = () => {};
-  /** @type {Promise<{ token: string, user: { id: number, login: string, name: string } } | Error>} */
+  /** @type {Promise<{ token: string, user: { id: number, login: string, name: string, language?: unknown } } | Error>} */
   const result = new Promise((resolve) => (finish = resolve));
   const listener = createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
@@ -341,7 +364,7 @@ export async function providerSignIn(serverInput, provider, options) {
 /**
  * Turns a session from a provider sign-in into Deck's API key, like a password sign-in (ADR-0117).
  * @param {string} serverInput
- * @param {{ token: string, user: { id: number, login: string, name: string } }} session
+ * @param {{ token: string, user: { id: number, login: string, name: string, language?: unknown } }} session
  * @param {{ server?: string, apiKey?: string, apiKeyId?: number | null, user?: { id: number } } | null} [previous]
  */
 export async function openProviderSession(serverInput, session, previous = null) {
@@ -352,7 +375,7 @@ export async function openProviderSession(serverInput, session, previous = null)
  * Turns a fresh session into Deck's API key: the stored key when it still belongs to this user on this server, else a
  * new one (the old one revoked). The session itself is closed afterwards.
  * @param {string} server
- * @param {{ token: string, user: { id: number, login: string, name: string } }} session
+ * @param {{ token: string, user: { id: number, login: string, name: string, language?: unknown } }} session
  * @param {{ server?: string, apiKey?: string, apiKeyId?: number | null, user?: { id: number } } | null} previous
  */
 async function keyForSession(server, session, previous) {
@@ -394,7 +417,7 @@ async function keyForSession(server, session, previous) {
     server,
     apiKey,
     apiKeyId,
-    user: { id: session.user.id, login: session.user.login, name: session.user.name },
+    user: { id: session.user.id, login: session.user.login, name: session.user.name, language: accountLanguage(session.user.language) },
   };
 }
 
@@ -506,7 +529,7 @@ export async function removeExplicitCache(configPath, cachePath) {
  * written so the agent trusts the stored `user` for that key offline. Every session gets a new local token
  * (ADR-0033): an agent left over from an earlier session can then neither be reused nor reached with it.
  * @param {string} path
- * @param {{ server: string, apiKey: string, apiKeyId: number, user: { id: number, login: string, name: string } }} session
+ * @param {{ server: string, apiKey: string, apiKeyId: number, user: { id: number, login: string, name: string, language?: string | null } }} session
  */
 export async function writeSession(path, session) {
   const { apiKey: _plain, ...existing } = (await readConfig(path)) ?? {};

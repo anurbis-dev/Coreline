@@ -1,14 +1,33 @@
-// Deck's window (ADR-0047, ADR-0049). Talks only to the preload bridge. Strings come from locales/en.json (ru.json on a Russian system).
+// Deck's window (ADR-0047, ADR-0049). Talks only to the preload bridge. Strings come from locales/en.json, or ru.json for
+// a Russian account or, with no account language, a Russian system (ADR-0120).
 // Sections: the project picker, the chosen project's software as a grid (installed and allowed here, plugins, live
 // connection state), connected programs (live), and start with the system (ADR-0052).
 // The window is destroyed when closed, so every open starts here from the main process's state.
 
-import { createTranslator, messagesFor } from "./i18n.js";
+import { createTranslator, languageFor, messagesFor, preferredLanguages } from "./i18n.js";
 import en from "../locales/en.json" with { type: "json" };
 import ru from "../locales/ru.json" with { type: "json" };
 
-// Electron sets navigator.languages from the system, like the main process's catalog (ADR-0115).
-const t = createTranslator(messagesFor(navigator.languages, { en, ru }));
+const catalogs = { en, ru };
+// Electron sets navigator.languages from the system, like the main process's catalog (ADR-0115). The account language
+// replaces it as soon as the state says one (ADR-0120).
+let language = languageFor(navigator.languages, catalogs);
+let t = createTranslator(messagesFor(navigator.languages, catalogs));
+document.documentElement.lang = language;
+
+/**
+ * Switches the window's strings to the account language (null: the system's). True when the language changed.
+ * @param {string | null | undefined} account
+ */
+function followAccountLanguage(account) {
+  const preferred = preferredLanguages(account, navigator.languages);
+  const next = languageFor(preferred, catalogs);
+  if (next === language) return false;
+  language = next;
+  t = createTranslator(messagesFor(preferred, catalogs));
+  document.documentElement.lang = language;
+  return true;
+}
 
 /** @typedef {{ id: number, display: string | null }} Project */
 /** @typedef {{ version: string | null, path: string, allowed: boolean }} Install */
@@ -16,9 +35,9 @@ const t = createTranslator(messagesFor(navigator.languages, { en, ru }));
 /** @typedef {{ status: "installing" | "installed" | "failed" | "manual" | "unsupported", version: string | null, message: string | null }} Panel */
 /** @typedef {{ status: "installed" | "failed" | "manual" | "unsupported" | "timeout", version: string | null, message: string | null }} LaunchPanel */
 /** @typedef {{ key: string, label: string, versions: string[], args: string[], env: Record<string, string>, installed: Install[], configured: boolean, available: boolean, plugins?: Plugin[], panel?: Panel }} Software */
-/** @typedef {{ id: string, program: string, version: string | null, project: number | null, task: { type: string, id: number } | null }} Program */
-/** @typedef {{ id: number, login: string, name: string }} User */
-/** @typedef {{ ok: true, signedIn: boolean, offline: boolean, status: "signedOut" | "connecting" | "online" | "offline", server: string, user: User | null, task: { type: string, id: number, name: string } | null, keyNotice?: boolean, update?: Update }} State */
+/** @typedef {{ id: string, program: string, version: string | null, project: number | null, task: { type: string, id: number, label?: string } | null }} Program task.label: the type's name in the account language (ADR-0120) */
+/** @typedef {{ id: number, login: string, name: string, language?: string | null }} User */
+/** @typedef {{ ok: true, signedIn: boolean, offline: boolean, status: "signedOut" | "connecting" | "online" | "offline", server: string, user: User | null, task: { type: string, id: number, name: string } | null, language?: string | null, keyNotice?: boolean, update?: Update }} State */
 /** @typedef {{ status: string, mode?: string, version: string | null, percent?: number | null, minimum: string | null, required: boolean, downloadPage: string | null, error?: string | null, gate?: "open" | "checking" | "updating" | "blocked" }} Update */
 /** @typedef {State | { ok: false, code: string, message: string }} StateResult */
 /** @typedef {{ ok: false, code: string, message: string }} Failure */
@@ -349,7 +368,7 @@ function programItem(program) {
   /** @type {string[]} */
   const details = [];
   if (program.project !== null) details.push(t("programs.project", { name: projectNames.get(program.project) ?? `#${program.project}` }));
-  if (program.task) details.push(t("programs.task", { type: program.task.type, id: program.task.id }));
+  if (program.task) details.push(t("programs.task", { type: program.task.label ?? program.task.type, id: program.task.id }));
   return h("li", { class: "program" }, [
     h("span", { class: "program-name" }, [program.version ? `${name} ${program.version}` : name]),
     h("span", { class: "muted small" }, [details.length ? details.join(" · ") : t("programs.noProject")]),
@@ -696,6 +715,11 @@ function gateView(u) {
 
 /** @param {State} state */
 function show(state) {
+  // A new account language redraws the whole view in it (ADR-0120); what the view holds comes back from state.
+  if (followAccountLanguage(state.language ?? null)) {
+    current = null;
+    renderPrograms();
+  }
   const gate = state.update?.gate;
   if (gate && gate !== "open") {
     // The next state after the gate opens draws the whole view again.

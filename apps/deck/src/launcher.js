@@ -4,6 +4,7 @@
 
 import { EventEmitter } from "node:events";
 import {
+  accountLanguage,
   ApiError,
   forgetLocalData,
   forgetSession,
@@ -20,6 +21,7 @@ import {
   whoami,
   writeConfig,
   writeSession,
+  writeUserLanguage,
 } from "./account.js";
 import { AgentProcess, agentCall, shutdownDetached } from "./agent-process.js";
 import { migrateKey } from "./key-store.js";
@@ -29,7 +31,8 @@ import { ProgramsFeed } from "./programs.js";
 export const DEFAULT_PORT = 7801;
 
 /**
- * @typedef {{ id: number, login: string, name: string }} User
+ * @typedef {{ id: number, login: string, name: string, language: string | null }} User language: the account's own choice
+ *   (ADR-0120), null to follow this computer
  * @typedef {{ server: string, apiKey: string, apiKeyId: number | null, user: User }} Session
  * @typedef {import("./agent-process.js").Running} Running
  * @typedef {{ ok: false, code: string, message: string }} Failure
@@ -55,7 +58,7 @@ const notSignedIn = () => new ApiError(401, "unauthorized", "not signed in");
  */
 function storedUser(user) {
   if (!user || !Number.isInteger(user.id) || typeof user.login !== "string") return null;
-  return { id: user.id, login: user.login, name: typeof user.name === "string" ? user.name : user.login };
+  return { id: user.id, login: user.login, name: typeof user.name === "string" ? user.name : user.login, language: accountLanguage(user.language) };
 }
 
 /** How long Deck says "Connecting" before "Offline" while nothing has shown the server to be unreachable. */
@@ -109,6 +112,10 @@ export class Launcher extends EventEmitter {
     this.connectTimer = null;
     /** @type {ActiveTask | null} */
     this.task = null;
+    /** Entity type names by key, in the account language (ADR-0120), as the agent's schema copy has them. @type {Map<string, string>} */
+    this.typeNameCache = new Map();
+    /** Bumped when the names may be stale, so a read that started before does not store old ones. */
+    this.typeNameGeneration = 0;
     /** Sign-in, sign-out, and agent starts run one at a time, so two of them never start or stop the agent together. */
     /** @type {Promise<unknown>} */
     this.queue = Promise.resolve();
@@ -186,7 +193,29 @@ export class Launcher extends EventEmitter {
       server: this.session?.server ?? "",
       user: this.session?.user ?? null,
       task: this.session ? this.task : null,
+      // The account's language choice (ADR-0120); null: Deck follows the system.
+      language: this.session?.user.language ?? null,
     };
+  }
+
+  /**
+   * The account language as the server said it last (ADR-0120): kept on the session and in agent.json, so the next start
+   * is in that language before the server answers. Emits `change` when it differs.
+   * @param {Session} session the session it was read for; a sign-out or another sign-in meanwhile keeps theirs
+   * @param {unknown} value
+   */
+  async noteLanguage(session, value) {
+    const language = accountLanguage(value);
+    if (this.session !== session || session.user.language === language) return;
+    // In place: other calls in flight compare the session by identity.
+    session.user = { ...session.user, language };
+    this.forgetTypeNames();
+    try {
+      await writeUserLanguage(this.opts.configPath, language);
+    } catch {
+      // Kept for this run; the next start reads it from the server again.
+    }
+    this.emit("change");
   }
 
   /**
@@ -212,7 +241,10 @@ export class Launcher extends EventEmitter {
     try {
       const me = await whoami(session.server, session.apiKey);
       this.offline = false;
-      if (this.session === session) this.session = { ...session, user: { id: me.user.id, login: me.user.login, name: me.user.name } };
+      if (this.session === session) {
+        this.session = { ...session, user: { id: me.user.id, login: me.user.login, name: me.user.name, language: session.user.language } };
+        await this.noteLanguage(this.session, me.user.language);
+      }
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) {
         // The key was revoked elsewhere. Nobody is signed in, and no agent goes on serving that user's copy.
@@ -348,7 +380,7 @@ export class Launcher extends EventEmitter {
     this.providerWait?.abort();
     const wait = new AbortController();
     this.providerWait = wait;
-    /** @type {{ token: string, user: User }} */
+    /** @type {{ token: string, user: { id: number, login: string, name: string, language?: unknown } }} */
     let session;
     try {
       session = await providerSignIn(server, provider, { openUrl: this.opts.openUrl, ...(this.opts.hostName ? { hostName: this.opts.hostName } : {}), signal: wait.signal });
@@ -499,10 +531,13 @@ export class Launcher extends EventEmitter {
     let connected = false;
     /** @type {ActiveTask | null} */
     let task = null;
-    if (agent && this.session) {
+    const session = this.session;
+    if (agent && session) {
       try {
-        const status = /** @type {{ connected?: unknown }} */ (await agentCall(agent.base, agent.token, "GET", "/status"));
+        const status = /** @type {{ connected?: unknown, language?: unknown }} */ (await agentCall(agent.base, agent.token, "GET", "/status"));
         connected = status?.connected === true;
+        // The agent hears the account language from the server's socket (ADR-0120); absent until it connected once.
+        if (status && "language" in status) await this.noteLanguage(session, status.language);
         const context = /** @type {{ type?: unknown, id?: unknown }} */ (await agentCall(agent.base, agent.token, "GET", "/context"));
         if (typeof context?.type === "string" && Number.isInteger(context.id)) {
           const id = /** @type {number} */ (context.id);
@@ -525,16 +560,67 @@ export class Launcher extends EventEmitter {
     return { connected, task };
   }
 
+  /** The schema or the account language changed (ADR-0120): type names are read again on the next ask. */
+  forgetTypeNames() {
+    this.typeNameCache.clear();
+    this.typeNameGeneration++;
+  }
+
+  /**
+   * The names of entity types in the account language (ADR-0120), resolved by the server for the agent's account and
+   * read from the agent's `GET /meta/<type>`; a type the agent cannot name is left out, and the window shows its key.
+   * @param {readonly string[]} types
+   * @returns {Promise<Record<string, string>>}
+   */
+  async typeNames(types) {
+    /** @type {Record<string, string>} */
+    const names = {};
+    const agent = this.agent.running;
+    if (!agent || !this.session) return names;
+    const generation = this.typeNameGeneration;
+    await Promise.all(
+      [...new Set(types)].map(async (type) => {
+        const known = this.typeNameCache.get(type);
+        if (known !== undefined) {
+          names[type] = known;
+          return;
+        }
+        try {
+          const meta = /** @type {{ label?: unknown }} */ (await agentCall(agent.base, agent.token, "GET", `/meta/${encodeURIComponent(type)}`));
+          if (typeof meta?.label !== "string" || !meta.label) return;
+          names[type] = meta.label;
+          if (generation === this.typeNameGeneration) this.typeNameCache.set(type, meta.label);
+        } catch {
+          // Offline, or a type this account cannot read: the key stands in, and the next list asks again.
+        }
+      }),
+    );
+    return names;
+  }
+
   /**
    * Follows the connected programs of the running agent, for the window. Null while no agent runs.
    * @param {(list: import("./programs.js").Program[]) => void} onList
    * @param {() => void} [onEnd]
    * @param {(project: number | null) => void} [onSoftware] a project's configuration changed (ADR-0052)
+   * @param {() => void} [onSchema] the agent dropped its schema copy: a schema change or a new account language (ADR-0120)
    */
-  programs(onList, onEnd, onSoftware) {
+  programs(onList, onEnd, onSoftware, onSchema) {
     const agent = this.agent.running;
     if (!agent) return null;
-    return new ProgramsFeed({ base: agent.base, token: agent.token, onList, ...(onEnd ? { onEnd } : {}), ...(onSoftware ? { onSoftware } : {}) });
+    return new ProgramsFeed({
+      base: agent.base,
+      token: agent.token,
+      onList,
+      ...(onEnd ? { onEnd } : {}),
+      ...(onSoftware ? { onSoftware } : {}),
+      onSchema: () => {
+        this.forgetTypeNames();
+        // The account language may have changed: read it now rather than at the next poll.
+        void this.poll();
+        onSchema?.();
+      },
+    });
   }
 
   /** Who is signed in where, as a key for per-user settings such as the last project; null when signed out. */

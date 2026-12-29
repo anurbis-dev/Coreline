@@ -28,8 +28,8 @@ same language.
      Python host through `coreline_common.strings` and by UXP through `strings.js`. Works offline, one format, one test.
 2. **Where the account language comes from.**
    - The agent's `GET /status`: it is called often, and a status answer must not wait for the server.
-   - **A new local `GET /language`** that the agent answers from `GET /api/auth/me` (`user.language`), cached for
-     30 seconds and kept when the server is unreachable.
+   - **A new local `GET /language`** that the agent answers from the sync socket's account language (ADR-0120),
+     falling back to `GET /api/auth/me` before the socket has said it.
 3. **Fallback when the account has no language** (the web follows the browser there). **The host program's language**:
    Blender's UI locale, Maya's `about -uiLanguage`, Qt's default locale (Houdini, Painter, Designer), UXP's
    `host.uiLocale`; else the operating system's locale; else English.
@@ -55,7 +55,11 @@ same language.
   language. Labels are drawn with `translate=False`, so Blender's own dictionary never re-translates them. The Qt and
   Maya panels choose when the panel is built (reopen the panel to switch, like the web's one reload). UXP panels choose
   on every Refresh and re-run `localize(document)`.
-- **Agent.** `GET /language` → `{ language: "en" | "ru" | null }`; `GET /meta/:type?language=xx` accepts only
+- **Agent.** `GET /language` → `{ language: "en" | "ru" | null }`. One source with ADR-0120: the language the sync
+  socket's `hello` and `language` messages carry (`Sync.language`, pushed by the server on every change, no request).
+  Only before the first `hello` (offline start, older server) does the agent read `GET /api/auth/me`, at most every
+  30 s, keeping the last answer while offline. A language change drops only the schema copy read without a language
+  (copies asked for one language stay valid) and is announced as `event: schema` on `/events`. `GET /meta/:type?language=xx` accepts only
   `UI_LANGUAGES` (400 otherwise). No new server capability, so no new CLI command (the account language already has
   `coreline me language`).
 
