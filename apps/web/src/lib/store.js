@@ -4,6 +4,8 @@
 // cache epoch; anything else clears it. Reads on a page open are one transaction; writes wait for an idle moment.
 // Without IndexedDB, or after any IndexedDB error, every method does nothing and the client works as before.
 
+import { currentLanguage } from "../i18n/index.js";
+
 /**
  * @typedef {import("./live-view.js").RecordData} RecordData
  * @typedef {{ ids: number[], seq: number, records: RecordData[], columns: [number, Record<string, any>][], types?: string[] | null }} StoredView
@@ -44,7 +46,8 @@ const MAX_PAGES = 60;
 export const COLUMNS_MAX_AGE = 3 * 3600_000;
 /** Documents every page may need: read with every page open. */
 // The top bar's project list and studio UI settings are on every page too.
-const ALWAYS_DOCS = ["schema:", "names", "projects", "ui-settings", "marks"];
+// The studio schema is stored per language (ADR-0119): the page's own is read.
+const ALWAYS_DOCS = () => [`schema:${currentLanguage()}:`, "names", "projects", "ui-settings", "marks"];
 
 /** @returns {Index} */
 const emptyIndex = () => ({ views: {}, docs: {}, pages: {} });
@@ -237,7 +240,7 @@ export class Store {
             const r = tx.objectStore("views").get(key);
             r.onsuccess = () => r.result && read.views.set(key, r.result);
           }
-          for (const key of new Set([...ALWAYS_DOCS, ...(page?.docs ?? [])])) {
+          for (const key of new Set([...ALWAYS_DOCS(), ...(page?.docs ?? [])])) {
             const r = tx.objectStore("docs").get(key);
             r.onsuccess = () => r.result !== undefined && read.docs.set(key, r.result);
           }

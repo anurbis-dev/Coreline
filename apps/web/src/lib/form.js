@@ -1,7 +1,7 @@
 // Dialog forms: a list of inputs, a submit that may fail with a server error, confirmations. The layout is the
 // shared compact one (P18, docs/forms.md): labels left of their controls, two columns of fields for long forms.
 
-import { t } from "../i18n/index.js";
+import { availableLanguages, t } from "../i18n/index.js";
 import { ApiError, errorMessageKey } from "./api.js";
 import { h, render } from "./dom.js";
 import { rowKind, useColumns } from "./form-layout.js";
@@ -258,23 +258,45 @@ export function confirmAction(title, text, action, run) {
 }
 
 /**
- * @typedef {{ key: string, label?: string, color?: string, hidden?: boolean }} ChoiceRow
+ * @typedef {{ key: string, label?: string, color?: string, hidden?: boolean, names?: { [language: string]: string } }} ChoiceRow
+ *   `names`: translations of the label by UI language (ADR-0119)
  */
 
 /**
  * An editable ordered list of choices or statuses: key, label, color, hidden. Existing keys cannot be changed or
- * removed, only hidden (ADR-0019); new rows can be added and removed before saving.
+ * removed, only hidden (ADR-0019); new rows can be added and removed before saving. "Translations" shows a line of
+ * per-language names under each row (ADR-0119), open from the start when any row has one.
  * @param {ChoiceRow[]} choices
  * @returns {{ element: HTMLElement, read: () => ChoiceRow[] }}
  */
 export function choicesEditor(choices) {
   /** @type {{ row: ChoiceRow, locked: boolean }[]} */
-  const rows = choices.map((c) => ({ row: { ...c }, locked: true }));
+  const rows = choices.map((c) => ({ row: { ...c, names: { ...(c.names ?? {}) } }, locked: true }));
+  let translating = rows.some((r) => Object.keys(r.row.names ?? {}).length > 0);
   const list = h("div", { class: "ct-choices" });
+  /** @param {{ row: ChoiceRow }} r */
+  const namesLine = (r) =>
+    h(
+      "div",
+      { class: "ct-choices__names" },
+      availableLanguages().map((language) =>
+        h("input", {
+          class: "ct-input",
+          lang: language,
+          maxlength: "200",
+          placeholder: t(`language.name.${language}`),
+          "aria-label": t("admin.translationOf", { name: r.row.label || r.row.key || t("form.choiceLabel"), language: t(`language.name.${language}`) }),
+          value: r.row.names?.[language] ?? "",
+          oninput: (e) => {
+            r.row.names = { ...r.row.names, [language]: /** @type {HTMLInputElement} */ (e.target).value };
+          },
+        }),
+      ),
+    );
   const draw = () =>
     render(
       list,
-      rows.map((r, i) =>
+      rows.flatMap((r, i) => [
         h(
           "div",
           { class: "ct-choices__row" },
@@ -335,18 +357,36 @@ export function choicesEditor(choices) {
             "↑",
           ),
         ),
-      ),
+        translating ? namesLine(r) : null,
+      ]),
       h(
-        "button",
-        {
-          type: "button",
-          class: "ct-button",
-          onclick: () => {
-            rows.push({ row: { key: "", label: "" }, locked: false });
-            draw();
+        "div",
+        { class: "ct-choices__actions" },
+        h(
+          "button",
+          {
+            type: "button",
+            class: "ct-button",
+            onclick: () => {
+              rows.push({ row: { key: "", label: "", names: {} }, locked: false });
+              draw();
+            },
           },
-        },
-        t("form.addChoice"),
+          t("form.addChoice"),
+        ),
+        h(
+          "button",
+          {
+            type: "button",
+            class: "ct-button ct-button--quiet",
+            "aria-pressed": String(translating),
+            onclick: () => {
+              translating = !translating;
+              draw();
+            },
+          },
+          translating ? t("admin.translationsHide") : t("admin.translations"),
+        ),
       ),
     );
   draw();
@@ -356,7 +396,11 @@ export function choicesEditor(choices) {
       const kept = rows.filter((r) => r.locked || r.row.key);
       // Only new keys are checked here; existing ones were accepted when they were created.
       if (kept.some((r) => !r.locked && !/^[a-z][a-z0-9_]{0,39}$/.test(r.row.key))) throw new FormError(t("form.badChoiceKey"));
-      return kept.map((r) => ({ ...r.row, label: r.row.label || r.row.key }));
+      return kept.map((r) => {
+        const { names, primaryLabel: _, ...row } = /** @type {ChoiceRow & { primaryLabel?: string }} */ (r.row);
+        const clean = Object.fromEntries(Object.entries(names ?? {}).map(([k, v]) => [k, v.trim()]).filter(([, v]) => v));
+        return { ...row, label: row.label || row.key, ...(Object.keys(clean).length ? { names: clean } : {}) };
+      });
     },
   };
 }

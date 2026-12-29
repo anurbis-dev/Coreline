@@ -156,7 +156,7 @@ describe("HTTP API", { skip: skipWithoutDb }, () => {
     assert.equal(exp.status, 200);
     assert.equal(exp.body.format, "cuetrack-schema");
     const dry = await call("POST", "/api/schema/import", { document: exp.body, dryRun: true });
-    assert.deepEqual(dry.body, { plan: { statusLists: [], entityTypes: [], fields: [], conflicts: [] }, applied: false });
+    assert.deepEqual(dry.body, { plan: { statusLists: [], entityTypes: [], fields: [], conflicts: [], names: [] }, applied: false });
     assert.equal((await call("POST", "/api/schema/import", { document: { format: "other" } })).status, 400);
   });
 

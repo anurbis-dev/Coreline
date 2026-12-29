@@ -6,50 +6,80 @@
     {
       "key": "task_status",
       "label": "Task status",
+      "names": {
+        "ru": "Статус задачи"
+      },
       "statuses": [
         {
           "key": "wtg",
           "label": "Waiting to start",
+          "names": {
+            "ru": "Ожидает старта"
+          },
           "color": "#9e9e9e"
         },
         {
           "key": "rdy",
           "label": "Ready to start",
+          "names": {
+            "ru": "Готово к работе"
+          },
           "color": "#03a9f4"
         },
         {
           "key": "ip",
           "label": "In progress",
+          "names": {
+            "ru": "В работе"
+          },
           "color": "#ff9800"
         },
         {
           "key": "rev",
           "label": "Pending review",
+          "names": {
+            "ru": "На ревью"
+          },
           "color": "#9c27b0"
         },
         {
           "key": "rtk",
           "label": "Retake",
+          "names": {
+            "ru": "Ретейк"
+          },
           "color": "#f44336"
         },
         {
           "key": "apr",
           "label": "Approved",
+          "names": {
+            "ru": "Одобрено"
+          },
           "color": "#8bc34a"
         },
         {
           "key": "fin",
           "label": "Final",
+          "names": {
+            "ru": "Финал"
+          },
           "color": "#4caf50"
         },
         {
           "key": "hld",
           "label": "On hold",
+          "names": {
+            "ru": "На паузе"
+          },
           "color": "#607d8b"
         },
         {
           "key": "omt",
           "label": "Omitted",
+          "names": {
+            "ru": "Исключено"
+          },
           "color": "#424242"
         }
       ]
@@ -57,35 +87,56 @@
     {
       "key": "shot_status",
       "label": "Shot status",
+      "names": {
+        "ru": "Статус шота"
+      },
       "statuses": [
         {
           "key": "wtg",
           "label": "Waiting to start",
+          "names": {
+            "ru": "Ожидает старта"
+          },
           "color": "#9e9e9e"
         },
         {
           "key": "ip",
           "label": "In progress",
+          "names": {
+            "ru": "В работе"
+          },
           "color": "#ff9800"
         },
         {
           "key": "rev",
           "label": "Pending review",
+          "names": {
+            "ru": "На ревью"
+          },
           "color": "#9c27b0"
         },
         {
           "key": "fin",
           "label": "Final",
+          "names": {
+            "ru": "Финал"
+          },
           "color": "#4caf50"
         },
         {
           "key": "hld",
           "label": "On hold",
+          "names": {
+            "ru": "На паузе"
+          },
           "color": "#607d8b"
         },
         {
           "key": "omt",
           "label": "Omitted",
+          "names": {
+            "ru": "Исключено"
+          },
           "color": "#424242"
         }
       ]
@@ -93,25 +144,40 @@
     {
       "key": "version_status",
       "label": "Version status",
+      "names": {
+        "ru": "Статус версии"
+      },
       "statuses": [
         {
           "key": "pend",
           "label": "Pending review",
+          "names": {
+            "ru": "Ожидает ревью"
+          },
           "color": "#9c27b0"
         },
         {
           "key": "rev",
           "label": "In review",
+          "names": {
+            "ru": "На ревью"
+          },
           "color": "#ff9800"
         },
         {
           "key": "rtk",
           "label": "Retake",
+          "names": {
+            "ru": "Ретейк"
+          },
           "color": "#f44336"
         },
         {
           "key": "apr",
           "label": "Approved",
+          "names": {
+            "ru": "Одобрено"
+          },
           "color": "#4caf50"
         }
       ]
@@ -119,25 +185,40 @@
     {
       "key": "note_status",
       "label": "Note status",
+      "names": {
+        "ru": "Статус заметки"
+      },
       "statuses": [
         {
           "key": "open",
           "label": "Open",
+          "names": {
+            "ru": "Открыта"
+          },
           "color": "#2f6fde"
         },
         {
           "key": "in_progress",
           "label": "In progress",
+          "names": {
+            "ru": "В работе"
+          },
           "color": "#ff9800"
         },
         {
           "key": "done",
           "label": "Done",
+          "names": {
+            "ru": "Сделано"
+          },
           "color": "#8bc34a"
         },
         {
           "key": "closed",
           "label": "Closed",
+          "names": {
+            "ru": "Закрыта"
+          },
           "color": "#607d8b"
         }
       ]
@@ -145,20 +226,32 @@
     {
       "key": "playlist_status",
       "label": "Playlist status",
+      "names": {
+        "ru": "Статус плейлиста"
+      },
       "statuses": [
         {
           "key": "open",
           "label": "Open",
+          "names": {
+            "ru": "Открыт"
+          },
           "color": "#03a9f4"
         },
         {
           "key": "in_progress",
           "label": "In review",
+          "names": {
+            "ru": "На ревью"
+          },
           "color": "#ff9800"
         },
         {
           "key": "closed",
           "label": "Closed",
+          "names": {
+            "ru": "Закрыт"
+          },
           "color": "#9e9e9e"
         }
       ]
@@ -168,12 +261,21 @@
     {
       "key": "project",
       "label": "Project",
+      "names": {
+        "ru": "Проект"
+      },
       "labelPlural": "Projects",
+      "pluralNames": {
+        "ru": "Проекты"
+      },
       "projectScoped": false,
       "fields": [
         {
           "key": "thumbnail",
           "label": "Thumbnail",
+          "names": {
+            "ru": "Превью"
+          },
           "type": "image",
           "required": false,
           "filterable": false,
@@ -182,6 +284,9 @@
         {
           "key": "code",
           "label": "Code",
+          "names": {
+            "ru": "Код"
+          },
           "type": "text",
           "required": false,
           "filterable": true,
@@ -190,6 +295,9 @@
         {
           "key": "status",
           "label": "Status",
+          "names": {
+            "ru": "Статус"
+          },
           "type": "enum",
           "required": false,
           "filterable": true,
@@ -197,19 +305,31 @@
             "values": [
               {
                 "key": "active",
-                "label": "Active"
+                "label": "Active",
+                "names": {
+                  "ru": "Активный"
+                }
               },
               {
                 "key": "bidding",
-                "label": "Bidding"
+                "label": "Bidding",
+                "names": {
+                  "ru": "Оценка"
+                }
               },
               {
                 "key": "done",
-                "label": "Done"
+                "label": "Done",
+                "names": {
+                  "ru": "Завершён"
+                }
               },
               {
                 "key": "archived",
-                "label": "Archived"
+                "label": "Archived",
+                "names": {
+                  "ru": "В архиве"
+                }
               }
             ],
             "default": "active"
@@ -218,6 +338,9 @@
         {
           "key": "start",
           "label": "Start",
+          "names": {
+            "ru": "Начало"
+          },
           "type": "date",
           "required": false,
           "filterable": false,
@@ -226,6 +349,9 @@
         {
           "key": "end",
           "label": "End",
+          "names": {
+            "ru": "Окончание"
+          },
           "type": "date",
           "required": false,
           "filterable": false,
@@ -234,6 +360,9 @@
         {
           "key": "description",
           "label": "Description",
+          "names": {
+            "ru": "Описание"
+          },
           "type": "longtext",
           "required": false,
           "filterable": false,
@@ -242,6 +371,9 @@
         {
           "key": "fps",
           "label": "Frame rate",
+          "names": {
+            "ru": "Частота кадров"
+          },
           "type": "number",
           "required": false,
           "filterable": false,
@@ -252,6 +384,9 @@
         {
           "key": "banner",
           "label": "Banner",
+          "names": {
+            "ru": "Баннер"
+          },
           "type": "image",
           "required": false,
           "filterable": false,
@@ -260,6 +395,9 @@
         {
           "key": "budget",
           "label": "Budget",
+          "names": {
+            "ru": "Бюджет"
+          },
           "type": "currency",
           "required": false,
           "filterable": true,
@@ -273,12 +411,21 @@
     {
       "key": "department",
       "label": "Department",
+      "names": {
+        "ru": "Отдел"
+      },
       "labelPlural": "Departments",
+      "pluralNames": {
+        "ru": "Отделы"
+      },
       "projectScoped": false,
       "fields": [
         {
           "key": "name",
           "label": "Name",
+          "names": {
+            "ru": "Название"
+          },
           "type": "text",
           "required": true,
           "filterable": true,
@@ -287,6 +434,9 @@
         {
           "key": "code",
           "label": "Code",
+          "names": {
+            "ru": "Код"
+          },
           "type": "text",
           "required": false,
           "filterable": true,
@@ -295,6 +445,9 @@
         {
           "key": "color",
           "label": "Color",
+          "names": {
+            "ru": "Цвет"
+          },
           "type": "text",
           "required": false,
           "filterable": false,
@@ -305,12 +458,21 @@
     {
       "key": "person",
       "label": "Person",
+      "names": {
+        "ru": "Человек"
+      },
       "labelPlural": "People",
+      "pluralNames": {
+        "ru": "Люди"
+      },
       "projectScoped": false,
       "fields": [
         {
           "key": "thumbnail",
           "label": "Thumbnail",
+          "names": {
+            "ru": "Превью"
+          },
           "type": "image",
           "required": false,
           "filterable": false,
@@ -319,6 +481,9 @@
         {
           "key": "name",
           "label": "Name",
+          "names": {
+            "ru": "Название"
+          },
           "type": "text",
           "required": true,
           "filterable": true,
@@ -327,6 +492,9 @@
         {
           "key": "email",
           "label": "Email",
+          "names": {
+            "ru": "Эл. почта"
+          },
           "type": "text",
           "required": false,
           "filterable": false,
@@ -335,6 +503,9 @@
         {
           "key": "department",
           "label": "Department",
+          "names": {
+            "ru": "Отдел"
+          },
           "type": "entity",
           "required": false,
           "filterable": true,
@@ -349,12 +520,21 @@
     {
       "key": "step",
       "label": "Pipeline Step",
+      "names": {
+        "ru": "Этап пайплайна"
+      },
       "labelPlural": "Pipeline Steps",
+      "pluralNames": {
+        "ru": "Этапы пайплайна"
+      },
       "projectScoped": false,
       "fields": [
         {
           "key": "thumbnail",
           "label": "Thumbnail",
+          "names": {
+            "ru": "Превью"
+          },
           "type": "image",
           "required": false,
           "filterable": false,
@@ -363,6 +543,9 @@
         {
           "key": "code",
           "label": "Code",
+          "names": {
+            "ru": "Код"
+          },
           "type": "text",
           "required": true,
           "filterable": true,
@@ -371,6 +554,9 @@
         {
           "key": "name",
           "label": "Name",
+          "names": {
+            "ru": "Название"
+          },
           "type": "text",
           "required": false,
           "filterable": false,
@@ -379,6 +565,9 @@
         {
           "key": "color",
           "label": "Color",
+          "names": {
+            "ru": "Цвет"
+          },
           "type": "text",
           "required": false,
           "filterable": false,
@@ -387,6 +576,9 @@
         {
           "key": "order",
           "label": "Order",
+          "names": {
+            "ru": "Порядок"
+          },
           "type": "number",
           "required": false,
           "filterable": false,
@@ -397,12 +589,21 @@
     {
       "key": "episode",
       "label": "Episode",
+      "names": {
+        "ru": "Эпизод"
+      },
       "labelPlural": "Episodes",
+      "pluralNames": {
+        "ru": "Эпизоды"
+      },
       "projectScoped": true,
       "fields": [
         {
           "key": "thumbnail",
           "label": "Thumbnail",
+          "names": {
+            "ru": "Превью"
+          },
           "type": "image",
           "required": false,
           "filterable": false,
@@ -411,6 +612,9 @@
         {
           "key": "code",
           "label": "Code",
+          "names": {
+            "ru": "Код"
+          },
           "type": "text",
           "required": true,
           "filterable": true,
@@ -419,6 +623,9 @@
         {
           "key": "status",
           "label": "Status",
+          "names": {
+            "ru": "Статус"
+          },
           "type": "status",
           "required": false,
           "filterable": true,
@@ -430,6 +637,9 @@
         {
           "key": "description",
           "label": "Description",
+          "names": {
+            "ru": "Описание"
+          },
           "type": "longtext",
           "required": false,
           "filterable": false,
@@ -441,12 +651,21 @@
     {
       "key": "sequence",
       "label": "Sequence",
+      "names": {
+        "ru": "Секвенция"
+      },
       "labelPlural": "Sequences",
+      "pluralNames": {
+        "ru": "Секвенции"
+      },
       "projectScoped": true,
       "fields": [
         {
           "key": "thumbnail",
           "label": "Thumbnail",
+          "names": {
+            "ru": "Превью"
+          },
           "type": "image",
           "required": false,
           "filterable": false,
@@ -455,6 +674,9 @@
         {
           "key": "code",
           "label": "Code",
+          "names": {
+            "ru": "Код"
+          },
           "type": "text",
           "required": true,
           "filterable": true,
@@ -463,6 +685,9 @@
         {
           "key": "episode",
           "label": "Episode",
+          "names": {
+            "ru": "Эпизод"
+          },
           "type": "entity",
           "required": false,
           "filterable": true,
@@ -475,6 +700,9 @@
         {
           "key": "description",
           "label": "Description",
+          "names": {
+            "ru": "Описание"
+          },
           "type": "longtext",
           "required": false,
           "filterable": false,
@@ -483,6 +711,9 @@
         {
           "key": "status",
           "label": "Status",
+          "names": {
+            "ru": "Статус"
+          },
           "type": "status",
           "required": false,
           "filterable": true,
@@ -494,6 +725,9 @@
         {
           "key": "tags",
           "label": "Tags",
+          "names": {
+            "ru": "Теги"
+          },
           "type": "tags",
           "required": false,
           "filterable": true,
@@ -522,12 +756,21 @@
     {
       "key": "asset",
       "label": "Asset",
+      "names": {
+        "ru": "Ассет"
+      },
       "labelPlural": "Assets",
+      "pluralNames": {
+        "ru": "Ассеты"
+      },
       "projectScoped": true,
       "fields": [
         {
           "key": "code",
           "label": "Code",
+          "names": {
+            "ru": "Код"
+          },
           "type": "text",
           "required": true,
           "filterable": true,
@@ -536,6 +779,9 @@
         {
           "key": "asset_type",
           "label": "Type",
+          "names": {
+            "ru": "Тип"
+          },
           "type": "enum",
           "required": false,
           "filterable": true,
@@ -543,23 +789,38 @@
             "values": [
               {
                 "key": "char",
-                "label": "Character"
+                "label": "Character",
+                "names": {
+                  "ru": "Персонаж"
+                }
               },
               {
                 "key": "prop",
-                "label": "Prop"
+                "label": "Prop",
+                "names": {
+                  "ru": "Реквизит"
+                }
               },
               {
                 "key": "env",
-                "label": "Environment"
+                "label": "Environment",
+                "names": {
+                  "ru": "Окружение"
+                }
               },
               {
                 "key": "vehicle",
-                "label": "Vehicle"
+                "label": "Vehicle",
+                "names": {
+                  "ru": "Транспорт"
+                }
               },
               {
                 "key": "fx",
-                "label": "FX"
+                "label": "FX",
+                "names": {
+                  "ru": "Эффекты"
+                }
               }
             ]
           }
@@ -567,6 +828,9 @@
         {
           "key": "status",
           "label": "Status",
+          "names": {
+            "ru": "Статус"
+          },
           "type": "status",
           "required": false,
           "filterable": true,
@@ -578,6 +842,9 @@
         {
           "key": "description",
           "label": "Description",
+          "names": {
+            "ru": "Описание"
+          },
           "type": "longtext",
           "required": false,
           "filterable": false,
@@ -586,6 +853,9 @@
         {
           "key": "thumbnail",
           "label": "Thumbnail",
+          "names": {
+            "ru": "Превью"
+          },
           "type": "file",
           "required": false,
           "filterable": false,
@@ -594,6 +864,9 @@
         {
           "key": "tags",
           "label": "Tags",
+          "names": {
+            "ru": "Теги"
+          },
           "type": "tags",
           "required": false,
           "filterable": true,
@@ -602,6 +875,9 @@
         {
           "key": "parents",
           "label": "Parent assets",
+          "names": {
+            "ru": "Родительские ассеты"
+          },
           "type": "multi_entity",
           "required": false,
           "filterable": true,
@@ -614,6 +890,9 @@
         {
           "key": "budget",
           "label": "Budget",
+          "names": {
+            "ru": "Бюджет"
+          },
           "type": "currency",
           "required": false,
           "filterable": true,
@@ -625,6 +904,9 @@
         {
           "key": "latest_version_code",
           "label": "Latest version",
+          "names": {
+            "ru": "Последняя версия"
+          },
           "type": "text",
           "required": false,
           "filterable": false,
@@ -640,6 +922,9 @@
         {
           "key": "latest_version_status",
           "label": "Latest version status",
+          "names": {
+            "ru": "Статус последней версии"
+          },
           "type": "status",
           "required": false,
           "filterable": false,
@@ -655,6 +940,9 @@
         {
           "key": "latest_version",
           "label": "Latest version record",
+          "names": {
+            "ru": "Запись последней версии"
+          },
           "type": "entity",
           "required": false,
           "filterable": false,
@@ -683,12 +971,21 @@
     {
       "key": "shot",
       "label": "Shot",
+      "names": {
+        "ru": "Шот"
+      },
       "labelPlural": "Shots",
+      "pluralNames": {
+        "ru": "Шоты"
+      },
       "projectScoped": true,
       "fields": [
         {
           "key": "code",
           "label": "Code",
+          "names": {
+            "ru": "Код"
+          },
           "type": "text",
           "required": true,
           "filterable": true,
@@ -697,6 +994,9 @@
         {
           "key": "sequence",
           "label": "Sequence",
+          "names": {
+            "ru": "Секвенция"
+          },
           "type": "entity",
           "required": false,
           "filterable": true,
@@ -709,6 +1009,9 @@
         {
           "key": "status",
           "label": "Status",
+          "names": {
+            "ru": "Статус"
+          },
           "type": "status",
           "required": false,
           "filterable": true,
@@ -720,6 +1023,9 @@
         {
           "key": "cut_in",
           "label": "Cut in",
+          "names": {
+            "ru": "Начало монтажа"
+          },
           "type": "number",
           "required": false,
           "filterable": true,
@@ -728,6 +1034,9 @@
         {
           "key": "cut_out",
           "label": "Cut out",
+          "names": {
+            "ru": "Конец монтажа"
+          },
           "type": "number",
           "required": false,
           "filterable": true,
@@ -736,6 +1045,9 @@
         {
           "key": "assets",
           "label": "Assets",
+          "names": {
+            "ru": "Ассеты"
+          },
           "type": "multi_entity",
           "required": false,
           "filterable": true,
@@ -748,6 +1060,9 @@
         {
           "key": "description",
           "label": "Description",
+          "names": {
+            "ru": "Описание"
+          },
           "type": "longtext",
           "required": false,
           "filterable": false,
@@ -756,6 +1071,9 @@
         {
           "key": "thumbnail",
           "label": "Thumbnail",
+          "names": {
+            "ru": "Превью"
+          },
           "type": "file",
           "required": false,
           "filterable": false,
@@ -764,6 +1082,9 @@
         {
           "key": "tags",
           "label": "Tags",
+          "names": {
+            "ru": "Теги"
+          },
           "type": "tags",
           "required": false,
           "filterable": true,
@@ -772,6 +1093,9 @@
         {
           "key": "head_in",
           "label": "Head in",
+          "names": {
+            "ru": "Начало с запасом"
+          },
           "type": "number",
           "required": false,
           "filterable": true,
@@ -780,6 +1104,9 @@
         {
           "key": "tail_out",
           "label": "Tail out",
+          "names": {
+            "ru": "Конец с запасом"
+          },
           "type": "number",
           "required": false,
           "filterable": true,
@@ -788,6 +1115,9 @@
         {
           "key": "cut_order",
           "label": "Cut order",
+          "names": {
+            "ru": "Порядок в монтаже"
+          },
           "type": "number",
           "required": false,
           "filterable": true,
@@ -798,6 +1128,9 @@
         {
           "key": "budget",
           "label": "Budget",
+          "names": {
+            "ru": "Бюджет"
+          },
           "type": "currency",
           "required": false,
           "filterable": true,
@@ -809,6 +1142,9 @@
         {
           "key": "latest_version_code",
           "label": "Latest version",
+          "names": {
+            "ru": "Последняя версия"
+          },
           "type": "text",
           "required": false,
           "filterable": false,
@@ -824,6 +1160,9 @@
         {
           "key": "latest_version_status",
           "label": "Latest version status",
+          "names": {
+            "ru": "Статус последней версии"
+          },
           "type": "status",
           "required": false,
           "filterable": false,
@@ -839,6 +1178,9 @@
         {
           "key": "latest_version",
           "label": "Latest version record",
+          "names": {
+            "ru": "Запись последней версии"
+          },
           "type": "entity",
           "required": false,
           "filterable": false,
@@ -867,12 +1209,21 @@
     {
       "key": "task",
       "label": "Task",
+      "names": {
+        "ru": "Задача"
+      },
       "labelPlural": "Tasks",
+      "pluralNames": {
+        "ru": "Задачи"
+      },
       "projectScoped": true,
       "fields": [
         {
           "key": "thumbnail",
           "label": "Thumbnail",
+          "names": {
+            "ru": "Превью"
+          },
           "type": "image",
           "required": false,
           "filterable": false,
@@ -881,6 +1232,9 @@
         {
           "key": "name",
           "label": "Name",
+          "names": {
+            "ru": "Название"
+          },
           "type": "text",
           "required": true,
           "filterable": true,
@@ -889,6 +1243,9 @@
         {
           "key": "entity",
           "label": "Link",
+          "names": {
+            "ru": "Связь"
+          },
           "type": "entity",
           "required": false,
           "filterable": true,
@@ -902,6 +1259,9 @@
         {
           "key": "step",
           "label": "Pipeline step",
+          "names": {
+            "ru": "Этап пайплайна"
+          },
           "type": "entity",
           "required": false,
           "filterable": true,
@@ -914,6 +1274,9 @@
         {
           "key": "status",
           "label": "Status",
+          "names": {
+            "ru": "Статус"
+          },
           "type": "status",
           "required": false,
           "filterable": true,
@@ -925,6 +1288,9 @@
         {
           "key": "assignees",
           "label": "Assigned to",
+          "names": {
+            "ru": "Исполнители"
+          },
           "type": "multi_entity",
           "required": false,
           "filterable": true,
@@ -937,6 +1303,9 @@
         {
           "key": "start",
           "label": "Start date",
+          "names": {
+            "ru": "Дата начала"
+          },
           "type": "date",
           "required": false,
           "filterable": true,
@@ -945,6 +1314,9 @@
         {
           "key": "due",
           "label": "Due date",
+          "names": {
+            "ru": "Срок"
+          },
           "type": "date",
           "required": false,
           "filterable": true,
@@ -953,6 +1325,9 @@
         {
           "key": "bid",
           "label": "Bid (days)",
+          "names": {
+            "ru": "Оценка (дни)"
+          },
           "type": "number",
           "required": false,
           "filterable": true,
@@ -961,6 +1336,9 @@
         {
           "key": "priority",
           "label": "Priority",
+          "names": {
+            "ru": "Приоритет"
+          },
           "type": "enum",
           "required": false,
           "filterable": true,
@@ -968,19 +1346,31 @@
             "values": [
               {
                 "key": "low",
-                "label": "Low"
+                "label": "Low",
+                "names": {
+                  "ru": "Низкий"
+                }
               },
               {
                 "key": "normal",
-                "label": "Normal"
+                "label": "Normal",
+                "names": {
+                  "ru": "Обычный"
+                }
               },
               {
                 "key": "high",
-                "label": "High"
+                "label": "High",
+                "names": {
+                  "ru": "Высокий"
+                }
               },
               {
                 "key": "urgent",
-                "label": "Urgent"
+                "label": "Urgent",
+                "names": {
+                  "ru": "Срочный"
+                }
               }
             ],
             "default": "normal"
@@ -989,6 +1379,9 @@
         {
           "key": "description",
           "label": "Description",
+          "names": {
+            "ru": "Описание"
+          },
           "type": "longtext",
           "required": false,
           "filterable": false,
@@ -997,6 +1390,9 @@
         {
           "key": "upstream_tasks",
           "label": "Depends on",
+          "names": {
+            "ru": "Зависит от"
+          },
           "type": "multi_entity",
           "required": false,
           "filterable": true,
@@ -1009,6 +1405,9 @@
         {
           "key": "reviewers",
           "label": "Reviewers",
+          "names": {
+            "ru": "Ревьюеры"
+          },
           "type": "multi_entity",
           "required": false,
           "filterable": true,
@@ -1021,6 +1420,9 @@
         {
           "key": "tags",
           "label": "Tags",
+          "names": {
+            "ru": "Теги"
+          },
           "type": "tags",
           "required": false,
           "filterable": true,
@@ -1029,6 +1431,9 @@
         {
           "key": "pauses",
           "label": "Pauses",
+          "names": {
+            "ru": "Паузы"
+          },
           "type": "date_ranges",
           "required": false,
           "filterable": false,
@@ -1037,6 +1442,9 @@
         {
           "key": "dependency_terms",
           "label": "Dependency types",
+          "names": {
+            "ru": "Типы зависимостей"
+          },
           "type": "link_terms",
           "required": false,
           "filterable": false,
@@ -1045,6 +1453,9 @@
         {
           "key": "milestone",
           "label": "Milestone",
+          "names": {
+            "ru": "Веха"
+          },
           "type": "checkbox",
           "required": false,
           "filterable": true,
@@ -1053,6 +1464,9 @@
         {
           "key": "latest_version_code",
           "label": "Latest version",
+          "names": {
+            "ru": "Последняя версия"
+          },
           "type": "text",
           "required": false,
           "filterable": false,
@@ -1068,6 +1482,9 @@
         {
           "key": "latest_version_status",
           "label": "Latest version status",
+          "names": {
+            "ru": "Статус последней версии"
+          },
           "type": "status",
           "required": false,
           "filterable": false,
@@ -1083,6 +1500,9 @@
         {
           "key": "latest_version",
           "label": "Latest version record",
+          "names": {
+            "ru": "Запись последней версии"
+          },
           "type": "entity",
           "required": false,
           "filterable": false,
@@ -1115,12 +1535,21 @@
     {
       "key": "task_template",
       "label": "Task Template",
+      "names": {
+        "ru": "Шаблон задач"
+      },
       "labelPlural": "Task Templates",
+      "pluralNames": {
+        "ru": "Шаблоны задач"
+      },
       "projectScoped": false,
       "fields": [
         {
           "key": "name",
           "label": "Name",
+          "names": {
+            "ru": "Название"
+          },
           "type": "text",
           "required": true,
           "filterable": true,
@@ -1129,6 +1558,9 @@
         {
           "key": "entity_type",
           "label": "Applies to",
+          "names": {
+            "ru": "Применяется к"
+          },
           "type": "text",
           "required": false,
           "filterable": true,
@@ -1137,6 +1569,9 @@
         {
           "key": "condition",
           "label": "Condition",
+          "names": {
+            "ru": "Условие"
+          },
           "type": "longtext",
           "required": false,
           "filterable": false,
@@ -1145,6 +1580,9 @@
         {
           "key": "auto",
           "label": "Apply on create",
+          "names": {
+            "ru": "Применять при создании"
+          },
           "type": "checkbox",
           "required": false,
           "filterable": false,
@@ -1155,6 +1593,9 @@
         {
           "key": "projects",
           "label": "Projects",
+          "names": {
+            "ru": "Проекты"
+          },
           "type": "multi_entity",
           "required": false,
           "filterable": false,
@@ -1167,6 +1608,9 @@
         {
           "key": "description",
           "label": "Description",
+          "names": {
+            "ru": "Описание"
+          },
           "type": "longtext",
           "required": false,
           "filterable": false,
@@ -1177,12 +1621,21 @@
     {
       "key": "task_template_item",
       "label": "Task Template Item",
+      "names": {
+        "ru": "Пункт шаблона задач"
+      },
       "labelPlural": "Task Template Items",
+      "pluralNames": {
+        "ru": "Пункты шаблонов задач"
+      },
       "projectScoped": false,
       "fields": [
         {
           "key": "template",
           "label": "Template",
+          "names": {
+            "ru": "Шаблон"
+          },
           "type": "entity",
           "required": true,
           "filterable": true,
@@ -1195,6 +1648,9 @@
         {
           "key": "name",
           "label": "Task name",
+          "names": {
+            "ru": "Название задачи"
+          },
           "type": "text",
           "required": true,
           "filterable": false,
@@ -1203,6 +1659,9 @@
         {
           "key": "step",
           "label": "Pipeline step",
+          "names": {
+            "ru": "Этап пайплайна"
+          },
           "type": "entity",
           "required": false,
           "filterable": false,
@@ -1215,6 +1674,9 @@
         {
           "key": "upstream",
           "label": "Depends on",
+          "names": {
+            "ru": "Зависит от"
+          },
           "type": "multi_entity",
           "required": false,
           "filterable": false,
@@ -1227,6 +1689,9 @@
         {
           "key": "order",
           "label": "Order",
+          "names": {
+            "ru": "Порядок"
+          },
           "type": "number",
           "required": false,
           "filterable": false,
@@ -1235,6 +1700,9 @@
         {
           "key": "bid",
           "label": "Bid (days)",
+          "names": {
+            "ru": "Оценка (дни)"
+          },
           "type": "number",
           "required": false,
           "filterable": false,
@@ -1243,6 +1711,9 @@
         {
           "key": "priority",
           "label": "Priority",
+          "names": {
+            "ru": "Приоритет"
+          },
           "type": "enum",
           "required": false,
           "filterable": true,
@@ -1250,19 +1721,31 @@
             "values": [
               {
                 "key": "low",
-                "label": "Low"
+                "label": "Low",
+                "names": {
+                  "ru": "Низкий"
+                }
               },
               {
                 "key": "normal",
-                "label": "Normal"
+                "label": "Normal",
+                "names": {
+                  "ru": "Обычный"
+                }
               },
               {
                 "key": "high",
-                "label": "High"
+                "label": "High",
+                "names": {
+                  "ru": "Высокий"
+                }
               },
               {
                 "key": "urgent",
-                "label": "Urgent"
+                "label": "Urgent",
+                "names": {
+                  "ru": "Срочный"
+                }
               }
             ]
           }
@@ -1272,12 +1755,21 @@
     {
       "key": "version",
       "label": "Version",
+      "names": {
+        "ru": "Версия"
+      },
       "labelPlural": "Versions",
+      "pluralNames": {
+        "ru": "Версии"
+      },
       "projectScoped": true,
       "fields": [
         {
           "key": "thumbnail",
           "label": "Thumbnail",
+          "names": {
+            "ru": "Превью"
+          },
           "type": "image",
           "required": false,
           "filterable": false,
@@ -1286,6 +1778,9 @@
         {
           "key": "code",
           "label": "Code",
+          "names": {
+            "ru": "Код"
+          },
           "type": "text",
           "required": true,
           "filterable": true,
@@ -1294,6 +1789,9 @@
         {
           "key": "task",
           "label": "Task",
+          "names": {
+            "ru": "Задача"
+          },
           "type": "entity",
           "required": false,
           "filterable": true,
@@ -1306,6 +1804,9 @@
         {
           "key": "entity",
           "label": "Link",
+          "names": {
+            "ru": "Связь"
+          },
           "type": "entity",
           "required": false,
           "filterable": true,
@@ -1319,6 +1820,9 @@
         {
           "key": "status",
           "label": "Status",
+          "names": {
+            "ru": "Статус"
+          },
           "type": "status",
           "required": false,
           "filterable": true,
@@ -1330,6 +1834,9 @@
         {
           "key": "artist",
           "label": "Artist",
+          "names": {
+            "ru": "Художник"
+          },
           "type": "entity",
           "required": false,
           "filterable": true,
@@ -1345,6 +1852,9 @@
         {
           "key": "media",
           "label": "Media",
+          "names": {
+            "ru": "Медиа"
+          },
           "type": "file",
           "required": false,
           "filterable": false,
@@ -1353,6 +1863,9 @@
         {
           "key": "frames",
           "label": "Frame count",
+          "names": {
+            "ru": "Число кадров"
+          },
           "type": "number",
           "required": false,
           "filterable": false,
@@ -1361,6 +1874,9 @@
         {
           "key": "description",
           "label": "Description",
+          "names": {
+            "ru": "Описание"
+          },
           "type": "longtext",
           "required": false,
           "filterable": false,
@@ -1369,6 +1885,9 @@
         {
           "key": "first_frame",
           "label": "First frame",
+          "names": {
+            "ru": "Первый кадр"
+          },
           "type": "number",
           "required": false,
           "filterable": true,
@@ -1379,6 +1898,9 @@
         {
           "key": "last_frame",
           "label": "Last frame",
+          "names": {
+            "ru": "Последний кадр"
+          },
           "type": "number",
           "required": false,
           "filterable": true,
@@ -1389,6 +1911,9 @@
         {
           "key": "fps",
           "label": "Frame rate",
+          "names": {
+            "ru": "Частота кадров"
+          },
           "type": "number",
           "required": false,
           "filterable": false,
@@ -1399,6 +1924,9 @@
         {
           "key": "version_number",
           "label": "Version number",
+          "names": {
+            "ru": "Номер версии"
+          },
           "type": "number",
           "required": false,
           "filterable": true,
@@ -1409,6 +1937,9 @@
         {
           "key": "tags",
           "label": "Tags",
+          "names": {
+            "ru": "Теги"
+          },
           "type": "tags",
           "required": false,
           "filterable": true,
@@ -1417,6 +1948,9 @@
         {
           "key": "client_status",
           "label": "Client status",
+          "names": {
+            "ru": "Статус клиента"
+          },
           "type": "enum",
           "required": false,
           "filterable": true,
@@ -1424,11 +1958,17 @@
             "values": [
               {
                 "key": "approved",
-                "label": "Approved"
+                "label": "Approved",
+                "names": {
+                  "ru": "Одобрено"
+                }
               },
               {
                 "key": "changes_requested",
-                "label": "Changes requested"
+                "label": "Changes requested",
+                "names": {
+                  "ru": "Нужны правки"
+                }
               }
             ]
           }
@@ -1450,12 +1990,21 @@
     {
       "key": "playlist",
       "label": "Playlist",
+      "names": {
+        "ru": "Плейлист"
+      },
       "labelPlural": "Playlists",
+      "pluralNames": {
+        "ru": "Плейлисты"
+      },
       "projectScoped": true,
       "fields": [
         {
           "key": "thumbnail",
           "label": "Thumbnail",
+          "names": {
+            "ru": "Превью"
+          },
           "type": "image",
           "required": false,
           "filterable": false,
@@ -1464,6 +2013,9 @@
         {
           "key": "code",
           "label": "Name",
+          "names": {
+            "ru": "Название"
+          },
           "type": "text",
           "required": true,
           "filterable": true,
@@ -1472,6 +2024,9 @@
         {
           "key": "status",
           "label": "Status",
+          "names": {
+            "ru": "Статус"
+          },
           "type": "status",
           "required": false,
           "filterable": true,
@@ -1483,6 +2038,9 @@
         {
           "key": "date",
           "label": "Review date",
+          "names": {
+            "ru": "Дата ревью"
+          },
           "type": "datetime",
           "required": false,
           "filterable": true,
@@ -1491,6 +2049,9 @@
         {
           "key": "versions",
           "label": "Versions",
+          "names": {
+            "ru": "Версии"
+          },
           "type": "multi_entity",
           "required": false,
           "filterable": true,
@@ -1503,6 +2064,9 @@
         {
           "key": "owner",
           "label": "Owner",
+          "names": {
+            "ru": "Владелец"
+          },
           "type": "entity",
           "required": false,
           "filterable": true,
@@ -1518,6 +2082,9 @@
         {
           "key": "description",
           "label": "Description",
+          "names": {
+            "ru": "Описание"
+          },
           "type": "longtext",
           "required": false,
           "filterable": false,
@@ -1526,6 +2093,9 @@
         {
           "key": "tags",
           "label": "Tags",
+          "names": {
+            "ru": "Теги"
+          },
           "type": "tags",
           "required": false,
           "filterable": true,
@@ -1534,6 +2104,9 @@
         {
           "key": "client_review",
           "label": "Show on client site",
+          "names": {
+            "ru": "Показывать на сайте клиента"
+          },
           "type": "checkbox",
           "required": false,
           "filterable": true,
@@ -1550,12 +2123,21 @@
     {
       "key": "note",
       "label": "Note",
+      "names": {
+        "ru": "Заметка"
+      },
       "labelPlural": "Notes",
+      "pluralNames": {
+        "ru": "Заметки"
+      },
       "projectScoped": true,
       "fields": [
         {
           "key": "thumbnail",
           "label": "Thumbnail",
+          "names": {
+            "ru": "Превью"
+          },
           "type": "image",
           "required": false,
           "filterable": false,
@@ -1564,6 +2146,9 @@
         {
           "key": "subject",
           "label": "Subject",
+          "names": {
+            "ru": "Тема"
+          },
           "type": "text",
           "required": false,
           "filterable": true,
@@ -1572,6 +2157,9 @@
         {
           "key": "status",
           "label": "Status",
+          "names": {
+            "ru": "Статус"
+          },
           "type": "status",
           "required": false,
           "filterable": true,
@@ -1582,6 +2170,9 @@
         {
           "key": "body",
           "label": "Body",
+          "names": {
+            "ru": "Текст"
+          },
           "type": "longtext",
           "required": true,
           "filterable": false,
@@ -1590,6 +2181,9 @@
         {
           "key": "author",
           "label": "Author",
+          "names": {
+            "ru": "Автор"
+          },
           "type": "entity",
           "required": false,
           "filterable": true,
@@ -1605,6 +2199,9 @@
         {
           "key": "about",
           "label": "About",
+          "names": {
+            "ru": "О чём"
+          },
           "type": "entity",
           "required": false,
           "filterable": true,
@@ -1620,6 +2217,9 @@
         {
           "key": "to",
           "label": "To",
+          "names": {
+            "ru": "Кому"
+          },
           "type": "multi_entity",
           "required": false,
           "filterable": true,
@@ -1632,6 +2232,9 @@
         {
           "key": "attachment",
           "label": "Attachment",
+          "names": {
+            "ru": "Вложение"
+          },
           "type": "file",
           "required": false,
           "filterable": false,
@@ -1640,6 +2243,9 @@
         {
           "key": "reply_to",
           "label": "Reply to",
+          "names": {
+            "ru": "Ответ на"
+          },
           "type": "entity",
           "required": false,
           "filterable": true,
@@ -1652,6 +2258,9 @@
         {
           "key": "playlist",
           "label": "Playlist",
+          "names": {
+            "ru": "Плейлист"
+          },
           "type": "entity",
           "required": false,
           "filterable": true,
@@ -1664,6 +2273,9 @@
         {
           "key": "cc",
           "label": "Cc",
+          "names": {
+            "ru": "Копия"
+          },
           "type": "multi_entity",
           "required": false,
           "filterable": true,
@@ -1676,6 +2288,9 @@
         {
           "key": "note_type",
           "label": "Type",
+          "names": {
+            "ru": "Тип"
+          },
           "type": "enum",
           "required": false,
           "filterable": true,
@@ -1683,11 +2298,17 @@
             "values": [
               {
                 "key": "internal",
-                "label": "Internal"
+                "label": "Internal",
+                "names": {
+                  "ru": "Внутренняя"
+                }
               },
               {
                 "key": "client",
-                "label": "Client"
+                "label": "Client",
+                "names": {
+                  "ru": "Для клиента"
+                }
               }
             ]
           }
@@ -1695,6 +2316,9 @@
         {
           "key": "links",
           "label": "Also about",
+          "names": {
+            "ru": "Также о"
+          },
           "type": "multi_entity",
           "required": false,
           "filterable": true,
@@ -1713,12 +2337,21 @@
     {
       "key": "published_file",
       "label": "Published File",
+      "names": {
+        "ru": "Публикация"
+      },
       "labelPlural": "Published Files",
+      "pluralNames": {
+        "ru": "Публикации"
+      },
       "projectScoped": true,
       "fields": [
         {
           "key": "thumbnail",
           "label": "Thumbnail",
+          "names": {
+            "ru": "Превью"
+          },
           "type": "image",
           "required": false,
           "filterable": false,
@@ -1727,6 +2360,9 @@
         {
           "key": "name",
           "label": "Name",
+          "names": {
+            "ru": "Название"
+          },
           "type": "text",
           "required": false,
           "filterable": true,
@@ -1735,6 +2371,9 @@
         {
           "key": "task",
           "label": "Task",
+          "names": {
+            "ru": "Задача"
+          },
           "type": "entity",
           "required": false,
           "filterable": true,
@@ -1747,6 +2386,9 @@
         {
           "key": "entity",
           "label": "Link",
+          "names": {
+            "ru": "Связь"
+          },
           "type": "entity",
           "required": false,
           "filterable": true,
@@ -1760,6 +2402,9 @@
         {
           "key": "template",
           "label": "Template",
+          "names": {
+            "ru": "Шаблон"
+          },
           "type": "text",
           "required": true,
           "filterable": true,
@@ -1768,6 +2413,9 @@
         {
           "key": "publish_type",
           "label": "Type",
+          "names": {
+            "ru": "Тип"
+          },
           "type": "text",
           "required": false,
           "filterable": true,
@@ -1776,6 +2424,9 @@
         {
           "key": "path",
           "label": "Path",
+          "names": {
+            "ru": "Путь"
+          },
           "type": "text",
           "required": true,
           "filterable": true,
@@ -1784,6 +2435,9 @@
         {
           "key": "root",
           "label": "Root",
+          "names": {
+            "ru": "Корень"
+          },
           "type": "text",
           "required": false,
           "filterable": false,
@@ -1792,6 +2446,9 @@
         {
           "key": "version_number",
           "label": "Version",
+          "names": {
+            "ru": "Версия"
+          },
           "type": "number",
           "required": true,
           "filterable": true,
@@ -1800,6 +2457,9 @@
         {
           "key": "size",
           "label": "Size",
+          "names": {
+            "ru": "Размер"
+          },
           "type": "number",
           "required": false,
           "filterable": false,
@@ -1808,6 +2468,9 @@
         {
           "key": "sha256",
           "label": "SHA-256",
+          "names": {
+            "ru": "SHA-256"
+          },
           "type": "text",
           "required": false,
           "filterable": false,
@@ -1816,6 +2479,9 @@
         {
           "key": "frame_range",
           "label": "Frame range",
+          "names": {
+            "ru": "Диапазон кадров"
+          },
           "type": "text",
           "required": false,
           "filterable": false,
@@ -1824,6 +2490,9 @@
         {
           "key": "description",
           "label": "Description",
+          "names": {
+            "ru": "Описание"
+          },
           "type": "longtext",
           "required": false,
           "filterable": false,
@@ -1832,6 +2501,9 @@
         {
           "key": "review_version",
           "label": "Review version",
+          "names": {
+            "ru": "Версия для ревью"
+          },
           "type": "entity",
           "required": false,
           "filterable": true,
@@ -1855,12 +2527,21 @@
     {
       "key": "time_log",
       "label": "Time Log",
+      "names": {
+        "ru": "Запись времени"
+      },
       "labelPlural": "Time Logs",
+      "pluralNames": {
+        "ru": "Учёт времени"
+      },
       "projectScoped": true,
       "fields": [
         {
           "key": "task",
           "label": "Task",
+          "names": {
+            "ru": "Задача"
+          },
           "type": "entity",
           "required": true,
           "filterable": true,
@@ -1873,6 +2554,9 @@
         {
           "key": "person",
           "label": "Person",
+          "names": {
+            "ru": "Человек"
+          },
           "type": "entity",
           "required": true,
           "filterable": true,
@@ -1888,6 +2572,9 @@
         {
           "key": "date",
           "label": "Date",
+          "names": {
+            "ru": "Дата"
+          },
           "type": "date",
           "required": true,
           "filterable": true,
@@ -1900,6 +2587,9 @@
         {
           "key": "duration",
           "label": "Duration",
+          "names": {
+            "ru": "Длительность"
+          },
           "type": "duration",
           "required": true,
           "filterable": true,
@@ -1908,6 +2598,9 @@
         {
           "key": "description",
           "label": "Description",
+          "names": {
+            "ru": "Описание"
+          },
           "type": "text",
           "required": false,
           "filterable": false,
@@ -1916,6 +2609,9 @@
         {
           "key": "cost",
           "label": "Cost",
+          "names": {
+            "ru": "Стоимость"
+          },
           "type": "currency",
           "required": false,
           "filterable": true,
@@ -1931,12 +2627,21 @@
     {
       "key": "booking",
       "label": "Booking",
+      "names": {
+        "ru": "Бронирование"
+      },
       "labelPlural": "Bookings",
+      "pluralNames": {
+        "ru": "Бронирования"
+      },
       "projectScoped": false,
       "fields": [
         {
           "key": "person",
           "label": "Person",
+          "names": {
+            "ru": "Человек"
+          },
           "type": "entity",
           "required": true,
           "filterable": true,
@@ -1949,6 +2654,9 @@
         {
           "key": "on_project",
           "label": "Project",
+          "names": {
+            "ru": "Проект"
+          },
           "type": "entity",
           "required": false,
           "filterable": true,
@@ -1961,6 +2669,9 @@
         {
           "key": "kind",
           "label": "Kind",
+          "names": {
+            "ru": "Вид"
+          },
           "type": "enum",
           "required": true,
           "filterable": true,
@@ -1968,11 +2679,17 @@
             "values": [
               {
                 "key": "project",
-                "label": "Project"
+                "label": "Project",
+                "names": {
+                  "ru": "Проект"
+                }
               },
               {
                 "key": "leave",
-                "label": "Leave"
+                "label": "Leave",
+                "names": {
+                  "ru": "Отсутствие"
+                }
               }
             ],
             "default": "project"
@@ -1981,6 +2698,9 @@
         {
           "key": "from",
           "label": "From",
+          "names": {
+            "ru": "С"
+          },
           "type": "date",
           "required": true,
           "filterable": true,
@@ -1989,6 +2709,9 @@
         {
           "key": "to",
           "label": "To",
+          "names": {
+            "ru": "По"
+          },
           "type": "date",
           "required": true,
           "filterable": true,
@@ -1997,6 +2720,9 @@
         {
           "key": "percent",
           "label": "Percent",
+          "names": {
+            "ru": "Процент"
+          },
           "type": "number",
           "required": false,
           "filterable": true,
@@ -2007,6 +2733,9 @@
         {
           "key": "note",
           "label": "Note",
+          "names": {
+            "ru": "Примечание"
+          },
           "type": "text",
           "required": false,
           "filterable": false,

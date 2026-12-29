@@ -1335,6 +1335,32 @@ describe("coreline tasks on the starter setup (ADR-0059)", { skip: skipWithoutDb
     await db.drop();
   });
 
+  test("schema names per language: show, set, remove, and the starter's Russian names (ADR-0119)", async () => {
+    assert.deepEqual(await cli(["schema", "names", "shot"]), { label: "Shot", names: { ru: "Шот" } });
+    assert.deepEqual(await cli(["schema", "names", "shot", "--plural"]), { label: "Shots", names: { ru: "Шоты" } });
+    assert.deepEqual(await cli(["schema", "names", "task.priority.urgent"]), { label: "Urgent", names: { ru: "Срочный" } });
+    assert.deepEqual(await cli(["schema", "names", "status-list:task_status.rtk"]), { label: "Retake", names: { ru: "Ретейк" } });
+    assert.deepEqual(await cli(["schema", "names", "shot.code", "ru=Шифр", "en=Shot code"]), { label: "Code", names: { ru: "Шифр", en: "Shot code" } });
+    assert.deepEqual(await cli(["schema", "names", "shot.code", "en="]), { label: "Code", names: { ru: "Шифр" } });
+    assert.deepEqual(await cli(["schema", "names", "task.priority.urgent", "ru=Горит"]), { label: "Urgent", names: { ru: "Горит" } });
+    assert.deepEqual(await cli(["schema", "names", "status-list:task_status.rtk", "ru=Переделка"]), { label: "Retake", names: { ru: "Переделка" } });
+    assert.deepEqual(await cli(["schema", "names", "status-list:task_status", "ru=Статус"]), { label: "Task status", names: { ru: "Статус" } });
+    await cli(["schema", "update-type", "shot", "--name", "ru=Кадр", "--plural-name", "ru=Кадры"]);
+    await cli(["schema", "add-field", "shot", "lens", "--label", "Lens", "--type", "text", "--name", "ru=Объектив"]);
+    const ru = await cli(["schema", "show", "--language", "ru"]);
+    assert.equal(ru.language, "ru");
+    const shot = ru.entityTypes.find((t: { key: string }) => t.key === "shot");
+    assert.deepEqual([shot.label, shot.labelPlural], ["Кадр", "Кадры"]);
+    assert.deepEqual(shot.fields.filter((f: { key: string }) => ["code", "lens"].includes(f.key)).map((f: { label: string }) => f.label), ["Шифр", "Объектив"]);
+    const task = ru.entityTypes.find((t: { key: string }) => t.key === "task");
+    assert.equal(task.fields.find((f: { key: string }) => f.key === "priority").settings.values.find((v: { key: string }) => v.key === "urgent").label, "Горит");
+    assert.equal(ru.statusLists.task_status.statuses.find((x: { key: string }) => x.key === "rtk").label, "Переделка");
+    const primary = await cli(["schema", "show", "--language", "primary"]);
+    assert.equal(primary.entityTypes.find((t: { key: string }) => t.key === "shot").label, "Shot");
+    // The admin keeps English: no account language, no header.
+    assert.equal((await cli(["schema", "show"])).entityTypes.find((t: { key: string }) => t.key === "shot").label, "Shot");
+  });
+
   test("client accounts, client groups and the client site flag (ADR-0098)", async () => {
     const schema = await new MetaService(db.pool).load();
     const p = { type: "project", id: ids.project! };

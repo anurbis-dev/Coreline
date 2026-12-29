@@ -172,7 +172,7 @@ async function seeded(idb, view = {}) {
   await settle(store);
   store.opened("views", "k1", "/tasks");
   store.save("k1", () => ({ ids: [3, 1, 2], seq: 40, records: [rec(3), rec(1)], columns: [[3, { thumb: "u3" }]], ...view }));
-  store.putDoc("schema:", { version: 7 }, store.generation);
+  store.putDoc("schema:en:", { version: 7 }, store.generation);
   await settle(store);
   return store;
 }
@@ -200,7 +200,7 @@ test("a stored view is drawn after a reload for the same person and epoch, in th
   assert.equal(view?.seq, 40);
   assert.deepEqual(view?.records.map((r) => r.id), [3, 1]);
   assert.deepEqual(view?.columns, [[3, { thumb: "u3" }]]);
-  assert.deepEqual(store.doc("schema:"), { version: 7 });
+  assert.deepEqual(store.doc("schema:en:"), { version: 7 });
   assert.equal(store.take("k1"), undefined, "taken once; later opens read it again");
   assert.deepEqual((await store.read("k1"))?.ids, [3, 1, 2]);
 });
@@ -212,7 +212,7 @@ test("another person's data is never handed out, and is cleared (rule 3)", async
   store.begin("/tasks");
   await store.adopt(2, "e1");
   assert.equal(store.take("k1"), undefined);
-  assert.equal(store.doc("schema:"), undefined);
+  assert.equal(store.doc("schema:en:"), undefined);
   assert.equal(await store.read("k1"), undefined);
   await store.writable;
   const stores = /** @type {any} */ (idb.dbs.get(DB_NAME)).stores;
@@ -228,7 +228,7 @@ test("another epoch (permissions, schema or server version changed) clears every
   store.begin("/tasks");
   await store.adopt(1, "e2");
   assert.equal(store.take("k1"), undefined);
-  assert.equal(store.doc("schema:"), undefined);
+  assert.equal(store.doc("schema:en:"), undefined);
   await store.writable;
   const stores = /** @type {any} */ (idb.dbs.get(DB_NAME)).stores;
   assert.equal(stores.get("views").size, 0);
@@ -261,8 +261,8 @@ test("a permission change clears the store, drops answers that started before, a
   store.invalidate();
   store.invalidate();
   // An answer requested before the change arrives after it: not stored.
-  store.putDoc("schema:", { old: true }, before);
-  assert.equal(store.doc("schema:"), undefined);
+  store.putDoc("schema:en:", { old: true }, before);
+  assert.equal(store.doc("schema:en:"), undefined);
   await settle(store);
   const stores = /** @type {any} */ (idb.dbs.get(DB_NAME)).stores;
   assert.equal(stores.get("views").size, 0);
@@ -407,7 +407,7 @@ async function seededTyped(idb, at) {
     store.opened("views", key, "/p");
     store.save(key, () => ({ ids: [1], seq: 5, records: [rec(1)], columns: [], types }));
   }
-  store.putDoc("schema:", { version: 10 }, store.generation);
+  store.putDoc("schema:en:", { version: 10 }, store.generation);
   store.putDoc("record:shot:3", { events: [] }, store.generation);
   store.putDoc("record:note:4", { events: [] }, store.generation);
   store.putDoc("names", { "shot:3": "sh010", "note:4": "Hello" }, store.generation);
@@ -427,7 +427,7 @@ test("a reload after a schema change drops only what views of the touched types 
   assert.equal(store.take("tasks"), undefined, "reads shot");
   assert.equal(store.take("old"), undefined, "does not say what it reads");
   assert.deepEqual(store.take("notes")?.ids, [1], "untouched: drawn from the store");
-  assert.equal(store.doc("schema:"), undefined, "every schema document goes");
+  assert.equal(store.doc("schema:en:"), undefined, "every schema document goes");
   assert.deepEqual(store.doc("names"), { "note:4": "Hello" });
   assert.deepEqual([...dropped[0] ?? []], ["shot"]);
   await settle(store);

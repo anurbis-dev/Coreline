@@ -79,3 +79,14 @@ test("a copy from Coreline's grid pastes its exact values; other clipboards thei
   assert.equal(clipboardText("a\tb", "<table><tr><td>a</td></tr></table>"), "a\tb");
   assert.equal(clipboardText("a\tb", ""), "a\tb");
 });
+
+test("a column header in another language finds its field by a translation or the stored name (ADR-0119)", () => {
+  const translated = {
+    ...shot,
+    fields: [
+      field({ key: "code", label: "Код шота", primaryLabel: "Shot code", names: { ru: "Код шота" } }),
+      field({ key: "cut_in", label: "Cut In", names: { ru: "Начало" } }),
+    ],
+  };
+  assert.deepEqual(autoMap(["Shot code", "начало", "Something"], translated), ["code", "cut_in", null]);
+});

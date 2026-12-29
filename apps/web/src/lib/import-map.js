@@ -47,7 +47,7 @@ const norm = (s) =>
     .replace(/^_|_$/g, "");
 
 /**
- * A field per column whose header names it (its key or label, ignoring case and punctuation), each field once; an
+ * A field per column whose header names it (its key, label or any translation of it, ignoring case and punctuation), each field once; an
  * EDL's "name" goes to the type's display field.
  * @param {string[]} header
  * @param {EntityType} type
@@ -63,8 +63,13 @@ export function autoMap(header, type, edl = false) {
     if (!n) return null;
     const wanted = edl && n === "name" && type.displayField ? type.displayField : null;
     const free = fields.filter((x) => !used.has(x.key));
-    // An EDL's name first, then a field's key, then its label: "code" is the field code even after one labelled Code.
-    const f = free.find((x) => x.key === wanted) ?? free.find((x) => norm(x.key) === n) ?? free.find((x) => norm(x.label) === n);
+    // An EDL's name first, then a field's key, then its label, then any other of its names (the stored one or a
+    // translation, ADR-0119): "code" is the field code even after one labelled Code.
+    const f =
+      free.find((x) => x.key === wanted) ??
+      free.find((x) => norm(x.key) === n) ??
+      free.find((x) => norm(x.label) === n) ??
+      free.find((x) => [x.primaryLabel ?? "", ...Object.values(x.names ?? {})].some((name) => norm(name) === n));
     if (!f) return null;
     used.add(f.key);
     return f.key;

@@ -39,7 +39,7 @@ describe("schema export and import", { skip: skipWithoutDb }, () => {
   test("importing the same document again changes nothing", async () => {
     const doc = await exportSchema(source.pool);
     const { plan } = await planImport(target.pool, doc);
-    assert.deepEqual(plan, { statusLists: [], entityTypes: [], fields: [], conflicts: [] });
+    assert.deepEqual(plan, { statusLists: [], entityTypes: [], fields: [], conflicts: [], names: [] });
   });
 
   test("conflicting definitions block the whole import", async () => {
