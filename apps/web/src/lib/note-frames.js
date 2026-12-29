@@ -9,6 +9,7 @@ import { timecode } from "./format.js";
  * @typedef {{ start: number, fps: number }} Clock how a video's times become source frames
  * @typedef {{ id: number, frame: number, end: number | null, text: string }} FrameNote a note with a frame
  * @typedef {{ id: number, left: number, width: number, frame: number, end: number | null, text: string }} Mark
+ * @typedef {{ left: number, width: number, marks: Mark[] }} MarkGroup marks drawn as one press target
  */
 
 /** @type {Promise<FrameRoles | null> | null} */
@@ -136,4 +137,26 @@ export function layoutMarks(notes, clock, duration, skip = () => false) {
 export function previewText(text, max = 80) {
   const line = String(text ?? "").replace(/\s+/g, " ").trim();
   return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+}
+
+/**
+ * Marks drawn as press targets: single frames closer than `minPx` on a track `trackPx` wide become one group (on a
+ * phone a 10 s clip puts a second of notes 15 px apart, under one finger), so every note stays reachable. Ranges keep
+ * a target of their own.
+ * @param {Mark[]} marks in frame order
+ * @param {number} trackPx
+ * @param {number} minPx
+ * @returns {MarkGroup[]}
+ */
+export function groupMarks(marks, trackPx, minPx) {
+  /** @type {MarkGroup[]} */
+  const out = [];
+  const near = trackPx > 0 ? (minPx / trackPx) * 100 : 0;
+  for (const m of marks) {
+    const last = out[out.length - 1];
+    const lastMark = last?.marks[last.marks.length - 1];
+    if (last && m.end === null && lastMark && lastMark.end === null && m.left - lastMark.left < near) last.marks.push(m);
+    else out.push({ left: m.left, width: m.width, marks: [m] });
+  }
+  return out;
 }

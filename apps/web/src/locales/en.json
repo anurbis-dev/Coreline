@@ -2469,6 +2469,8 @@
   "dailies.clearFrameTitle": "Take the note off its frame",
   "noteMarks.label": "Notes on frames",
   "noteMarks.mark": "{frame}: {text}",
+  "noteMarks.group": "{n} notes, first {first}",
+  "noteMarks.ofGroup": "{i} of {n} · {mark}",
   "notes.fileUnavailable": "The file cannot be shown.",
   "notes.fieldLabel": "{label}:",
   "notes.aboutRecord": "About: {name}",

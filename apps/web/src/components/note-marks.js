@@ -6,7 +6,7 @@
 import { t } from "../i18n/index.js";
 import { api } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
-import { frameLabel, layoutMarks, noteFrame, previewText } from "../lib/note-frames.js";
+import { frameLabel, groupMarks, layoutMarks, noteFrame, previewText } from "../lib/note-frames.js";
 import { realtime } from "../lib/realtime.js";
 
 /**
@@ -20,6 +20,8 @@ import { realtime } from "../lib/realtime.js";
 const TIP_MS = 3500;
 /** The most notes one item's marks read at once. */
 const LIMIT = 500;
+/** Marks closer than this (px) share one press target: a finger's width on touch screens. */
+const NEAR_PX = { fine: 14, coarse: 32 };
 
 export class NoteMarks {
   /**
@@ -43,6 +45,9 @@ export class NoteMarks {
       if (/** @type {HTMLElement} */ (e.target).closest?.(".ct-note-mark")) e.stopPropagation();
     });
     o.track.append(this.box, this.tip);
+    // Grouping depends on the track's width (a phone turned, a panel opened).
+    this.resize = typeof ResizeObserver === "function" ? new ResizeObserver(() => this.draw()) : null;
+    this.resize?.observe(o.track);
     const roles = o.roles;
     /** @type {any} */
     this.filter = {
@@ -94,28 +99,38 @@ export class NoteMarks {
     this.notes.set(rec.id, { id: rec.id, frame: f.frame, end: f.end, text: String(rec.fields?.[this.o.body] ?? "") });
   }
 
-  /** Lays the marks out again (the clip's length arrived, a note changed). */
+  /** Lays the marks out again (the clip's length arrived, a note changed, the track was resized). */
   draw() {
     const { clock } = this.o;
     const marks = layoutMarks([...this.notes.values()], clock, this.o.duration(), this.o.skip);
+    const coarse = typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
+    const groups = groupMarks(marks, this.o.track.clientWidth ?? 0, coarse ? NEAR_PX.coarse : NEAR_PX.fine);
+    const labelOf = (/** @type {import("../lib/note-frames.js").Mark} */ m) => t("noteMarks.mark", { frame: frameLabel(m.frame, m.end, clock.fps), text: previewText(m.text) });
     render(
       this.box,
-      marks.map((m) => {
-        const label = t("noteMarks.mark", { frame: frameLabel(m.frame, m.end, clock.fps), text: previewText(m.text) });
+      groups.map((g) => {
+        const first = /** @type {import("../lib/note-frames.js").Mark} */ (g.marks[0]);
+        const many = g.marks.length > 1;
+        // A group: each press goes to its next note; its preview names that note and its place in the group.
+        let at = 0;
+        const label = many ? t("noteMarks.group", { n: g.marks.length, first: labelOf(first) }) : labelOf(first);
         const el = h(
           "button",
           {
             type: "button",
-            class: `ct-note-mark${m.end !== null ? " ct-note-mark--range" : ""}`,
-            style: `left:${m.left.toFixed(3)}%;${m.end !== null ? `width:${m.width.toFixed(3)}%;` : ""}`,
+            class: `ct-note-mark${first.end !== null ? " ct-note-mark--range" : ""}${many ? " ct-note-mark--group" : ""}`,
+            style: `left:${g.left.toFixed(3)}%;${first.end !== null ? `width:${g.width.toFixed(3)}%;` : ""}`,
             "aria-label": label,
-            "data-frame": String(m.frame),
+            "data-frame": String(first.frame),
           },
           h("i", { "aria-hidden": "true" }),
+          many ? h("b", { "aria-hidden": "true" }, String(g.marks.length)) : null,
         );
         el.addEventListener("click", () => {
+          const m = /** @type {import("../lib/note-frames.js").Mark} */ (g.marks[at % g.marks.length]);
+          at++;
           this.o.seek(m.frame);
-          this.showTip(el, label, true);
+          this.showTip(el, many ? t("noteMarks.ofGroup", { i: g.marks.indexOf(m) + 1, n: g.marks.length, mark: labelOf(m) }) : label, true);
         });
         el.addEventListener("pointerenter", (e) => {
           if (/** @type {PointerEvent} */ (e).pointerType !== "touch") this.showTip(el, label, false);
@@ -153,6 +168,7 @@ export class NoteMarks {
   destroy() {
     this.ticket++;
     this.stop();
+    this.resize?.disconnect();
     clearTimeout(this.tipTimer);
     this.box.remove();
     this.tip.remove();

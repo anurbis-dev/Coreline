@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { frameLabel, frameOfTime, layoutMarks, loadFrameRoles, noteFrame, orderRange, previewText, resetFrameRoles, startFrameOf, timeOfFrame } from "./note-frames.js";
+import { frameLabel, frameOfTime, groupMarks, layoutMarks, loadFrameRoles, noteFrame, orderRange, previewText, resetFrameRoles, startFrameOf, timeOfFrame } from "./note-frames.js";
 
 const roles = { type: "note", frame: "frame", frameEnd: "frame_end", startFrame: { version: "first_frame" } };
 
@@ -72,4 +72,13 @@ test("the roles are read once per page, and again after a failure", async () => 
   assert.deepEqual(await loadFrameRoles(ok), roles);
   assert.equal(calls, 2);
   resetFrameRoles();
+});
+
+test("marks closer than a finger share one target; ranges keep their own", () => {
+  const m = (/** @type {number} */ id, /** @type {number} */ left, /** @type {number | null} */ end = null) => ({ id, left, width: end === null ? 0 : 5, frame: id, end, text: "" });
+  const marks = [m(1, 10), m(2, 15), m(3, 40), m(4, 42, 50), m(5, 43)];
+  // 200 px track, 32 px targets: 16 % apart or less is one group.
+  assert.deepEqual(groupMarks(marks, 200, 32).map((g) => g.marks.map((x) => x.id)), [[1, 2], [3], [4], [5]]);
+  assert.deepEqual(groupMarks(marks, 2000, 14).map((g) => g.marks.length), [1, 1, 1, 1, 1], "a wide track keeps them apart");
+  assert.deepEqual(groupMarks(marks, 0, 32).length, 5);
 });

@@ -169,3 +169,34 @@ test("notes with frames become marks that seek, preview, follow deltas and skip 
   assert.equal(stopped, true);
   assert.equal(track.children.length, 0);
 });
+
+test("close marks on a narrow track are one target that steps through its notes", async () => {
+  /** @type {(msg: any) => void} */
+  let push = () => {};
+  const records = [
+    { id: 1, fields: { frame: 1010, body: "One" } },
+    { id: 2, fields: { frame: 1012, body: "Two" } },
+  ];
+  const deps = {
+    api: async () => ({ records }),
+    subscribe: (/** @type {any} */ _s, /** @type {any} */ on) => {
+      push = on;
+      return () => {};
+    },
+  };
+  const track = Object.assign(new FakeNode("div"), { clientWidth: 150 });
+  /** @type {number[]} */
+  const seeks = [];
+  const marks = new NoteMarks({ track: /** @type {any} */ (track), roles, anchor: "about", body: "body", item: { type: "version", id: 9 }, clock: { start: 1000, fps: 10 }, duration: () => 10, seek: (f) => seeks.push(f), deps: /** @type {any} */ (deps) });
+  push({ t: "view", ids: [1, 2] });
+  await tick();
+  assert.equal(marks.box.children.length, 1);
+  const group = marks.box.children[0];
+  assert.match(group.attrs.get("class"), /ct-note-mark--group/);
+  assert.equal(group.attrs.get("aria-label"), "noteMarks.group");
+  group.fire("click");
+  group.fire("click");
+  group.fire("click");
+  assert.deepEqual(seeks, [1010, 1012, 1010]);
+  marks.destroy();
+});

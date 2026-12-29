@@ -5260,6 +5260,8 @@
   "dailies.clearFrameTitle": "Отвязать заметку от кадра",
   "noteMarks.label": "Заметки на кадрах",
   "noteMarks.mark": "{frame}: {text}",
+  "noteMarks.group": "Заметок: {n}, первая {first}",
+  "noteMarks.ofGroup": "{i} из {n} · {mark}",
   "admin.signIn": "Вход",
   "signIn.ssoRequiredError": "В этой студии вход выполняется через провайдера удостоверений. Воспользуйтесь кнопкой выше.",
   "signIn.sso.with": "Войти через {name}",

@@ -35,7 +35,7 @@ Which number is stored:
 
 ### Schema and configuration
 
-- **The starter template** gets `note.frame` ("Frame") and `note.frame_end` ("Frame end"): number fields, whole numbers, filterable. As with ADR-0067's `note.links`, servers already set up keep their schema; an administrator adds the two fields in the admin panel, and until then nothing changes.
+- **The starter template** gets `note.frame` ("Frame") and `note.frame_end` ("Frame end"): number fields, whole numbers, filterable. As with ADR-0067's `note.links`, servers already set up keep their schema; an administrator adds the two fields in the admin panel or imports the template again (`coreline schema import templates/production-schema.json`, which only adds what is missing), and until then nothing changes.
 - **`review.noteMirror` names them**, beside the other note roles (ADR-0042):
   - `fields.frame` and `fields.frameEnd` (default `frame` and `frame_end`);
   - `startFrame`: reviewed record type → its number field holding the first frame (default `{ "version": "first_frame" }`).
@@ -52,9 +52,10 @@ Which number is stored:
 ### Reading frames
 
 - **Seek on click.** The frame shown in the dailies box seeks the player there. In the review screen and the compare, Sight's own notes panel already seeks on a click.
-- **Timeline marks.** On the review screen and the screening, note records about the item with a frame get a mark on the player's timeline (a band for a range), beside Sight's marks: a click or tap seeks there, hover (and a tap on touch) shows the note's first words, author and frame. Notes Sight already marks (mirrored notes, on the same frame) are not marked twice. The marks are a live view of the item's notes (deltas, rule 5), read through `/api/query`, so only notes the reader may see are marked. Each mark has a 44 px tall touch target on touch screens.
-- **Marks live in Sight's timeline element** (`.vbar .vtrack`), added by Coreline beside Sight's own `.an-marks` box. Sight's files are not edited; like ADR-0042's toolbar rules, this leans on Sight's class names, guarded by a test.
-- **Compare:** Sight's compare has one shared timeline and draws its annotator's marks there itself; marks for note records in the compare are a follow-up for Sight (a hook for host marks on the shared timeline).
+- **Timeline marks.** On the review screen and the screening, note records about the item with a frame get a mark on the player's timeline (a band for a range), beside Sight's marks: a click or tap seeks there; hover or focus shows the note's frame, timecode and first words, and a tap shows them for a few seconds. Notes Sight already marks (mirrored notes, on the same frame) are not marked twice. The marks are a live view of the item's notes (deltas, rule 5), read through `/api/query`, so only notes the reader may see are marked.
+- **Touch.** Each mark is a press target the full height of the track (44 px on touch screens) and 32 px wide on a coarse pointer. Marks closer than a target's width (on a phone a 10 s clip puts a second of notes 15 px apart) are drawn as one target with a count; each press goes to its next note and the preview says which ("1 of 2 · …"). Ranges keep their own target.
+- **Where the marks live.** The video bar is Coreline's own element (`videoBarElement`, `ui/sight-player.js`); Coreline adds its marks to the bar's track beside Sight's `.an-marks` box. Sight's files are not edited. Skipping Sight's frames reads Sight's mark elements (`.an-mk[data-t]`, seconds), guarded by a test in `vendor-sight.test.js`.
+- **Compare:** Sight's compare has one shared timeline and draws its annotator's marks there itself; marks for note records in the compare are a follow-up for Sight (a hook for host marks on the shared timeline). Clicking a note in the compare's notes panel already seeks (Sight).
 
 ### Permissions and journal
 

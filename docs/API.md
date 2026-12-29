@@ -372,7 +372,7 @@ Each review note is mirrored into a note record (the setting `review.noteMirror`
 
 | Method and path | Body | Returns |
 |---|---|---|
-| `GET /api/review/note-mirror` | | `{ active, problem, config }`: whether the mirror runs, and why not |
+| `GET /api/review/note-mirror` | | `{ active, problem, config, frames }`: whether the mirror runs, and why not; `frames` = `{ type, frame, frameEnd, startFrame }`, the note fields holding a note's frame and frame range and each reviewed type's first-frame field (ADR-0123; a field missing on the schema is null), for any signed-in user |
 | `POST /api/review/:type/:id/:field/mirror` | | `{ seq, notes }`: every note of the review mirrored again (missing records made, owned fields rewritten); needs `write`; 409 when the mirror is off |
 | `GET /api/review-notes/:type/:id` | | `{ type, id, field, row, reply, compare? }`: the review a mirrored note comes from; 404 unless you see the note and the review. A note written in the version compare (FORMAT.md `compare`, ADR-0111) adds `compare: { takes: [{ type, id, field }], at }`: the compared takes in layer order that you may see (two or more, else no `compare`) and the note's frame in seconds (null for a picture). CLI: `coreline review note TYPE ID` |
 
