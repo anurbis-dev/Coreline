@@ -26,6 +26,7 @@ export function defaultViews(views: ViewConfig[]): ViewConfig[] {
 interface SchemaDocument {
   entityTypes?: Array<{
     key: string;
+    label?: string;
     fields?: Array<{ key: string; label: string; type: string; settings?: { statusList?: string } }>;
   }>;
   statusLists?: Record<string, { statuses?: Array<{ key: string; label: string; color?: string; hidden?: boolean }> }>;
@@ -39,7 +40,7 @@ interface PanelField {
 }
 
 /** What a panel needs from GET /api/schema: field key, label, type, and non-hidden statuses. */
-function panelMeta(doc: SchemaDocument, type: string): { key: string; fields: PanelField[] } | null {
+function panelMeta(doc: SchemaDocument, type: string): { key: string; label: string; fields: PanelField[] } | null {
   const entity = doc.entityTypes?.find((t) => t.key === type);
   if (!entity) return null;
   const fields = (entity.fields ?? []).map((f) => {
@@ -51,7 +52,8 @@ function panelMeta(doc: SchemaDocument, type: string): { key: string; fields: Pa
     }
     return field;
   });
-  return { key: entity.key, fields };
+  // The type's own name (ADR-0120), in the account's language as the server resolved it, for Deck's program rows.
+  return { key: entity.key, label: typeof entity.label === "string" && entity.label ? entity.label : entity.key, fields };
 }
 
 export const TOKEN_HEADER = "x-coreline-agent-token";
@@ -85,12 +87,29 @@ export class Unreachable extends ServerError {
   }
 }
 
-/** Calls the server with the agent's API key. */
-export function serverCaller(server: string, apiKey: string): ApiCall {
+/**
+ * A value fit for the Accept-Language header from a list of language tags (`ru-RU,en-US`, ADR-0120), or null. Tags that
+ * are not plain BCP 47 shapes are dropped, so nothing else can reach the header.
+ */
+export function acceptLanguageHeader(value: string | null | undefined): string | null {
+  const tags = (value ?? "")
+    .split(",")
+    .map((tag) => tag.trim())
+    .filter((tag) => /^[A-Za-z]{1,8}(-[A-Za-z0-9]{1,8})*$/.test(tag))
+    .slice(0, 8);
+  return tags.length ? tags.join(",") : null;
+}
+
+/** Calls the server with the agent's API key, and the system languages as Accept-Language when Deck gave them. */
+export function serverCaller(server: string, apiKey: string, acceptLanguage: string | null = null): ApiCall {
   return async (method, path, body) => {
     const res = await fetch(server + path, {
       method,
-      headers: { authorization: `Bearer ${apiKey}`, ...(body === undefined ? {} : { "content-type": "application/json" }) },
+      headers: {
+        authorization: `Bearer ${apiKey}`,
+        ...(acceptLanguage ? { "accept-language": acceptLanguage } : {}),
+        ...(body === undefined ? {} : { "content-type": "application/json" }),
+      },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     const text = await res.text();
@@ -262,6 +281,14 @@ export function startLocalApi(opts: {
     extra.clear();
     schemaDoc = null;
     schemaGeneration++;
+    emit("schema", {});
+  });
+  // The account language changed (ADR-0120): the schema copy holds names in the old one. Deck hears it on /events,
+  // reads the new language from /status and the type names again.
+  const dropLanguage = opts.sync.whenLanguage((language) => {
+    schemaDoc = null;
+    schemaGeneration++;
+    emit("schema", { language });
   });
   // A project's pipeline configuration changed (ADR-0052): its software is read again on the next ask, and Deck's
   // window is told, so it shows the new list without polling. Null is the studio configuration, under every project.
@@ -337,6 +364,8 @@ export function startLocalApi(opts: {
     if (path[0] === "status" && path.length === 1) {
       return reply(200, {
         connected: opts.sync.connected,
+        // The account's own language choice (ADR-0120): null for none, absent until the server said.
+        ...(opts.sync.language !== undefined ? { language: opts.sync.language } : {}),
         seq: opts.cache.seq,
         lastError: opts.sync.lastError,
         apps: Object.keys(opts.apps ?? {}),
@@ -830,6 +859,7 @@ export function startLocalApi(opts: {
           new Promise<void>((done) => {
             clearInterval(ping);
             dropSchema();
+            dropLanguage();
             dropPipeline();
             for (const s of streams) s.end();
             server.close(() => done());

@@ -259,6 +259,45 @@ describe("Deck with the agent as its child", { skip: skipWithoutDb, concurrency:
     assert.equal((await launcher.signOut()).ok, true);
   });
 
+  test("Deck follows the account language live, and type names come from the server in it (ADR-0120)", async () => {
+    const configPath = await computer();
+    const { launcher } = deck(configPath);
+    /** @type {Array<string | null>} */
+    const seen = [];
+    launcher.on("change", () => {
+      const language = launcher.state().language;
+      if (seen.at(-1) !== language) seen.push(language);
+    });
+    try {
+      assert.equal((await launcher.signIn({ server, login: "bob", password: "bob-password-1" })).ok, true);
+      assert.equal(launcher.state().language, null, "no account language: Deck follows the system");
+      await eventually(async () => (await launcher.poll()).connected, "the agent connects");
+      assert.deepEqual(await launcher.typeNames(["task", "task", "no_such_type"]), { task: "Task" });
+
+      // Changed on the web: the server tells the agent's socket, the agent tells Deck.
+      await authService.setLanguage(ids.bob, "ru");
+      await eventually(async () => (await launcher.poll(), launcher.state().language === "ru"), "the account language");
+      assert.equal((await readConfig(configPath))?.user?.language, "ru", "kept for the next start");
+      assert.deepEqual(await launcher.typeNames(["task"]), { task: "Задача" }, "the agent read the schema again in Russian");
+
+      // The next start is in the account language before the server answers.
+      await launcher.agent.stop();
+      const again = deck(configPath).launcher;
+      again.keys.key = /** @type {any} */ (launcher.keys).key;
+      again.held = true;
+      await again.boot();
+      assert.equal(again.state().language, "ru");
+
+      await authService.setLanguage(ids.bob, null);
+      launcher.startAgent();
+      await eventually(async () => (await launcher.poll(), launcher.state().language === null), "back to the system's language");
+      assert.deepEqual(await launcher.typeNames(["task"]), { task: "Task" });
+      assert.deepEqual(seen, [null, "ru", null]);
+    } finally {
+      await launcher.signOut();
+    }
+  });
+
   test("a key in agent.json from the old window moves to the key store on start, and Deck stays signed in", async () => {
     const configPath = await computer();
     const session = await openSession(server, "ann", "ann-password-1");

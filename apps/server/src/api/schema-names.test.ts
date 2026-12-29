@@ -24,7 +24,7 @@ describe("schema display names per language", { skip: skipWithoutDb }, () => {
   let wsUrl = "";
   const tokens: Record<string, string> = {};
 
-  const call = async (method: "GET" | "POST" | "PATCH", url: string, json?: unknown, who = "admin", headers: Record<string, string> = {}) => {
+  const call = async (method: "GET" | "POST" | "PATCH" | "PUT", url: string, json?: unknown, who = "admin", headers: Record<string, string> = {}) => {
     const res = await app.inject({ method, url, headers: { authorization: `Bearer ${tokens[who]}`, ...headers }, ...(json !== undefined ? { payload: json as object } : {}) });
     return { status: res.statusCode, body: (res.headers["content-type"]?.toString().includes("json") ? res.json() : res.body) as any, headers: res.headers };
   };
@@ -212,6 +212,41 @@ describe("schema display names per language", { skip: skipWithoutDb }, () => {
       assert.equal((await call("PATCH", "/api/schema/entity-types/shot", { names: { ru: "Шот" } })).status, 200);
     } finally {
       for (const c of [ann, bobRu, bob]) c.ws.close();
+    }
+  });
+
+  test("realtime: hello carries the account language, and a change reaches only that account's sockets (ADR-0120)", async () => {
+    const open = (who: string) =>
+      new Promise<{ ws: WebSocket; messages: Array<Record<string, unknown>> }>((resolve, reject) => {
+        const ws = new WebSocket(wsUrl, { headers: { authorization: `Bearer ${tokens[who]}` } });
+        const messages: Array<Record<string, unknown>> = [];
+        ws.on("message", (d) => messages.push(JSON.parse(d.toString())));
+        ws.once("open", () => resolve({ ws, messages }));
+        ws.once("error", reject);
+      });
+    const waitFor = async (messages: Array<Record<string, unknown>>, t: string) => {
+      for (let i = 0; i < 100 && !messages.some((m) => m.t === t); i++) await new Promise((r) => setTimeout(r, 30));
+      return messages.find((m) => m.t === t);
+    };
+    const ann = await open("ann");
+    const bob = await open("bob");
+    try {
+      assert.equal((await waitFor(ann.messages, "hello"))?.language, "ru");
+      assert.equal((await waitFor(bob.messages, "hello"))?.language, null);
+      const bobConn = () =>
+        [...(hub as unknown as { conns: Set<{ user: { login: string }; access: { schema: ReturnType<typeof localizeSchema> } }> }).conns].find((c) => c.user.login === "bob")!;
+      assert.equal(bobConn().access.schema.types.get("shot")!.label, "Shot");
+      assert.equal((await call("PUT", "/api/auth/language", { language: "ru" }, "bob")).status, 200);
+      assert.deepEqual(await waitFor(bob.messages, "language"), { t: "language", language: "ru" });
+      assert.equal(bobConn().access.schema.types.get("shot")!.label, "Шот", "the socket reads the new language");
+      // An unrelated account's socket hears nothing.
+      await new Promise((r) => setTimeout(r, 100));
+      assert.equal(ann.messages.some((m) => m.t === "language"), false);
+      assert.equal((await call("PUT", "/api/auth/language", { language: null }, "bob")).status, 200);
+      for (let i = 0; i < 100 && bob.messages.filter((m) => m.t === "language").length < 2; i++) await new Promise((r) => setTimeout(r, 30));
+      assert.deepEqual(bob.messages.filter((m) => m.t === "language").at(-1), { t: "language", language: null });
+    } finally {
+      for (const c of [ann, bob]) c.ws.close();
     }
   });
 
