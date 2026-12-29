@@ -1,6 +1,6 @@
 import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { copyFile, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createTestDb, skipWithoutDb, type TestDb } from "../../server/src/db/testing.ts";
@@ -210,6 +210,7 @@ describe("media processing", { skip: skipWithoutDb || (hasFfmpeg ? false : "ffmp
     const web = out.find((r) => r.kind === "web")!;
     assert.equal(web.extra?.audio, true);
     assert.match(String(web.extra?.scrubAudioError), /ffmpeg failed/);
+    await rm(dir, { recursive: true, force: true });
   });
 
   test("scrub sound arguments: the first audio stream, mono, 16 kHz, raw s16le, aligned to time 0", () => {
