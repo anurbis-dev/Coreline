@@ -230,6 +230,13 @@ export interface Notification {
   project: number | null;
   actor: { id: number; login: string; name: string } | null;
   changes: Record<string, unknown>;
+  /**
+   * Names in the reader's language (ADR-0122), from the reader's access schema: the record type's, and the changed
+   * fields' that the reader may see, in the order of the type's fields. Read time, so a rename or a language change
+   * reaches every notification.
+   */
+  typeLabel: string;
+  fields: Array<{ key: string; label: string }>;
 }
 
 /** Inbox filters (ADR-0062): mentions; links added to me (assigned, addressed, copied); records I follow or watch. */
@@ -285,11 +292,15 @@ export async function listNotifications(
         project: null,
         actor: null,
         changes: { key: c.key ?? null, disabled_reason: reason, detail: c.detail ?? null },
+        typeLabel: "",
+        fields: [],
       });
       continue;
     }
     if (!visible.has(key)) continue;
-    const fields = access.schema.types.get(x.entity_type)!.fields;
+    const type = access.schema.types.get(x.entity_type)!;
+    const fields = type.fields;
+    const changes = Object.fromEntries(Object.entries(x.changes as Record<string, unknown>).filter(([k]) => fields.has(k)));
     notifications.push({
       id: Number(x.id),
       seq: Number(x.seq),
@@ -302,7 +313,9 @@ export async function listNotifications(
       display: visible.get(key) ?? null,
       project: x.project_id === null ? null : Number(x.project_id),
       actor: x.uid ? { id: Number(x.uid), login: x.login, name: x.name } : null,
-      changes: Object.fromEntries(Object.entries(x.changes as Record<string, unknown>).filter(([k]) => fields.has(k))),
+      changes,
+      typeLabel: type.label,
+      fields: [...fields.values()].filter((f) => f.def.key in changes).map((f) => ({ key: f.def.key, label: f.label })),
     });
   }
   return { notifications, unread: await unreadCount(pool, access.user.id), nextBefore: r.rowCount === limit ? Number(r.rows[r.rowCount - 1].id) : null };

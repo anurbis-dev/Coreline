@@ -114,3 +114,34 @@ export function acceptedLanguage(header: string | null | undefined): UiLanguage 
   }
   return null;
 }
+
+/** A built-in display name: the primary (English) label and its translations (ADR-0122). */
+export interface BuiltinName {
+  label: string;
+  names: Names;
+}
+
+/**
+ * Names of the schema items the server makes itself (ADR-0122): the project type and its name field, the thumbnail
+ * field of every new type, the client-site flag, and the system columns of every type. The project column has no
+ * entry: it reads the project type's names until an administrator renames it.
+ */
+export const BUILTIN_NAMES = {
+  projectType: { label: "Project", names: { ru: "Проект" } },
+  projectTypePlural: { label: "Projects", names: { ru: "Проекты" } },
+  projectName: { label: "Name", names: { ru: "Название" } },
+  thumbnail: { label: "Thumbnail", names: { ru: "Превью" } },
+  clientFlag: { label: "Show on client site", names: { ru: "Показывать на сайте клиента" } },
+  id: { label: "ID", names: {} },
+  created_at: { label: "Created", names: { ru: "Создано" } },
+  updated_at: { label: "Updated", names: { ru: "Обновлено" } },
+} as const satisfies Record<string, BuiltinName>;
+
+/** The system columns every entity type has; `project` only on project-scoped types (ADR-0122). */
+export const SYSTEM_FIELDS = ["id", "created_at", "updated_at", "project"] as const;
+export type SystemField = (typeof SYSTEM_FIELDS)[number];
+
+/** Whether a field key is a system column. */
+export function isSystemField(key: string): key is SystemField {
+  return (SYSTEM_FIELDS as readonly string[]).includes(key);
+}

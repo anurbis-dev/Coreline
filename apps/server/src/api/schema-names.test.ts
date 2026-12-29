@@ -221,7 +221,9 @@ describe("schema display names per language", { skip: skipWithoutDb }, () => {
     assert.deepEqual(shot.names, { ru: "Шот" });
     assert.deepEqual(shot.pluralNames, { ru: "Шоты" });
     assert.deepEqual(shot.fields.find((f) => f.key === "code")!.names, { ru: "Шифр" });
-    assert.equal(doc.entityTypes.find((t) => t.key === "project")!.names, undefined, "no empty maps in the file");
+    assert.equal(shot.fields.find((f) => f.key === "status")!.names, undefined, "no empty maps in the file");
+    // The server's own items carry built-in translations (ADR-0122).
+    assert.deepEqual(doc.entityTypes.find((t) => t.key === "project")!.names, { ru: "Проект" });
 
     // Round trip to an empty server.
     const other = await createTestDb();

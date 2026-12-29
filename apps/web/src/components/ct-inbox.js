@@ -7,7 +7,7 @@
 import { locale, t } from "../i18n/index.js";
 import { api, errorMessageKey } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
-import { excerpt, firstUnread, inboxPath, REASONS, step } from "../lib/inbox.js";
+import { excerpt, firstUnread, inboxMessage, inboxPath, REASONS, step } from "../lib/inbox.js";
 import { NAMES_EVENT, links } from "../lib/links.js";
 import { notesOf } from "../lib/notes.js";
 import { UNREAD_EVENT, realtime } from "../lib/realtime.js";
@@ -24,7 +24,7 @@ import { createRecordView } from "./entity/record-view.js";
 /**
  * @typedef {import("../lib/schema.js").Schema} Schema
  * @typedef {import("./entity/record-view.js").CtRecordView} CtRecordView
- * @typedef {{ id: number, seq: number, at: string, read: boolean, reasons: string[], op: string, type: string, recordId: number, display: string | null, project: number | null, actor: { name?: string, login?: string } | null, changes: Record<string, [unknown, unknown]> | null }} Item
+ * @typedef {{ id: number, seq: number, at: string, read: boolean, reasons: string[], op: string, type: string, recordId: number, display: string | null, project: number | null, actor: { name?: string, login?: string } | null, changes: Record<string, [unknown, unknown]> | null, typeLabel?: string, fields?: { key: string, label: string }[] }} Item
  * @typedef {import("../lib/inbox.js").Reason} Reason
  */
 
@@ -350,10 +350,7 @@ export class CtInbox extends HTMLElement {
 
   /** @param {Item} item */
   describe(item) {
-    const type = this.schema?.entityTypes.find((x) => x.key === item.type);
-    if (item.op === "create") return t("inbox.created", { type: type?.label ?? item.type });
-    const fields = Object.keys(item.changes ?? {}).map((key) => type?.fields.find((f) => f.key === key)?.label ?? key);
-    return fields.length ? t("inbox.changed", { fields: fields.join(", ") }) : t("inbox.updated", { type: type?.label ?? item.type });
+    return t(...inboxMessage(item, this.schema?.entityTypes.find((x) => x.key === item.type)));
   }
 
   /**

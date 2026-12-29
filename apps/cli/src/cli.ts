@@ -68,6 +68,7 @@ Schema       schema show [--language en|ru|primary] | schema export [--out FILE]
              schema update-field TYPE FIELD [--label L] [--description D] [--required|--unique|--project-default true|false] [--settings JSON] [--query JSON]
                   [--formula EXPR] [--type T] [--decimals N|null]   (formula fields, ADR-0093)
                   [--default VALUE|null]   (ADR-0030: wtg, 0, true, {"today":true}, {"now":true}, {"me":true}; null removes it)
+                  System columns (id, created_at, updated_at, project) take --label and --name only (ADR-0122)
              schema retire-type|restore-type TYPE | retire-field|restore-field TYPE FIELD | retired
              schema order-fields TYPE f1,f2,... | update-status-list KEY [--label L] [--statuses JSON]
              schema project-types PROJECT_ID [--set type=true|false|default...] | schema show [--project ID]

@@ -548,9 +548,10 @@ describe("client review migration", { skip: skipWithoutDb }, () => {
     const db = await createTestDb({ migrate: false });
     const dir = await mkdtemp(join(tmpdir(), "coreline-migrations-"));
     try {
-      // Today's metadata code (the template import below) also needs the translation columns of 0059 (ADR-0119), an
-      // additive migration that nothing 0045 reads depends on: applied early, so the final migration skips it.
-      for (const name of await readdir(MIGRATIONS_DIR)) if (name < "0045" || name.startsWith("0059_")) await cp(join(MIGRATIONS_DIR, name), join(dir, name));
+      // Today's metadata code (the template import below) also needs the translation columns of 0059 (ADR-0119) and the
+      // system column names of 0061 (ADR-0122), additive migrations that nothing 0045 reads depends on: applied early,
+      // so the final migration skips them.
+      for (const name of await readdir(MIGRATIONS_DIR)) if (name < "0045" || name.startsWith("0059_") || name.startsWith("0061_")) await cp(join(MIGRATIONS_DIR, name), join(dir, name));
       const c = await db.pool.connect();
       let first: Record<string, number> = {};
       try {
