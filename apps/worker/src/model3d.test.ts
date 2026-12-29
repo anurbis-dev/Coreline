@@ -172,9 +172,7 @@ describe("the 3D renderer process", { skip: hasFfmpeg ? false : "ffmpeg not inst
     assert.equal(r.triangles, 12);
   });
 
-  test("Gaussian splats and archives without a model are not drawn: they keep their icon", async () => {
-    assert.deepEqual((await render("scan.ply", splatPly())).r, { drawn: false, reason: "a Gaussian splat" });
-    assert.deepEqual((await render("scan.spz", Buffer.alloc(10))).r, { drawn: false, reason: "a Gaussian splat" });
+  test("archives without a model are not drawn: they keep their icon (splats: splat.test.ts)", async () => {
     assert.deepEqual((await render("pics.zip", makeZip([{ name: "a.png", data: "x" }]))).r, { drawn: false, reason: "the archive holds no model" });
   });
 
@@ -269,12 +267,12 @@ describe("3D posters in the media pipeline", { skip: skipWithoutDb || (hasFfmpeg
     assert.equal(r.web, undefined);
   });
 
-  test("a model archive gets a poster; an archive without a model and a splat get none and are ready", async () => {
+  test("a model archive gets a poster; an archive without a model and a splat variant not read get none and are ready", async () => {
     const g = cubeGltfWithBin("cube.bin");
     const archive = await addFile("set.zip", makeZip([{ name: "scene.gltf", data: g.gltf }, { name: "cube.bin", data: g.bin }]), "application/zip");
     await processFile(db.pool, storages, archive);
     assert.equal((await db.pool.query("SELECT count(*)::int AS n FROM renditions WHERE file_id = $1", [archive])).rows[0].n, 2);
-    for (const [name, bytes] of [["pictures.zip", makeZip([{ name: "a.txt", data: "x" }])], ["broken.zip", "PK this is not an archive"], ["scan.ply", splatPly()]] as const) {
+    for (const [name, bytes] of [["pictures.zip", makeZip([{ name: "a.txt", data: "x" }])], ["broken.zip", "PK this is not an archive"], ["future.sog", makeZip([{ name: "meta.json", data: '{"version":9,"count":1}' }])]] as const) {
       const id = await addFile(name, bytes, "application/octet-stream");
       await processFile(db.pool, storages, id);
       const f = (await db.pool.query("SELECT status, error FROM files WHERE id = $1", [id])).rows[0];
