@@ -4,6 +4,7 @@ import { parseArgs } from "node:util";
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { createServer } from "node:http";
+import { createHash, randomBytes } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { WebSocket } from "ws";
 import { parseTree, treeNodeCondition, addDays, addWorkdaysTo, dayNumber, LINK_KINDS, linkHolds, PLAIN_TERM, termsById, type Span, withTerm, type LinkKind, availablePlugins, holidaySet, edlRows, enabledPlugins, joinAll, joinPause, parseCsv, parseEdl, PathError, pauseAt, shiftWorkdays, splitAt, type DayRange, type SoftwareDef, type SplitDates, widgetReadBody, linkedReadBody, webPageState, fillEmbedUrl, embedTokens, isFieldToken, hostAllowed, type RecordRef, typesLookup, type LinkWidget, type FieldInfo, parseDuration as parseDurationText, openTab, tabsOf, addTab, renameTab, removeTab, moveTab, moveWidgetToTab, TabEditError, type TabbedDefinition, UI_LANGUAGES } from "@coreline/shared";
@@ -21,6 +22,10 @@ export interface Io {
   configPath: string;
   /** Resolves when the user interrupts a stream (Ctrl+C); tests resolve it themselves. */
   interrupted?: Promise<void>;
+  /** Opens a URL in the system browser (provider sign-in, ADR-0117); without it the URL is only printed. */
+  openUrl?(url: string): void | Promise<void>;
+  /** The computer's name, shown to the person approving a provider sign-in (ADR-0117). */
+  hostName?: string;
 }
 
 interface Config {
@@ -41,6 +46,8 @@ class CliError extends Error {
 export const USAGE = `coreline <command> [options]   (all output is JSON; add --pretty for indentation)
 
 Session      login --server URL --login NAME [--password-stdin] [--code CODE|--recovery-code CODE] | login --server URL --local | logout | whoami
+             login --server URL --sso [--provider KEY] [--device] [--no-browser]   (sign in through the studio's identity provider
+                  in the browser, ADR-0117; --device prints a code to enter on any device, for SSH and headless machines)
                   (a second stdin line is the authenticator code; ADR-0114)
              login --server URL --token-stdin   (stores an API key instead: for accounts that sign in through their provider)
 My account   me [account] | me sessions | me revoke-sessions [--session ID]   (ADR-0054)
@@ -702,9 +709,19 @@ async function login(rest: string[], io: Io): Promise<unknown> {
     code: { type: "string" },
     "recovery-code": { type: "string" },
     "token-stdin": { type: "boolean" },
+    sso: { type: "boolean" },
+    provider: { type: "string" },
+    device: { type: "boolean" },
+    "no-browser": { type: "boolean" },
   });
   const config = await loadConfig(io);
   const server = (values.server ?? envVar(io.env, "SERVER") ?? config.server)?.replace(/\/$/, "");
+  if (values.sso || values.device) {
+    if (!server) throw new CliError(EXIT.usage, "login --sso needs --server URL");
+    const res = values.device ? await deviceSignIn(server, io) : await loopbackSignIn(server, await ssoProvider(server, values.provider), io, !values["no-browser"]);
+    await saveConfig(io, { server, token: res.token });
+    return { user: res.user, expiresAt: res.expiresAt, server, via: "sso" };
+  }
   if (values["token-stdin"]) {
     // An API key instead of a sign-in (ADR-0114): how an account that signs in through its provider uses the CLI.
     if (!server) throw new CliError(EXIT.usage, "login --token-stdin needs --server URL");
@@ -742,6 +759,138 @@ async function login(rest: string[], io: Io): Promise<unknown> {
       ? { twoFactorSetupRequired: true, note: 'the studio requires two-factor authentication: "coreline me 2fa setup", then "coreline me 2fa enable CODE"' }
       : {};
   return { user: res.user, expiresAt: res.expiresAt, server, ...forced };
+}
+
+// --- Provider sign-in handed off from the browser (ADR-0117) ------------------------------------------
+
+type SsoSession = { token: string; user: unknown; expiresAt: string };
+/** How long the CLI waits for the browser: the server forgets the request after ten minutes. */
+const SSO_WAIT_MS = 10 * 60 * 1000;
+
+function pkcePair(): { verifier: string; challenge: string } {
+  const verifier = randomBytes(32).toString("base64url");
+  return { verifier, challenge: createHash("sha256").update(verifier).digest("base64url") };
+}
+
+/** The provider to sign in with: the one named, or the only enabled one. */
+async function ssoProvider(server: string, wanted: string | undefined): Promise<string> {
+  const { providers } = (await new Api(server, null).call("GET", "/api/auth/providers")) as { providers: Array<{ key: string; name: string }> };
+  if (wanted) {
+    if (!providers.some((p) => p.key === wanted)) throw new CliError(EXIT.notFound, `no enabled provider "${wanted}"`, { providers });
+    return wanted;
+  }
+  if (providers.length === 1) return providers[0]!.key;
+  if (!providers.length) throw new CliError(EXIT.notFound, "this server has no identity provider to sign in with");
+  throw new CliError(EXIT.usage, "this server has several identity providers: choose one with --provider KEY", { providers });
+}
+
+/**
+ * RFC 8252 loopback sign-in: a one-off listener on 127.0.0.1 receives the one-time code from the browser, which the CLI
+ * exchanges with its PKCE verifier. The browser is then sent to the server's "you can close this tab" page.
+ */
+async function loopbackSignIn(server: string, provider: string, io: Io, openBrowser: boolean): Promise<SsoSession> {
+  const { verifier, challenge } = pkcePair();
+  const state = randomBytes(24).toString("base64url");
+  let finish: (v: SsoSession | CliError) => void = () => {};
+  const result = new Promise<SsoSession | CliError>((r) => (finish = r));
+  const done = (error?: string) => `${server}/app-signed-in?${new URLSearchParams({ app: "cli", ...(error ? { error } : {}) })}`;
+  let redirect = "";
+  let busy = false;
+  const listener = createServer((req, res) => {
+    const u = new URL(req.url ?? "/", "http://127.0.0.1");
+    // Only the expected path with the expected state counts; anything else (a stray request, a forged redirect) is
+    // ignored and the CLI keeps waiting.
+    if (req.method !== "GET" || u.pathname !== "/callback" || u.searchParams.get("state") !== state || busy) return void res.writeHead(404).end();
+    busy = true;
+    const code = u.searchParams.get("code");
+    const error = u.searchParams.get("error");
+    const answer = (location: string) => res.writeHead(303, { location, "cache-control": "no-store" }).end();
+    if (!code) {
+      answer(done(error ?? "failed"));
+      return finish(new CliError(EXIT.auth, `the provider sign-in was refused: ${error ?? "no code"}`));
+    }
+    new Api(server, null).call("POST", "/api/auth/handoff/token", { code, codeVerifier: verifier, redirectUri: redirect }).then(
+      (session) => {
+        answer(done());
+        finish(session as SsoSession);
+      },
+      (e: unknown) => {
+        answer(done("failed"));
+        finish(e instanceof CliError ? e : new CliError(EXIT.server, (e as Error).message));
+      },
+    );
+  });
+  await new Promise<void>((r) => listener.listen(0, "127.0.0.1", r));
+  redirect = `http://127.0.0.1:${(listener.address() as AddressInfo).port}/callback`;
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    const url = `${server}/api/auth/handoff/authorize?${new URLSearchParams({
+      provider,
+      client: "cli",
+      ...(io.hostName ? { name: io.hostName } : {}),
+      redirect_uri: redirect,
+      code_challenge: challenge,
+      code_challenge_method: "S256",
+      state,
+    })}`;
+    io.err(`Sign in through your identity provider in the browser. If it did not open, open this link on this computer:\n${url}\n`);
+    if (openBrowser && io.openUrl) {
+      try {
+        await io.openUrl(url);
+      } catch {
+        // The link above still works.
+      }
+    }
+    const timeout = new Promise<CliError>((r) => (timer = setTimeout(() => r(new CliError(EXIT.auth, "gave up waiting for the browser sign-in")), SSO_WAIT_MS)));
+    const interrupted = io.interrupted?.then(() => new CliError(EXIT.auth, "interrupted")) ?? new Promise<never>(() => {});
+    const got = await Promise.race([result, timeout, interrupted]);
+    if (got instanceof CliError) throw got;
+    return got;
+  } finally {
+    clearTimeout(timer);
+    listener.close();
+  }
+}
+
+/** RFC 8628 device sign-in: print a code to enter on any device, then poll at the server's pace. */
+async function deviceSignIn(server: string, io: Io): Promise<SsoSession> {
+  const api = new Api(server, null);
+  const { verifier, challenge } = pkcePair();
+  const start = (await api.call("POST", "/api/auth/handoff/device", {
+    client: "cli",
+    ...(io.hostName ? { name: io.hostName } : {}),
+    codeChallenge: challenge,
+    codeChallengeMethod: "S256",
+  })) as { deviceCode: string; userCode: string; verificationUri: string; expiresIn: number; interval: number };
+  io.err(`On any device, open ${start.verificationUri} and enter the code ${start.userCode}\n(the code works for ${Math.round(start.expiresIn / 60)} minutes)\n`);
+  let interval = start.interval;
+  const deadline = Date.now() + start.expiresIn * 1000;
+  let stop = false;
+  void io.interrupted?.then(() => (stop = true));
+  while (Date.now() < deadline) {
+    await new Promise<void>((r) => {
+      const t = setTimeout(r, interval * 1000);
+      void io.interrupted?.then(() => {
+        clearTimeout(t);
+        r();
+      });
+    });
+    if (stop) throw new CliError(EXIT.auth, "interrupted");
+    try {
+      return (await api.call("POST", "/api/auth/handoff/device/token", { deviceCode: start.deviceCode, codeVerifier: verifier })) as SsoSession;
+    } catch (e) {
+      const code = e instanceof CliError ? ((e.details as { code?: string } | undefined)?.code ?? "") : "";
+      if (code === "authorization_pending") continue;
+      if (code === "slow_down") {
+        interval = Number(((e as CliError).details as { interval?: number } | undefined)?.interval) || interval + 5;
+        continue;
+      }
+      if (code === "access_denied") throw new CliError(EXIT.auth, "the sign-in was refused in the browser");
+      if (code === "expired_token") throw new CliError(EXIT.auth, "the code expired; run the command again");
+      throw e;
+    }
+  }
+  throw new CliError(EXIT.auth, "the code expired; run the command again");
 }
 
 async function keys(rest: string[], io: Io): Promise<unknown> {

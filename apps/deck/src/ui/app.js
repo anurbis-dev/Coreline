@@ -25,8 +25,10 @@ const t = createTranslator(messagesFor(navigator.languages, { en, ru }));
 /**
  * @typedef {{
  *   state: () => Promise<StateResult>,
- *   signIn: (body: { server: string, login?: string, password?: string, code?: string, local?: boolean }) => Promise<StateResult>,
+ *   signIn: (body: { server: string, login?: string, password?: string, code?: string, local?: boolean, provider?: string }) => Promise<StateResult>,
  *   localLogin: (server: string) => Promise<string | null>,
+ *   providers: (server: string) => Promise<Array<{ key: string, name: string }>>,
+ *   cancelSignIn: () => Promise<{ ok: boolean }>,
  *   signOut: () => Promise<StateResult>,
  *   projects: () => Promise<{ ok: true, projects: Project[], last: number | null } | Failure>,
  *   chooseProject: (projectId: number) => Promise<{ ok: boolean }>,
@@ -79,6 +81,10 @@ function errorText(code, detail) {
   if (code === "wrong_code") return t("error.wrongCode");
   if (code === "invalid_challenge") return t("error.invalidChallenge");
   if (code === "sso_required") return t("error.ssoRequired");
+  // A provider sign-in in the browser (ADR-0117) that ended without one.
+  if (code === "sign_in_timeout") return t("error.signInTimeout");
+  if (code === "no_account" || code === "account_inactive" || code === "domain_not_allowed") return t("error.providerNoAccount");
+  if (["provider_denied", "provider_disabled", "provider_unreachable", "invalid_state", "invalid_grant", "expired_token", "failed"].includes(code)) return t("error.providerFailed");
   if (code === "two_factor_setup_required") return t("error.twoFactorSetupRequired");
   if (code === "temporary_password_expired") return t("error.temporaryPasswordExpired");
   if (code === "network") return t("error.network");
@@ -229,9 +235,17 @@ function signInView(server) {
   const localButton = /** @type {HTMLButtonElement} */ (h("button", { class: "primary", type: "button" }));
   const localBox = h("div", { class: "local-sign-in" }, [localButton, h("p", { class: "muted small" }, [t("signIn.orPassword")])]);
   localBox.hidden = true;
+  // Identity providers (ADR-0117): one button each; the sign-in happens in the system browser while Deck waits.
+  const providerButtons = h("div", { class: "provider-buttons" });
+  const providerBox = h("div", { class: "local-sign-in" }, [providerButtons, h("p", { class: "muted small" }, [t("signIn.orPasswordBelow")])]);
+  providerBox.hidden = true;
+  const cancelWait = /** @type {HTMLButtonElement} */ (h("button", { type: "button", onclick: () => void api.cancelSignIn() }, [t("signIn.cancel")]));
+  const waitBox = h("div", { class: "local-sign-in", role: "status" }, [h("p", undefined, [t("signIn.waitingForBrowser")]), cancelWait]);
+  waitBox.hidden = true;
   /** @type {string | null} */
   let localLogin = null;
   let asked = 0;
+  let providerAsked = 0;
   const checkLocal = () => {
     const generation = ++asked;
     void api.localLogin(serverInput.value).then((login) => {
@@ -240,10 +254,45 @@ function signInView(server) {
       localBox.hidden = !login;
       localButton.textContent = login ? t("signIn.continueAs", { login }) : "";
       // With local sign-in on offer the password form is the second choice.
-      submit.className = login ? "" : "primary";
+      submit.className = login || !providerBox.hidden ? "" : "primary";
+    });
+  };
+  /** @param {{ key: string, name: string }} provider */
+  const providerButton = (provider) => {
+    const button = /** @type {HTMLButtonElement} */ (h("button", { class: "primary", type: "button" }, [t("signIn.withProvider", { name: provider.name })]));
+    button.addEventListener("click", () => {
+      alert.hidden = true;
+      changePassword.hidden = true;
+      waitBox.hidden = false;
+      providerBox.hidden = true;
+      form.inert = true;
+      cancelWait.focus();
+      void api.signIn({ server: serverInput.value, provider: provider.key }).then((result) => {
+        if (result.ok && result.signedIn) {
+          show(result);
+          return;
+        }
+        waitBox.hidden = true;
+        providerBox.hidden = false;
+        form.inert = false;
+        // Cancelling is the person's own choice: nothing to report.
+        if (!(!result.ok && result.code === "sign_in_cancelled")) refused(result);
+        button.focus();
+      });
+    });
+    return button;
+  };
+  const checkProviders = () => {
+    const generation = ++providerAsked;
+    void api.providers(serverInput.value).then((providers) => {
+      if (generation !== providerAsked) return;
+      providerButtons.replaceChildren(...providers.map(providerButton));
+      providerBox.hidden = providers.length === 0;
+      submit.className = localLogin || providers.length ? "" : "primary";
     });
   };
   serverInput.addEventListener("change", checkLocal);
+  serverInput.addEventListener("change", checkProviders);
   localButton.addEventListener("click", () => {
     if (!localLogin) return;
     localButton.disabled = true;
@@ -282,14 +331,16 @@ function signInView(server) {
     changePassword,
     h("label", undefined, [t("signIn.server"), serverInput]),
     localBox,
+    providerBox,
     h("label", undefined, [t("signIn.login"), loginInput]),
     h("label", undefined, [t("signIn.password"), passwordInput]),
     codeLabel,
     submit,
   ]);
-  root.replaceChildren(header(null, alert), h("main", undefined, [notices, h("section", { class: "panel" }, [form]), settingsSection()]));
+  root.replaceChildren(header(null, alert), h("main", undefined, [notices, h("section", { class: "panel" }, [waitBox, form]), settingsSection()]));
   loginInput.focus();
   checkLocal();
+  checkProviders();
 }
 
 /** @param {Program} program */

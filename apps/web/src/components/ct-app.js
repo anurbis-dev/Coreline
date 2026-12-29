@@ -18,6 +18,9 @@ import { CtTopbar } from "./ct-topbar.js";
  */
 const ROUTES = [
   { path: "/login", tag: "ct-sign-in", public: true },
+  // Signing Deck or the CLI in through the identity provider (ADR-0117): open to anyone, without the top bars.
+  { path: "/device", tag: "ct-device-sign-in", public: true, bare: true },
+  { path: "/app-signed-in", tag: "ct-app-signed-in", public: true, bare: true },
   { path: "/password", tag: "ct-password", bare: true },
   { path: "/two-factor", tag: "ct-two-factor-setup", bare: true },
   { path: "/account", tag: "ct-account" },

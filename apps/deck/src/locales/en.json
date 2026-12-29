@@ -112,6 +112,13 @@
   "error.twoFactorRequired": "This account has two-step verification. Enter the code from your authenticator app.",
   "error.wrongCode": "The code is wrong. Check the time on this computer and try again.",
   "error.invalidChallenge": "This sign-in expired. Sign in again.",
-  "error.ssoRequired": "This studio signs in through its identity provider. Create an API key in the browser under My account and use it with the coreline CLI; signing in to Deck through the provider is not available yet.",
-  "error.twoFactorSetupRequired": "Your studio requires two-step verification. Turn it on in the browser, then sign in here again."
+  "error.ssoRequired": "This studio signs in through its identity provider. Use a “Sign in with …” button above.",
+  "error.twoFactorSetupRequired": "Your studio requires two-step verification. Turn it on in the browser, then sign in here again.",
+  "signIn.withProvider": "Sign in with {name}",
+  "signIn.orPasswordBelow": "Or sign in with a login and password below.",
+  "signIn.waitingForBrowser": "Finish signing in in your browser. Deck continues by itself.",
+  "signIn.cancel": "Cancel",
+  "error.signInTimeout": "The sign-in in the browser took too long. Try again.",
+  "error.providerNoAccount": "Your identity provider signed you in, but there is no Coreline account for you. Ask an administrator.",
+  "error.providerFailed": "The sign-in through your identity provider did not finish. Try again."
 }

@@ -4,10 +4,11 @@
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type pg from "pg";
-import type { Authenticated } from "../auth/auth.ts";
+import type { Authenticated, AuthService } from "../auth/auth.ts";
 import { LoginLimiter } from "../auth/limiter.ts";
 import { OidcError } from "../auth/oidc.ts";
 import { SsoError, SsoService, type ProviderInput } from "../auth/sso.ts";
+import { HandoffError, type HandoffService } from "../auth/handoff.ts";
 import { TwoFactorError, TwoFactorService } from "../auth/two-factor.ts";
 import { inTransaction } from "../journal.ts";
 import { AUTH_SETTINGS, loadSettings, SETTINGS, SettingsError, updateSettingsIn } from "../settings.ts";
@@ -40,7 +41,10 @@ const PROVIDER_PROPS = {
 
 export interface SsoDeps {
   pool: pg.Pool;
+  auth: AuthService;
   sso: SsoService;
+  /** Provider sign-ins started for Deck and the CLI (ADR-0117). */
+  handoffs: HandoffService;
   twoFactor: TwoFactorService;
   secureCookies: boolean;
   /** PUBLIC_URL: the origin people reach the server at; the redirect URI is built from it (else from the request). */
@@ -50,6 +54,23 @@ export interface SsoDeps {
 }
 
 const sendErr = (reply: FastifyReply, status: number, code: string, message: string) => reply.code(status).send({ error: { code, message } });
+
+/** The cookie that binds a provider sign-in to the browser that started it (ADR-0114). */
+export function oidcCookieHeader(value: string, age: number, secure: boolean): string {
+  return `${OIDC_COOKIE}=${value}; Path=${OIDC_PATH}; HttpOnly; SameSite=Lax; Max-Age=${age}${secure ? "; Secure" : ""}`;
+}
+
+/** The browser's binding value: kept while it is valid, so two tabs signing in at once both finish. */
+export function browserBinding(req: FastifyRequest): string {
+  const existing = readCookie(req.headers.cookie, OIDC_COOKIE);
+  return existing && /^[A-Za-z0-9_-]{43}$/.test(existing) ? existing : randomBrowserToken();
+}
+
+/** The web page that tells a person, in their language, that the program waiting for them is signed in (ADR-0117). */
+export function appSignedInPage(client: string | null, extra: Record<string, string> = {}): string {
+  const q = new URLSearchParams({ ...(client ? { app: client } : {}), ...extra });
+  return `/app-signed-in?${q.toString()}`;
+}
 
 /** Where the provider sends the person back: one URI per server, registered at the provider. */
 export function redirectUri(req: FastifyRequest, publicUrl: string | undefined): string {
@@ -64,8 +85,7 @@ export function registerSsoRoutes(api: FastifyInstance, deps: SsoDeps): void {
   };
   // Provider sign-ins started per address: each waits in the database for ten minutes.
   const startLimiter = new LoginLimiter(200, 15 * 60 * 1000, 200);
-  const oidcCookie = (value: string, age: number) =>
-    `${OIDC_COOKIE}=${value}; Path=${OIDC_PATH}; HttpOnly; SameSite=Lax; Max-Age=${age}${deps.secureCookies ? "; Secure" : ""}`;
+  const oidcCookie = (value: string, age: number) => oidcCookieHeader(value, age, deps.secureCookies);
 
   // --- Second step of a password sign-in --------------------------------------------------------
 
@@ -183,9 +203,7 @@ export function registerSsoRoutes(api: FastifyInstance, deps: SsoDeps): void {
       const keys = [`ip:${req.ip}`];
       if (startLimiter.blocked(keys)) return reply.redirect(`/login?sso_error=too_many_attempts`, 303);
       startLimiter.fail(keys);
-      // One binding value per browser, kept while it is valid, so two tabs signing in at once both finish.
-      const existing = readCookie(req.headers.cookie, OIDC_COOKIE);
-      const browser = existing && /^[A-Za-z0-9_-]{43}$/.test(existing) ? existing : randomBrowserToken();
+      const browser = browserBinding(req);
       try {
         const url = await deps.sso.start((req.params as { key: string }).key, {
           redirectUri: redirectUri(req, deps.publicUrl),
@@ -211,16 +229,26 @@ export function registerSsoRoutes(api: FastifyInstance, deps: SsoDeps): void {
       // The page is not shown to anyone else: its address holds the code (Referrer-Policy keeps it from leaking on).
       reply.header("referrer-policy", "no-referrer");
       try {
-        const out = await deps.sso.callback(req.query as { state?: string; code?: string; error?: string }, readCookie(req.headers.cookie, OIDC_COOKIE), {
-          userAgent: req.headers["user-agent"],
-        });
-        reply.header("set-cookie", sessionCookieHeaders(out.session.token, maxAge(out.session.expiresAt), deps.secureCookies));
-        return reply.redirect(out.next, 303);
+        const done = await deps.sso.finish(req.query as { state?: string; code?: string; error?: string }, readCookie(req.headers.cookie, OIDC_COOKIE));
+        if (done.handoffId !== null) {
+          // Started for Deck or the CLI (ADR-0117): no browser session; the waiting program gets its code.
+          const out = await deps.handoffs.approve(done.handoffId, Number(done.row.id), done.provider);
+          return reply.redirect(out.flow === "loopback" ? out.location : appSignedInPage(out.client, { flow: "device" }), 303);
+        }
+        const session = await deps.auth.openSession(done.row, "sso", { userAgent: req.headers["user-agent"] });
+        reply.header("set-cookie", sessionCookieHeaders(session.token, maxAge(session.expiresAt), deps.secureCookies));
+        return reply.redirect(done.next, 303);
       } catch (e) {
         if (e instanceof SsoError) {
           console.warn(`sso sign-in refused: ${e.code}: ${e.message}`);
+          if (e.handoffId !== null) {
+            const back = await deps.handoffs.refuse(e.handoffId, e.code);
+            if (back?.location) return reply.redirect(back.location, 303);
+            return reply.redirect(appSignedInPage(back?.client ?? null, { ...(back ? { flow: "device" } : {}), error: e.code }), 303);
+          }
           return reply.redirect(`/login?sso_error=${encodeURIComponent(e.code)}`, 303);
         }
+        if (e instanceof HandoffError) return reply.redirect(appSignedInPage(null, { error: e.code }), 303);
         throw e;
       }
     },

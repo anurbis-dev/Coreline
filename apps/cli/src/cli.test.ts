@@ -22,6 +22,7 @@ import { ensureStarterSetup } from "../../server/src/setup/starter.ts";
 import { applyBatch } from "../../server/src/data/write.ts";
 import { EXIT, parseDuration, run, UPLOAD_CHUNK, USAGE } from "./cli.ts";
 import { base32Decode, hotp, totpStep } from "../../server/src/auth/totp.ts";
+import { FakeOidcProvider } from "../../server/src/auth/testing-oidc.ts";
 import { addDays, parseCsv } from "@coreline/shared";
 import { DiskStorage, StorageRegistry } from "../../server/src/files/storage.ts";
 import { FileService } from "../../server/src/files/files.ts";
@@ -1699,5 +1700,124 @@ describe("coreline tasks on the starter setup (ADR-0059)", { skip: skipWithoutDb
     assert.ok(r.total.logs > 0);
     assert.deepEqual([r.total.budget, r.total.spent, r.total.burn], [null, 0, null]);
     assert.deepEqual(r.types.map((t: { type: string }) => t.type), ["shot"]);
+  });
+});
+
+describe("coreline login --sso (ADR-0117)", { skip: skipWithoutDb }, () => {
+  let db: TestDb;
+  let app: FastifyInstance;
+  let fake: FakeOidcProvider;
+  let server = "";
+  let dir = "";
+
+  /** Plays the browser: follows redirects (keeping the sign-in cookie) until the server's result page. */
+  const browse = async (url: string, start = ""): Promise<URL> => {
+    let cookie = start;
+    let next = url;
+    for (let i = 0; i < 10; i++) {
+      const res = await fetch(next, { redirect: "manual", headers: cookie ? { cookie } : {} });
+      const set = /coreline_oidc=([^;]+)/.exec(res.headers.get("set-cookie") ?? "");
+      if (set) cookie = [cookie, `coreline_oidc=${set[1]}`].filter(Boolean).join("; ");
+      const location = res.headers.get("location");
+      if (!location) throw new Error(`stopped at ${next} with ${res.status}`);
+      const to = new URL(location, next);
+      if (to.pathname === "/app-signed-in") return to;
+      next = to.toString();
+    }
+    throw new Error("too many redirects");
+  };
+  const login = async (args: string[], options: { openUrl?: (url: string) => void; onErr?: (text: string) => void } = {}) => {
+    const out: string[] = [];
+    const err: string[] = [];
+    const code = await run(["login", "--server", server, "--sso", ...args], {
+      out: (t) => out.push(t),
+      err: (t) => {
+        err.push(t);
+        options.onErr?.(t);
+      },
+      readStdin: async () => "",
+      env: {},
+      configPath: join(dir, "sso.json"),
+      hostName: "render-07",
+      ...(options.openUrl ? { openUrl: options.openUrl } : {}),
+    });
+    return { code, out, err };
+  };
+
+  before(async () => {
+    db = await createTestDb();
+    fake = await new FakeOidcProvider().start();
+    const meta = new MetaService(db.pool);
+    await meta.ensureBuiltins();
+    const auth = new AuthService(db.pool);
+    const perms = new PermissionService(db.pool);
+    await auth.createUser({ login: "admin", name: "Admin", password: "admin-password", isAdmin: true });
+    await auth.createUser({ login: "ann", name: "Ann", email: "ann@studio.test" });
+    app = buildApp({ checkDatabase: async () => {}, version: "test", api: { pool: db.pool, meta, auth, perms, secureCookies: false, sessionSecret: "cli-sso-test-secret" } });
+    await app.listen({ host: "127.0.0.1", port: 0 });
+    server = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`;
+    dir = await mkdtemp(join(tmpdir(), "cli-sso-"));
+    const admin = (await (await fetch(`${server}/api/auth/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ login: "admin", password: "admin-password", returnToken: true }) })).json()) as { token: string };
+    const created = await fetch(`${server}/api/admin/auth/providers`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${admin.token}` },
+      body: JSON.stringify({ key: "studio", name: "Studio SSO", issuer: fake.issuer, clientId: fake.clientId, clientSecret: fake.clientSecret }),
+    });
+    assert.equal(created.status, 201);
+  });
+  after(async () => {
+    await app.close();
+    await fake.stop();
+    await db.drop();
+  });
+
+  test("loopback: the browser signs in at the provider and the CLI stores an SSO session", async () => {
+    let landed: URL | null = null;
+    const r = await login([], { openUrl: (url) => void browse(url).then((u) => (landed = u)) });
+    assert.equal(r.code, 0, r.err.join("\n"));
+    const result = JSON.parse(r.out[0]!);
+    assert.equal(result.user.login, "ann");
+    assert.equal(result.via, "sso");
+    assert.equal((landed as URL | null)?.searchParams.get("app"), "cli");
+    assert.equal((landed as URL | null)?.searchParams.get("error"), null);
+    const config = JSON.parse(await readFile(join(dir, "sso.json"), "utf8"));
+    assert.match(config.token, /^cts_/);
+    assert.ok(!r.err.join("").includes(config.token), "the token is never printed");
+    const whoami: string[] = [];
+    await run(["whoami"], { out: (t) => whoami.push(t), err: () => {}, readStdin: async () => "", env: {}, configPath: join(dir, "sso.json") });
+    const me = JSON.parse(whoami[0]!);
+    assert.equal(me.user.login, "ann");
+    // The link printed for a browser on another screen is the same request, with no secret in it.
+    assert.match(r.err.join(""), /\/api\/auth\/handoff\/authorize\?provider=studio&client=cli&name=render-07&redirect_uri=http%3A%2F%2F127\.0\.0\.1%3A\d+%2Fcallback/);
+  });
+
+  test("loopback: a refused sign-in ends the wait with the provider's reason", async () => {
+    const saved = fake.person;
+    fake.person = { sub: "nobody-1", email: "nobody@elsewhere.test", email_verified: true };
+    try {
+      const r = await login(["--provider", "studio"], { openUrl: (url) => void browse(url) });
+      assert.equal(r.code, EXIT.auth);
+      assert.match(r.err.at(-1)!, /no_account/);
+      assert.equal((await login(["--provider", "missing"])).code, EXIT.notFound);
+    } finally {
+      fake.person = saved;
+    }
+  });
+
+  test("device: the CLI prints a code, the person enters it on another device, the CLI polls until signed in", async () => {
+    const r = await login(["--device"], {
+      onErr: (text) => {
+        const code = /enter the code ([A-Z]{4}-[A-Z]{4})/.exec(text)?.[1];
+        if (!code) return;
+        // The /device page: the code is looked up (which marks this browser), then the provider button.
+        void fetch(`${server}/api/auth/handoff/device/lookup`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ userCode: code }) }).then((res) => {
+          const device = /coreline_device=([^;]+)/.exec(res.headers.get("set-cookie") ?? "")![1];
+          return browse(`${server}/api/auth/handoff/device/start?${new URLSearchParams({ user_code: code, provider: "studio" })}`, `coreline_device=${device}`);
+        });
+      },
+    });
+    assert.equal(r.code, 0, r.err.join("\n"));
+    assert.equal(JSON.parse(r.out[0]!).user.login, "ann");
+    assert.match(r.err[0]!, /\/device and enter the code [A-Z]{4}-[A-Z]{4}/);
   });
 });
