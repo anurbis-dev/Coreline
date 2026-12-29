@@ -10,7 +10,9 @@ import { t, tOptional } from "../i18n/index.js";
 import { api } from "../lib/api.js";
 import { h, render } from "../lib/dom.js";
 import { readPersonal, writePersonal } from "../lib/personal-storage.js";
-import { noteParam, timeParam } from "../lib/notes.js";
+import { NOTE, noteAnchor, notesOf, noteParam, timeParam } from "../lib/notes.js";
+import { frameOfTime, loadFrameRoles, startFrameOf, timeOfFrame } from "../lib/note-frames.js";
+import { NoteMarks } from "./note-marks.js";
 import { viewParam } from "../lib/model-view.js";
 import { realtime, SCHEMA_EVENT } from "../lib/realtime.js";
 import { newerRecord, statusFieldOf } from "../lib/review-status.js";
@@ -63,7 +65,8 @@ const DAILIES_KEY = "coreline-screen-dailies";
  *   at: { type: string, id: number } | null, lastIndex: number, backHref: string, targetType: string, nav: HTMLElement, strip: HTMLElement,
  *   prev: HTMLButtonElement, next: HTMLButtonElement, position: HTMLElement, stripBtn: HTMLButtonElement, thru: HTMLButtonElement,
  *   playThrough: boolean, autoplay: boolean, thumbs: Map<number, { url: string, scrub?: unknown, at: number }>, projectId: number | null, session: string,
- *   dailiesBtn: HTMLButtonElement, dailies: DailiesNote | null, info: ItemInfo | null, frame: { tag: string } | null }} Screen
+ *   dailiesBtn: HTMLButtonElement, dailies: DailiesNote | null, info: ItemInfo | null,
+ *   frame: import("./dailies-note.js").ScreenFrame | null, seek: ((item: { type: string, id: number }, frame: number) => void) | null }} Screen
  * @typedef {{ ref: { type: string, id: number }, typeLabel: string, name: string, href: string,
  *   parents: { field: string, ref: { type: string, id: number }, href: string }[], take: number | null }} ItemInfo
  *   what the dailies box says about the item on screen, read with its record (ADR-0113)
@@ -158,6 +161,8 @@ export class CtReview extends HTMLElement {
   ctl = /** @type {Record<string, any>} */ ({});
   mounted = false;
   token = 0;
+  /** @type {import("../lib/note-frames.js").Clock | null} how the video on screen turns times into source frames (ADR-0123) */
+  frameClock = null;
 
   /**
    * Screening state (ADR-0043), null on the one-file review: the list record, its items in order, the item on screen
@@ -365,6 +370,8 @@ export class CtReview extends HTMLElement {
       this.cleanups.push(() => this.viewer?.destroy?.());
       const media = /** @type {HTMLImageElement | HTMLVideoElement} */ (this.viewer.media);
       if (isVideo && vbarEl) this.wireVideoBar(vbarEl, /** @type {HTMLVideoElement} */ (media));
+      // Notes on frames (ADR-0123): their marks on the bar, and the source frame the dailies box saves and seeks.
+      if (isVideo && vbarEl && media instanceof HTMLVideoElement) void this.mountNoteMarks({ type, id }, record, schema, vbarEl, media, Number(file.fps) || 0, token, sc);
       // "Open at f…" on a client's drawing (ADR-0099 amendment): the video stops on that frame. Once: the address
       // loses `t`, so a later reload of the file starts where the viewer would.
       const at = timeParam(location.search);
@@ -403,13 +410,18 @@ export class CtReview extends HTMLElement {
         media.addEventListener("ended", () => {
           if (token === this.token && sc.playThrough && !media.loop) this.step(1, true);
         });
-        // The frame on screen, for the dailies box's head and "Insert frame" (ADR-0113).
+        // The frame on screen, for the dailies box's head and "Insert frame" (ADR-0113), and the source frame a note
+        // is put on (ADR-0123): read with the item's start frame once the roles are known.
         const fps = Number(file.fps) || 0;
         const onTime = () => {
           if (token !== this.token || !sameRef(sc.at, { type, id }) || media.readyState < 1) return;
-          sc.frame = frameAt(media.currentTime, fps);
+          const at = frameAt(media.currentTime, fps);
+          const clock = this.frameClock;
+          const source = clock && fps > 0 ? frameOfTime(media.currentTime, clock) : null;
+          sc.frame = at ? { tag: at.tag, source, paused: media.paused, fps } : null;
           sc.dailies?.setFrame({ type, id }, sc.frame);
         };
+        media.addEventListener("play", onTime);
         for (const ev of ["loadeddata", "timeupdate", "seeked", "pause"]) media.addEventListener(ev, onTime);
       }
     }
@@ -971,6 +983,7 @@ export class CtReview extends HTMLElement {
       dailies: null,
       info: null,
       frame: null,
+      seek: null,
     };
     this.screen = sc;
     this.setPlayThrough(sc.playThrough);
@@ -1230,7 +1243,13 @@ export class CtReview extends HTMLElement {
     sc.dailiesBtn.classList.toggle("on", on);
     if (on && sc.dailies) return;
     if (on) {
-      sc.dailies = new DailiesNote({ list: sc.list, listName: sc.name, projectId: sc.projectId, session: sc.session });
+      sc.dailies = new DailiesNote({
+        list: sc.list,
+        listName: sc.name,
+        projectId: sc.projectId,
+        session: sc.session,
+        seek: (item, frame) => sc.seek?.(item, frame),
+      });
       this.append(sc.dailies.element);
       if (sc.at) {
         void sc.dailies.show(sc.at, links.name(sc.at) ?? `#${sc.at.id}`);
@@ -1301,6 +1320,64 @@ export class CtReview extends HTMLElement {
     const back = h("button", { type: "button", class: "ct-review__tool", title: t("review.back"), "aria-label": t("review.back"), onclick: () => goBack(sc.backHref) }, "←");
     render(light, h("div", { class: "light-bar ct-review__bar" }, back, sc.nav, h("h1", { class: "ct-review__title" }, sc.name)), h("div", { class: "ct-review__stage" }, h("p", { class: "ct-muted ct-review__message", role: "status" }, text)), sc.strip);
     render(this, light, sc.dailies?.element ?? null);
+  }
+
+  /**
+   * Marks for the item's notes on frames on the video bar (ADR-0123), and how the screening's dailies box seeks. The
+   * note fields come from the server; only the starter's note type is known here (lib/notes.js), so a studio whose
+   * frame fields live on another type gets no marks.
+   * @param {{ type: string, id: number }} item
+   * @param {any} record
+   * @param {any} schema
+   * @param {HTMLElement} bar
+   * @param {HTMLVideoElement} media
+   * @param {number} fps
+   * @param {number} token
+   * @param {Screen | null} sc
+   */
+  async mountNoteMarks(item, record, schema, bar, media, fps, token, sc) {
+    this.frameClock = null;
+    const roles = await loadFrameRoles(api);
+    if (token !== this.token || !roles?.frame || !(fps > 0)) return;
+    const clock = { start: startFrameOf(roles, record), fps };
+    this.frameClock = clock;
+    const seek = (/** @type {number} */ frame) => {
+      const at = timeOfFrame(frame, clock);
+      if (at === null || token !== this.token) return;
+      media.pause();
+      media.currentTime = Number.isFinite(media.duration) ? Math.min(at, media.duration) : at;
+    };
+    if (sc) {
+      const own = (/** @type {{ type: string, id: number }} */ it, /** @type {number} */ frame) => {
+        if (sameRef(it, item)) seek(frame);
+      };
+      sc.seek = own;
+      this.cleanups.push(() => {
+        if (sc.seek === own) sc.seek = null;
+      });
+      media.dispatchEvent(new Event("timeupdate"));
+    }
+    const notes = schema ? notesOf(schema) : null;
+    const anchor = notes && roles.type === NOTE.type ? noteAnchor(notes, item.type) : null;
+    const track = bar.querySelector(".vtrack");
+    if (!anchor || !(track instanceof HTMLElement) || !notes?.type.fields.some((/** @type {any} */ f) => f.key === roles.frame && f.enabled !== false)) return;
+    // Sight marks its own notes on the same track (`.an-mk[data-t]`, seconds); their mirrored records are not marked twice.
+    const skip = (/** @type {number} */ frame) =>
+      [...track.querySelectorAll(".an-mk[data-t]")].some((el) => frameOfTime(Number(/** @type {HTMLElement} */ (el).dataset.t), clock) === frame);
+    const marks = new NoteMarks({ track, roles, anchor: anchor.key, body: NOTE.body, item, clock, duration: () => media.duration, seek, skip });
+    const redraw = () => marks.draw();
+    media.addEventListener("durationchange", redraw);
+    // Sight's marks come and go with its notes: the skip list follows them.
+    const seen = new MutationObserver((list) => {
+      const sights = (/** @type {Node} */ n) => n instanceof Element && (n.classList.contains("an-marks") || !!n.closest(".an-marks"));
+      if (list.some((m) => sights(m.target) || [...m.addedNodes, ...m.removedNodes].some(sights))) redraw();
+    });
+    seen.observe(track, { childList: true, subtree: true });
+    this.cleanups.push(() => {
+      seen.disconnect();
+      media.removeEventListener("durationchange", redraw);
+      marks.destroy();
+    });
   }
 
   /**

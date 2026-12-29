@@ -103,3 +103,10 @@ test("every name Coreline imports from Sight's modules is exported", async () =>
     for (const name of u.names) assert.ok(name in mod, `${u.from} imports ${name} from ${relative(src, u.module)}, which no longer exports it`);
   }
 });
+
+test("Sight still marks its notes on the bar's track as .an-mk[data-t] (note marks skip those frames, ADR-0123)", () => {
+  const text = readFileSync(join(src, "vendor/sight/annotate.js"), "utf8");
+  assert.match(text, /querySelector\("\.vbar \.vtrack"\)/);
+  assert.match(text, /<i class="an-mk note/);
+  assert.match(text, / data-t="\$\{t\}" data-note=/);
+});

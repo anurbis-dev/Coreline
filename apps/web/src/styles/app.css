@@ -12780,3 +12780,121 @@ button.ct-chart__legend-pick {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* The dailies note's frame or frame range (ADR-0123): a row under the head; the frame seeks the player. */
+.ct-dailies__frames {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ct-space-1) var(--ct-space-2);
+  align-items: center;
+  min-width: 0;
+  font-size: var(--ct-text-sm);
+}
+
+.ct-dailies__frames[hidden] {
+  display: none;
+}
+
+.ct-dailies__range {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Marks of notes on frames on the video bar (ADR-0123), beside Sight's own marks. Each one is a press target the full
+   height of the track (44 px on touch) and wide enough for a finger; the diamond is only its picture. */
+.ct-note-marks {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.ct-note-mark {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 24px;
+  margin: 0 0 0 -12px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  pointer-events: auto;
+  touch-action: manipulation;
+}
+
+.ct-note-mark i {
+  position: absolute;
+  top: 4px;
+  left: 50%;
+  width: 9px;
+  height: 9px;
+  margin-left: -4.5px;
+  border: 1px solid var(--ct-bg);
+  border-radius: 2px;
+  background: var(--ct-warning, #d29922);
+  transform: rotate(45deg);
+}
+
+.ct-note-mark--range {
+  min-width: 24px;
+  margin-left: 0;
+}
+
+.ct-note-mark--range i {
+  top: 6px;
+  right: 0;
+  left: 0;
+  width: auto;
+  height: 5px;
+  margin: 0;
+  border-radius: 3px;
+  transform: none;
+  opacity: 0.85;
+}
+
+.ct-note-mark:hover i,
+.ct-note-mark:focus-visible i {
+  outline: 2px solid var(--ct-text);
+  outline-offset: 1px;
+}
+
+@media (pointer: coarse) {
+  .ct-note-mark {
+    width: 32px;
+    margin-left: -16px;
+  }
+
+  .ct-note-mark--range {
+    min-width: 32px;
+    margin-left: 0;
+  }
+}
+
+.ct-note-marks__tip {
+  position: absolute;
+  bottom: 100%;
+  z-index: 5;
+  max-width: min(20rem, 80vw);
+  margin-bottom: var(--ct-space-1);
+  padding: var(--ct-space-1) var(--ct-space-2);
+  border: 1px solid var(--ct-border-secondary);
+  border-radius: var(--ct-radius);
+  background: var(--ct-bg-elevated);
+  color: var(--ct-text);
+  font-size: var(--ct-text-sm);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  transform: translateX(-50%);
+}
+
+.ct-note-marks__tip[data-edge="start"] {
+  transform: none;
+}
+
+.ct-note-marks__tip[data-edge="end"] {
+  transform: translateX(-100%);
+}
+
+.ct-note-marks__tip[hidden] {
+  display: none;
+}

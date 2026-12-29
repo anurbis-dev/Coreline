@@ -2,7 +2,9 @@
 // the item and the playlist, saved as the user types and before the screening moves to another item. Text that could
 // not be saved is never dropped: it stays with its item and comes back, marked unsaved, when the item is shown again.
 // Its head says which item the text goes on (ADR-0113): picture, name, type, the records it belongs to, take, place in
-// the list and the frame on screen, which "Insert frame" quotes in the text (notes have no frame field).
+// the list and the frame on screen, which "Insert frame" quotes in the text. The note's frame or frame range (ADR-0123)
+// is saved with the text: a note started while the player is paused takes the frame on screen; the author can set it,
+// set its end, clear it, and click it to seek the player there.
 
 import { t } from "../i18n/index.js";
 import { ApiError, api } from "../lib/api.js";
@@ -11,6 +13,7 @@ import { h, render } from "../lib/dom.js";
 import { NOTE, noteAnchor, notesOf } from "../lib/notes.js";
 import { realtime } from "../lib/realtime.js";
 import { loadSchema } from "../lib/schema.js";
+import { frameLabel, loadFrameRoles, noteFrame, orderRange } from "../lib/note-frames.js";
 import { insertAt } from "../lib/screen-context.js";
 import { currentUser } from "../lib/session.js";
 
@@ -20,8 +23,12 @@ import { currentUser } from "../lib/session.js";
  * @typedef {{ id: number, version: number }} Held
  * @typedef {{ name: string, href?: string | null, typeLabel?: string, thumb?: string, parents?: { field: string, name: string, href?: string | null }[],
  *   take?: number | null, position?: string }} ItemContext what the head shows about the item
- * @typedef {{ api: typeof api, subscribe: typeof realtime.subscribe, loadSchema: typeof loadSchema, author: () => Ref | null }} Deps
- *   the server, live views, schema and signed-in person the box uses (replaced in tests)
+ * @typedef {{ api: typeof api, subscribe: typeof realtime.subscribe, loadSchema: typeof loadSchema, author: () => Ref | null,
+ *   frameRoles: () => Promise<import("../lib/note-frames.js").FrameRoles | null> }} Deps
+ *   the server, live views, schema, signed-in person and note frame fields the box uses (replaced in tests)
+ * @typedef {{ tag: string, source?: number | null, paused?: boolean, fps?: number }} ScreenFrame the frame on screen: Sight's
+ *   tag, the source frame (ADR-0123), whether the player is paused, the media's rate
+ * @typedef {{ frame: number | null, end: number | null }} Range
  */
 
 /** Typing pauses this long before the note is saved. */
@@ -29,10 +36,15 @@ const SAVE_MS = 800;
 
 /** @param {Ref} r */
 const keyOf = (r) => `${r.type}:${r.id}`;
+/** @type {Range} */
+const NO_RANGE = { frame: null, end: null };
+/** @param {Range} a @param {Range} b */
+const sameRange = (a, b) => a.frame === b.frame && a.end === b.end;
 
 export class DailiesNote {
   /**
-   * @param {{ list: Ref, listName: string, projectId: number | null, session: string, deps?: Partial<Deps> }} o
+   * @param {{ list: Ref, listName: string, projectId: number | null, session: string, deps?: Partial<Deps>,
+   *   seek?: (item: Ref, frame: number) => void }} o `seek`: moves the player to a source frame of the item
    */
   constructor(o) {
     /** @type {Deps} */
@@ -41,8 +53,10 @@ export class DailiesNote {
       subscribe: (q, on) => realtime.subscribe(q, on),
       loadSchema,
       author: () => /** @type {Ref | null} */ (currentUser()?.person ?? null),
+      frameRoles: () => loadFrameRoles(api),
       ...(o.deps ?? {}),
     };
+    this.seek = o.seek ?? null;
     this.list = o.list;
     this.listProject = o.projectId;
     this.session = o.session;
@@ -71,8 +85,20 @@ export class DailiesNote {
     this.unwatch = null;
     /** What the head shows about each item, by item: set as the item's record is read. @type {Map<string, ItemContext>} */
     this.contexts = new Map();
-    /** The frame on screen and the item it is on. @type {{ key: string, tag: string } | null} */
+    /** The frame on screen and the item it is on. @type {({ key: string } & ScreenFrame) | null} */
     this.frame = null;
+    /** The note's frame fields (ADR-0123), null when notes here have none. @type {{ frame: string, end: string | null } | null} */
+    this.frameKeys = null;
+    /** The note's frame or range as the box holds it, and as last saved or loaded. */
+    this.range = NO_RANGE;
+    this.savedRange = NO_RANGE;
+    /** The author set or cleared the frame: typing no longer gives it the frame on screen. */
+    this.rangeTouched = false;
+    this.rangeBtn = h("button", { type: "button", class: "ct-button ct-button--quiet ct-dailies__range ct-num", title: t("dailies.seekFrame"), onclick: () => this.seekToRange() });
+    this.setBtn = h("button", { type: "button", class: "ct-button ct-button--quiet", title: t("dailies.setFrameTitle"), onclick: () => this.setRange("frame") }, t("dailies.setFrame"));
+    this.endBtn = h("button", { type: "button", class: "ct-button ct-button--quiet", title: t("dailies.setEndTitle"), onclick: () => this.setRange("end") }, t("dailies.setEnd"));
+    this.clearBtn = h("button", { type: "button", class: "ct-button ct-button--quiet", title: t("dailies.clearFrameTitle"), "aria-label": t("dailies.clearFrameTitle"), onclick: () => this.setRange("clear") }, t("dailies.clearFrame"));
+    this.rangeRow = h("div", { class: "ct-dailies__frames", hidden: true }, h("span", { class: "ct-dailies__label ct-muted" }, t("dailies.frameLabel")), this.rangeBtn, this.setBtn, this.endBtn, this.clearBtn);
     this.thumb = h("span", { class: "ct-dailies__thumb", "aria-hidden": "true" });
     this.title = h("span", { class: "ct-dailies__item" });
     this.meta = h("span", { class: "ct-dailies__meta ct-muted" });
@@ -81,6 +107,7 @@ export class DailiesNote {
     this.state = h("span", { class: "ct-dailies__state ct-muted", role: "status", "aria-live": "polite" });
     this.area = /** @type {HTMLTextAreaElement} */ (h("textarea", { class: "ct-input ct-dailies__text", rows: 3, placeholder: t("dailies.placeholder"), "aria-label": t("dailies.label"), disabled: true }));
     this.area.addEventListener("input", () => {
+      this.defaultRange();
       clearTimeout(this.timer);
       this.timer = setTimeout(() => void this.flush(), SAVE_MS);
     });
@@ -103,6 +130,7 @@ export class DailiesNote {
         this.frameBtn,
         this.state,
       ),
+      this.rangeRow,
       this.area,
     );
   }
@@ -113,6 +141,11 @@ export class DailiesNote {
     const schema = await this.deps.loadSchema(this.listProject ?? undefined);
     const notes = notesOf(schema);
     if (!notes) return (this.fields = { about: null, author: null, playlist: null });
+    // The note's frame fields, as the server names them and as far as this project has them switched on.
+    const roles = await this.deps.frameRoles().catch(() => null);
+    const on = (/** @type {string | null | undefined} */ k) => (k && notes.type.fields.some((f) => f.key === k && f.enabled !== false) ? k : null);
+    const frame = roles && roles.type === NOTE.type ? on(roles.frame) : null;
+    this.frameKeys = frame ? { frame, end: on(roles?.frameEnd) } : null;
     const anchor = noteAnchor(notes, this.list.type);
     this.fields = { about: notes.about, author: notes.author, playlist: anchor && anchor.key !== notes.about?.key ? anchor : null };
     return this.fields;
@@ -145,6 +178,8 @@ export class DailiesNote {
     this.note = null;
     this.saved = "";
     this.conflict = false;
+    this.range = this.savedRange = NO_RANGE;
+    this.rangeTouched = false;
     this.drawContext();
     this.area.value = "";
     this.setState(t("app.loading"));
@@ -197,6 +232,8 @@ export class DailiesNote {
     this.note = { id: rec.id, version: rec.version };
     this.saved = String(rec.fields?.[NOTE.body] ?? "");
     this.area.value = this.saved;
+    this.range = this.savedRange = this.rangeOf(rec);
+    this.drawFrame();
     this.watch(rec.id);
   }
 
@@ -216,6 +253,11 @@ export class DailiesNote {
         if (!this.note || c.record.version <= this.note.version) continue;
         const body = String(c.record.fields?.[NOTE.body] ?? "");
         this.note = { id: c.record.id, version: c.record.version };
+        // A frame changed elsewhere shows unless this box has its own change of it waiting.
+        const theirs = this.rangeOf(c.record);
+        if (sameRange(this.range, this.savedRange)) this.range = theirs;
+        this.savedRange = theirs;
+        this.drawFrame();
         if (this.area.value === this.saved) {
           // No changes here: the newer text is shown.
           this.saved = body;
@@ -315,19 +357,76 @@ export class DailiesNote {
    * The frame on screen for an item (null: none, a picture or a video not loaded). Only the item the text goes on
    * shows it, so "Insert frame" never quotes another item's frame.
    * @param {Ref} item
-   * @param {{ tag: string } | null} frame
+   * @param {ScreenFrame | null} frame
    */
   setFrame(item, frame) {
-    this.frame = frame ? { key: keyOf(item), tag: frame.tag } : null;
+    this.frame = frame ? { key: keyOf(item), ...frame } : null;
     this.drawFrame();
   }
 
+  /** The frame on screen when it is the item's the text goes on, else null. */
+  screenFrame() {
+    return this.frame && this.item && this.frame.key === keyOf(this.item) ? this.frame : null;
+  }
+
+  /**
+   * The frame or range a note record holds.
+   * @param {{ fields?: Record<string, unknown> }} rec
+   * @returns {Range}
+   */
+  rangeOf(rec) {
+    const k = this.frameKeys;
+    return (k && noteFrame({ type: NOTE.type, frame: k.frame, frameEnd: k.end, startFrame: {} }, rec)) || NO_RANGE;
+  }
+
   drawFrame() {
-    const f = this.frame && this.item && this.frame.key === keyOf(this.item) ? this.frame : null;
+    const f = this.screenFrame();
     this.frameTag.hidden = !f;
     this.frameTag.textContent = f ? f.tag : "";
     this.frameBtn.hidden = !f;
     this.frameBtn.disabled = !f || this.area.disabled;
+    // The note's own frame (ADR-0123).
+    const keys = this.frameKeys;
+    const here = typeof f?.source === "number" ? f.source : null;
+    this.rangeRow.hidden = !keys || !this.item || this.area.disabled;
+    const r = this.range;
+    this.rangeBtn.textContent = r.frame === null ? t("dailies.noFrame") : frameLabel(r.frame, r.end, f?.fps ?? 0);
+    this.rangeBtn.disabled = r.frame === null || !this.seek;
+    this.setBtn.disabled = here === null;
+    this.endBtn.hidden = !keys?.end;
+    this.endBtn.disabled = here === null || r.frame === null;
+    this.clearBtn.hidden = r.frame === null;
+  }
+
+  /**
+   * Sets the note's frame to the frame on screen, its end there (a range), or clears it; then saves as typing does.
+   * @param {"frame" | "end" | "clear"} what
+   */
+  setRange(what) {
+    if (!this.frameKeys || this.area.disabled) return;
+    const here = this.screenFrame()?.source;
+    if (what !== "clear" && typeof here !== "number") return;
+    const at = /** @type {number} */ (here);
+    if (what === "clear") this.range = NO_RANGE;
+    else if (what === "frame") this.range = orderRange(at, this.range.end);
+    else if (this.frameKeys.end && this.range.frame !== null) this.range = orderRange(this.range.frame, at);
+    this.rangeTouched = true;
+    this.drawFrame();
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => void this.flush(), SAVE_MS);
+  }
+
+  /** A note started while the player is paused takes the frame on screen, unless the author set or cleared one. */
+  defaultRange() {
+    const f = this.screenFrame();
+    if (!this.frameKeys || this.rangeTouched || this.note || this.range.frame !== null || !f?.paused || typeof f.source !== "number") return;
+    this.range = { frame: f.source, end: null };
+    this.drawFrame();
+  }
+
+  /** Moves the player to the note's first frame. */
+  seekToRange() {
+    if (this.item && this.range.frame !== null) this.seek?.(this.item, this.range.frame);
   }
 
   /** Quotes the frame on screen in the text at the caret, then saves as typing does. */
@@ -354,9 +453,10 @@ export class DailiesNote {
     const item = this.item;
     const f = this.fields;
     const body = this.area.value;
-    if (!item || !f || !f.about || !f.author || body === this.saved || (!this.note && !body.trim())) return true;
+    const range = this.range;
+    if (!item || !f || !f.about || !f.author || (body === this.saved && sameRange(range, this.savedRange)) || (!this.note && !body.trim())) return true;
     if (this.conflict && !o.force) return false;
-    this.saving = this.write(item, f, body).finally(() => (this.saving = null));
+    this.saving = this.write(item, f, body, range).finally(() => (this.saving = null));
     return this.saving;
   }
 
@@ -364,11 +464,19 @@ export class DailiesNote {
    * @param {Ref} item
    * @param {DailiesFields} f
    * @param {string} body
+   * @param {Range} range
    */
-  async write(item, f, body) {
+  async write(item, f, body, range) {
     this.setState(t("dailies.saving"));
     const author = this.author();
-    const send = () => this.deps.api("POST", "/batch", { ops: [dailiesOp(f, { item, list: this.list, author, subject: this.subject, projectId: this.projectId, body, note: this.note })] });
+    // The frame fields go only when they changed (a role that may not edit them can still save the text).
+    const k = this.frameKeys;
+    const frameFields = () =>
+      k && (!this.note || !sameRange(range, this.savedRange)) && (range.frame !== null || this.note)
+        ? { [k.frame]: range.frame, ...(k.end ? { [k.end]: range.end } : {}) }
+        : {};
+    const send = () =>
+      this.deps.api("POST", "/batch", { ops: [dailiesOp(f, { item, list: this.list, author, subject: this.subject, projectId: this.projectId, body, note: this.note, fields: frameFields() })] });
     try {
       // No note held yet: one made meanwhile (another tab, or a save whose answer was lost) is used, not doubled.
       if (!this.note && author) {
@@ -406,6 +514,7 @@ export class DailiesNote {
         this.watch(rec.id);
       }
       this.saved = body;
+      if (this.item === item) this.savedRange = range;
       this.conflict = false;
       this.unsaved.delete(keyOf(item));
       if (this.item === item) this.setState(t("dailies.saved"));
