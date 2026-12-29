@@ -21,7 +21,7 @@ _SHARED = os.path.join(_COMMON, "coreline_common")
 _GENERIC = ("client", "actions", "host", "strings", "coreline_common")
 
 
-def _stub_bpy(is_dirty=False):
+def _stub_bpy(is_dirty=False, locale=None):
     """Just enough of bpy for the add-on module to import and its host to run."""
     bpy = types.ModuleType("bpy")
 
@@ -45,6 +45,8 @@ def _stub_bpy(is_dirty=False):
     bpy.data = types.SimpleNamespace(filepath="", is_dirty=is_dirty)
     bpy.context = types.SimpleNamespace(preferences=types.SimpleNamespace(addons={}), window_manager=None)
     bpy.app = types.SimpleNamespace(timers=types.SimpleNamespace(register=lambda *args, **kwargs: None))
+    if locale is not None:
+        bpy.app.translations = types.SimpleNamespace(locale=locale)
     bpy.utils = types.SimpleNamespace(register_class=lambda cls: None, unregister_class=lambda cls: None)
     bpy.ops = types.SimpleNamespace(wm=types.SimpleNamespace())
     return bpy
@@ -142,6 +144,7 @@ class CopiedAddonTest(unittest.TestCase):
             return {"ok": True, "message": "Using"}
 
         addon.actions.list_tasks = lambda client: {"ok": True, "message": "", "tasks": listed}
+        addon.actions.choose_language = lambda client, host_locale: "en"
         addon.actions.active_task = active_task
         addon.actions.use_task = use_task
         addon._selection.choose("task", 1)
@@ -162,6 +165,65 @@ class CopiedAddonTest(unittest.TestCase):
         addon._active["message"] = ""
         addon._apply_pending()
         self.assertEqual(addon._active["message"], "Active task: task 2")
+
+    def test_the_panel_follows_blender_then_the_account_language(self):
+        """Headless: what the panel draws, not how Blender renders it (ADR-0121)."""
+        sys.modules["bpy"] = _stub_bpy(locale="ru_RU")
+        addon = importlib.import_module("coreline")
+        strings = sys.modules["coreline.coreline_common.strings"]
+        # Before the agent answers: Blender's language, also for the names fixed at load.
+        self.assertEqual(strings.language(), "ru")
+        self.assertEqual(addon.CORELINE_OT_use.bl_label, "Выбрать")
+        self.assertEqual(addon.CORELINE_OT_use.description(None, None), strings.CATALOGS["ru"]["tip.use"])
+        self.assertEqual(addon._HOST_LOCALE, "ru_RU")
+        # The publish note must not be named "description": that is the tooltip callback.
+        self.assertIn("note", addon.CORELINE_OT_publish.__annotations__)
+        self.assertTrue(callable(addon.CORELINE_OT_publish.description))
+
+        class Agent:
+            answer = {"language": "en"}
+
+            def language(self):
+                return self.answer
+
+        agent = Agent()
+        asked = []
+        addon._agent = lambda: agent
+        addon.actions.list_tasks = lambda client: {"ok": True, "message": "", "tasks": []}
+        addon.actions.active_task = lambda client, selection: asked.append(strings.language()) or {"task": None, "message": strings.text("task.none")}
+        addon._pull_tasks()
+        self.assertEqual(strings.language(), "en", "the account wins over Blender")
+        self.assertEqual(asked, ["en"])
+        self.assertEqual(addon.CORELINE_OT_use.description(None, None), "Use the selected task for Open, Save version, Publish, and Hand in")
+        Agent.answer = {"language": None}
+        addon._pull_tasks()
+        self.assertEqual(strings.language(), "ru", "no account language: Blender's")
+
+        calls = []
+
+        class Layout:
+            enabled = True
+
+            def __getattr__(self, name):
+                def record(*args, **kwargs):
+                    calls.append((name, kwargs))
+                    return Layout()
+
+                return record
+
+        wm = types.SimpleNamespace(coreline_tasks=[], coreline_task_index=0)
+        addon._active["message"] = strings.text("task.none")
+        addon._remember(False, "boom")
+        panel = addon.CORELINE_PT_tasks()
+        panel.layout = Layout()
+        panel.draw(types.SimpleNamespace(window_manager=wm))
+        drawn = [(name, kwargs) for name, kwargs in calls if name in ("label", "operator", "prop")]
+        self.assertGreater(len(drawn), 8)
+        for name, kwargs in drawn:
+            self.assertIs(kwargs.get("translate"), False, (name, kwargs))
+        texts = [kwargs["text"] for _name, kwargs in drawn]
+        for expected in ("Название", "Статус", "Срок", "Выбрать", "Открыть", "Сохранить версию", "Опубликовать", "Сдать", strings.CATALOGS["ru"]["task.none"]):
+            self.assertIn(expected, texts)
 
 
 class BundledCopyTest(unittest.TestCase):

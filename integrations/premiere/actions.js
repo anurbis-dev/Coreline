@@ -4,8 +4,8 @@
  * Status keys and the status field come from the schema, never from this file.
  *
  * Each function returns { ok, code, params, message, path }. `code` and `params`
- * are the strings.js id and its values; `message` is that text in English, or
- * the agent's own error text.
+ * are the strings.js id and its values; `message` is that text in the panel's
+ * language, or the agent's own error text. `chooseLanguage` sets that language (ADR-0121).
  *
  * A host is { appKey, ext, workTemplate, publishTemplate, linkTypes, defaultLink,
  * currentPath(), hasUnsavedChanges(), fileExists(path), openFile(path), save(),
@@ -13,7 +13,7 @@
  */
 
 import { AgentError, contextTask } from "./client.js";
-import { text } from "./strings.js";
+import { language, resolveLanguage, setLanguage, text } from "./strings.js";
 
 export const WORK_TEMPLATE = "{link}_work";
 export const PUBLISH_TEMPLATE = "{link}_publish";
@@ -317,11 +317,27 @@ function statusField(fields) {
   return statusFields.length ? statusFields[0] : null;
 }
 
+/**
+ * Sets the panel language: the Coreline account's (GET /language), else `hostLocale`, else English. An agent that is
+ * not reachable, too old to answer /language, or answering anything else counts as an account without a language. Returns the language in use.
+ */
+export async function chooseLanguage(client, hostLocale) {
+  let account = null;
+  try {
+    const answer = await client.language();
+    if (answer && typeof answer === "object") account = answer.language;
+  } catch {
+    // Any failure (unreachable, too old, a malformed answer) leaves the host's language.
+  }
+  return setLanguage(resolveLanguage(account, hostLocale));
+}
+
 /** Non-hidden statuses of the type's status field and that field's key, which handIn writes. */
 export async function statusChoices(client, entityType) {
   let meta;
   try {
-    meta = await client.meta(entityType);
+    // Status labels in the language the panel shows, resolved by the server (ADR-0119, ADR-0121).
+    meta = await client.meta(entityType, language());
   } catch (error) {
     return fail(error, { field: null, statuses: [] });
   }

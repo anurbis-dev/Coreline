@@ -17,7 +17,7 @@ try:
 except ImportError:
     from PySide2 import QtCore, QtWidgets
 
-from coreline_common import actions, presence  # noqa: E402
+from coreline_common import actions, presence, strings  # noqa: E402
 from coreline_common.client import AgentClient  # noqa: E402
 from coreline_common.host import LINK_TYPES, PUBLISH_TEMPLATE, WORK_TEMPLATE  # noqa: E402
 from coreline_common.strings import text  # noqa: E402
@@ -71,12 +71,22 @@ class PainterHost:
         substance_painter.project.save_as(path)
 
 
+def _qt_locale():
+    """The program's interface language from Qt ("ru_RU"), else the system's (ADR-0121)."""
+    try:
+        return QtCore.QLocale().name() or strings.system_locale()
+    except Exception:
+        return strings.system_locale()
+
+
 class CorelinePanel(QtWidgets.QWidget):
     def __init__(self):
         super().__init__()
         self.setObjectName("CorelinePanel")
-        self.setWindowTitle(text("panel.title"))
         self.client = AgentClient()
+        # The account's language, else Painter's; the panel is built in it (restart the plugin to switch).
+        actions.choose_language(self.client, _qt_locale())
+        self.setWindowTitle(text("panel.title"))
         self.host = PainterHost()
         self.selection = actions.Selection(on_change=presence.task_changed)
         self._field = None
