@@ -433,7 +433,8 @@ export class PermissionService {
     // A client account's access comes only from what is shared with it, read fresh (ADR-0098); roles never count.
     if (user.kind === "client") return this.clientAccess(user, schema);
     const version = Number((await this.pool.query("SELECT version FROM permissions_version")).rows[0].version);
-    const key = `${user.id}:${version}:${schema.version}:${user.person?.type ?? ""}:${user.person?.id ?? ""}:${projectId ?? ""}`;
+    // Labels follow the schema's language (ADR-0119), so a localized copy has its own entry.
+    const key = `${user.id}:${version}:${schema.version}:${schema.language ?? ""}:${user.person?.type ?? ""}:${user.person?.id ?? ""}:${projectId ?? ""}`;
     const cache = projectId === null ? this.cache : this.projectCache;
     const hit = cache.get(key);
     if (hit) return hit;

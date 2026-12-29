@@ -2,6 +2,7 @@
 // matched to existing records by a key column, and written as one batch with the caller's permissions (one Undo). A
 // dry run makes the same checks, the batch included, and writes nothing.
 
+import { allNames, type Names } from "@coreline/shared";
 import type pg from "pg";
 import { isEntityRef, parseDuration, tcToFrames, type EntityRef, type FieldDef } from "@coreline/shared";
 import type { Access } from "../auth/permissions.ts";
@@ -126,16 +127,26 @@ const list = (s: string) =>
     .map((x) => x.trim())
     .filter(Boolean);
 
-/** Choices of a choice or status field: key and label (enum and multi_enum keep them in `settings.values`). */
-function choicesOf(schema: LoadedSchema, f: FieldMeta): Array<{ key: string; label: string }> {
-  if (f.def.type === "status") return (schema.statusLists.get(String(f.settings.statusList)) ?? { statuses: [] }).statuses.map((s) => ({ key: s.key, label: s.label }));
-  const raw = Array.isArray(f.settings.values) ? (f.settings.values as Array<{ key?: unknown; label?: unknown }>) : [];
-  return raw.filter((c) => typeof c?.key === "string").map((c) => ({ key: String(c.key), label: String(c.label ?? c.key) }));
+/**
+ * Choices of a choice or status field: key and every name, the reader's, the stored one and each translation (ADR-0119),
+ * so a file in any language imports (enum and multi_enum keep them in `settings.values`).
+ */
+function choicesOf(schema: LoadedSchema, f: FieldMeta): Array<{ key: string; names: string[] }> {
+  type Raw = { key?: unknown; label?: unknown; primaryLabel?: unknown; names?: Names };
+  const raw: Raw[] =
+    f.def.type === "status"
+      ? (schema.statusLists.get(String(f.settings.statusList))?.statuses ?? [])
+      : Array.isArray(f.settings.values)
+        ? (f.settings.values as Raw[])
+        : [];
+  return raw
+    .filter((c) => typeof c?.key === "string")
+    .map((c) => ({ key: String(c.key), names: [String(c.label ?? c.key), ...allNames(String(c.primaryLabel ?? c.label ?? c.key), c.names)].map((n) => n.toLowerCase()) }));
 }
 
 function choice(schema: LoadedSchema, f: FieldMeta, s: string): string | null {
   const lower = s.toLowerCase();
-  const found = choicesOf(schema, f).find((c) => c.key === s || c.key.toLowerCase() === lower || c.label.toLowerCase() === lower);
+  const found = choicesOf(schema, f).find((c) => c.key === s || c.key.toLowerCase() === lower || c.names.includes(lower));
   return found && (f.def.values ?? []).includes(found.key) ? found.key : null;
 }
 

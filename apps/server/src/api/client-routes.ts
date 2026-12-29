@@ -1,6 +1,8 @@
 // The client review site's API and its administration (ADR-0098). Client routes run with the client's own Access,
 // built from what is shared with its groups; admin routes are for administrators only.
 
+import { localizeSchema } from "../meta/localize.ts";
+import { languageOf } from "./language.ts";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type pg from "pg";
 import type { LoadedSchema } from "../meta/meta.ts";
@@ -53,7 +55,8 @@ export function registerClientRoutes(api: FastifyInstance, deps: ClientRouteDeps
   };
   const view = async (req: FastifyRequest) => {
     const user = clientOf(req);
-    const schema = await deps.schema();
+    // Names in the reader's language (ADR-0119).
+    const schema = localizeSchema(await deps.schema(), languageOf(req));
     const { sharing, scope } = await deps.perms.clientScope(user, schema);
     return { schema, sharing, scope, access: clientAccess(user, schema, sharing, scope) };
   };
@@ -252,7 +255,7 @@ export function registerClientRoutes(api: FastifyInstance, deps: ClientRouteDeps
   const studio = async (req: FastifyRequest) => {
     const user = deps.signedIn(req).user;
     if (user.kind === "client") throw new PermissionError("studio accounts only");
-    const schema = await deps.schema();
+    const schema = localizeSchema(await deps.schema(), languageOf(req));
     return { schema, access: await deps.perms.accessFor(user, schema), sharing: resolveSharing(schema, (await loadSettings(deps.pool))["client.sharing"]) };
   };
 

@@ -3,7 +3,9 @@
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type pg from "pg";
-import { FIELD_TYPES } from "@coreline/shared";
+import { FIELD_TYPES, hasNames, UI_LANGUAGES, type UiLanguage } from "@coreline/shared";
+import { languageOf } from "./language.ts";
+import { localizeSchema } from "../meta/localize.ts";
 import { FormulaCheckError, MetaError, PROJECT_TYPE, type FieldMeta, type LoadedSchema, type MetaService } from "../meta/meta.ts";
 import { applyBatch, ConflictError, MAX_BATCH, StaleSchemaError, WriteError, type WriteOp } from "../data/write.ts";
 import { countRecords, MAX_LIMIT, queryRecords, QueryError, type QueryInput } from "../data/query.ts";
@@ -54,7 +56,7 @@ import { duplicateRecords, relatedCounts, MAX_DUPLICATE, MAX_WITH, RESET_GROUPS,
 import { listTrash, MAX_TRASH_PAGE, moveTrash, type TrashInput, type TrashMoveInput } from "../data/trash.ts";
 import { purgedRecord, purgeTrash, type CleanupQueue, type PurgeItem } from "../data/trash-purge.ts";
 import { registerPipelineRoutes } from "./pipeline-routes.ts";
-import { registerSchemaAdminRoutes } from "./schema-admin-routes.ts";
+import { NAMES, registerSchemaAdminRoutes } from "./schema-admin-routes.ts";
 import { registerViewRoutes } from "./view-routes.ts";
 import { registerDashboardRoutes } from "./dashboard-routes.ts";
 import { registerBaselineRoutes } from "./baseline-routes.ts";
@@ -209,8 +211,11 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
   const jobs = new FieldJobs(deps.pool);
   /** Filter panel section counts, kept until the journal shows a change they depend on (ADR-0048). */
   const counts = new CountsCache(deps.pool);
-  /** The signed-in user's access, compiled against the current schema. */
-  const accessOf = async (req: FastifyRequest): Promise<Access> => deps.perms.accessFor(signedIn(req).user, await schemas.get());
+  /**
+   * The signed-in user's access, compiled against the current schema with names in the reader's language (ADR-0119):
+   * every path that reads `access.schema` shows the same names.
+   */
+  const accessOf = async (req: FastifyRequest): Promise<Access> => deps.perms.accessFor(signedIn(req).user, localizeSchema(await schemas.get(), languageOf(req)));
 
   app.decorateRequest("authenticated", null);
   app.register(
@@ -251,13 +256,30 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
       registerBrandingRoutes(api, { pool: deps.pool, requireAdmin, ...(deps.files ? { files: deps.files } : {}) });
       registerPipelineRoutes(api, { pool: deps.pool, pipeline: deps.pipeline ?? new PipelineService(deps.pool), accessOf, requireAdmin, schema: () => schemas.get() });
 
-      api.get("/schema", { schema: { querystring: { type: "object", properties: { project: { type: "integer", minimum: 1 } } } } }, async (req) => {
-        const access = await accessOf(req);
-        const project = (req.query as { project?: number }).project;
-        // Inside a project, what may be edited there: a role held only in another project does not count.
-        const editing = project === undefined ? access : await deps.perms.accessInProject(signedIn(req).user, await schemas.get(), project);
-        return describeSchema(access.schema, project, editing);
-      });
+      api.get(
+        "/schema",
+        {
+          schema: {
+            querystring: {
+              type: "object",
+              properties: {
+                project: { type: "integer", minimum: 1 },
+                // Names in one language, or as stored ("primary": the admin editor), instead of the reader's (ADR-0119).
+                language: { enum: [...UI_LANGUAGES, "primary"] },
+              },
+            },
+          },
+        },
+        async (req) => {
+          const { project, language: asked } = req.query as { project?: number; language?: UiLanguage | "primary" };
+          const language = asked === "primary" ? null : (asked ?? languageOf(req));
+          const schema = localizeSchema(await schemas.get(), language);
+          const access = await deps.perms.accessFor(signedIn(req).user, schema);
+          // Inside a project, what may be edited there: a role held only in another project does not count.
+          const editing = project === undefined ? access : await deps.perms.accessInProject(signedIn(req).user, schema, project);
+          return { ...describeSchema(access.schema, project, editing), language };
+        },
+      );
       registerViewRoutes(api, {
         pool: deps.pool,
         accessOf,
@@ -450,6 +472,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
               properties: {
                 key: KEY,
                 label: LABEL,
+                names: NAMES,
                 statuses: {
                   type: "array",
                   minItems: 1,
@@ -458,7 +481,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
                     type: "object",
                     required: ["key", "label"],
                     additionalProperties: false,
-                    properties: { key: KEY, label: LABEL, color: { type: "string", pattern: "^#[0-9a-fA-F]{6}$" } },
+                    properties: { key: KEY, label: LABEL, color: { type: "string", pattern: "^#[0-9a-fA-F]{6}$" }, hidden: { type: "boolean" }, names: NAMES },
                   },
                 },
               },
@@ -483,6 +506,8 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
                 key: KEY,
                 label: LABEL,
                 labelPlural: LABEL,
+                names: NAMES,
+                pluralNames: NAMES,
                 projectScoped: { type: "boolean" },
                 description: { type: "string", maxLength: 2000 },
                 core: { type: "boolean" },
@@ -539,6 +564,7 @@ export function registerApi(app: FastifyInstance, deps: ApiDeps): void {
               properties: {
                 key: KEY,
                 label: LABEL,
+                names: NAMES,
                 type: { enum: [...FIELD_TYPES] },
                 required: { type: "boolean" },
                 filterable: { type: "boolean" },
@@ -1393,6 +1419,10 @@ export function describeSchema(s: LoadedSchema, project?: number, access?: Acces
       key: t.key,
       label: t.label,
       labelPlural: t.labelPlural,
+      // Translations as stored (ADR-0119), for editors; `label` is already in the reader's language.
+      ...(t.primaryLabel !== undefined ? { primaryLabel: t.primaryLabel } : {}),
+      ...(hasNames(t.names) ? { names: t.names } : {}),
+      ...(hasNames(t.pluralNames) ? { pluralNames: t.pluralNames } : {}),
       projectScoped: t.projectScoped,
       description: t.description,
       core: t.core,
@@ -1410,6 +1440,8 @@ export function describeSchema(s: LoadedSchema, project?: number, access?: Acces
       fields: [...t.fields.values()].map((f) => ({
         key: f.def.key,
         label: f.label,
+        ...(f.primaryLabel !== undefined ? { primaryLabel: f.primaryLabel } : {}),
+        ...(hasNames(f.names) ? { names: f.names } : {}),
         type: f.def.type,
         required: f.required,
         filterable: f.filterable,

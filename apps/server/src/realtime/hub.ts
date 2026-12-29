@@ -1,6 +1,8 @@
 // Realtime views over WebSocket (ADR-0010): subscriptions hold ordered id lists; journal events become
 // permission-filtered upserts and removes. Work is serialized per server process so views see events in seq order.
 
+import { readerLanguage } from "@coreline/shared";
+import { localizeSchema } from "../meta/localize.ts";
 import type { IncomingMessage, Server } from "node:http";
 import type { Duplex } from "node:stream";
 import pg from "pg";
@@ -117,6 +119,8 @@ interface Connection {
   /** Kept to re-check the session: sign-out, expiry, or deactivation closes the socket. */
   token: string;
   user: User;
+  /** The upgrade request's Accept-Language, for the reader's schema names when the account has no language (ADR-0119). */
+  acceptLanguage: string | undefined;
   access: Access;
   subs: Map<string, Subscription>;
   reviews: Map<string, ReviewSub>;
@@ -264,13 +268,14 @@ export class RealtimeHub {
       socket.end("HTTP/1.1 403 Forbidden\r\n\r\n");
       return;
     }
+    const acceptLanguage = ([] as Array<string | undefined>).concat(req.headers["accept-language"])[0];
     const schema = await this.deps.schemas.get();
-    const access = await this.deps.perms.accessFor(authenticated.user, schema);
+    const access = await this.deps.perms.accessFor(authenticated.user, localizeSchema(schema, readerLanguage(authenticated.user.language, acceptLanguage)));
     const unread = await unreadCount(this.deps.pool, authenticated.user.id);
     // The journal's head: no `seq` a client was ever sent is beyond it, unless the database went back (ADR-0057).
     const journalHead = await this.counter();
     this.wss.handleUpgrade(req, socket, head, (ws) => {
-      const conn: Connection = { ws, token, user: authenticated.user, access, subs: new Map(), reviews: new Map() };
+      const conn: Connection = { ws, token, user: authenticated.user, acceptLanguage, access, subs: new Map(), reviews: new Map() };
       this.conns.add(conn);
       const deckSocket = { send: (msg: unknown) => send(conn, msg) };
       ws.on("close", () => {
@@ -643,7 +648,7 @@ export class RealtimeHub {
       // Admin changes (deactivation, admin flag, person link) also bump the permissions version.
       await this.recheckSessions();
       for (const conn of this.conns) {
-        conn.access = await this.deps.perms.accessFor(conn.user, schema);
+        conn.access = await this.deps.perms.accessFor(conn.user, localizeSchema(schema, readerLanguage(conn.user.language, conn.acceptLanguage)));
         if (schemaChanged) send(conn, { t: "schema", version: schema.version, ...(touched ? { types: [...touched], typeVersions: this.typeVersions } : {}) });
         // Permissions moved, or a schema change that does not say what it touched: every view may be different, and
         // clients subscribe again. Otherwise only the views that read a touched type.
