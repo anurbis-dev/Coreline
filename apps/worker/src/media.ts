@@ -301,6 +301,48 @@ export function scrubCopyArgs(input: string, output: string, p: Probe, color: Co
   return { args, width: size.width, height: size.height };
 }
 
+/**
+ * The scrub sound's format (ADR-0116): what Sight's scrub audio (viewers/scrub-audio.js) reads with byte ranges. Raw
+ * 16-bit little-endian mono PCM with no header, so byte 2·n is sample n and sample 0 is the start of the clip.
+ */
+export const SCRUB_AUDIO = { sampleRate: 16000, channels: 1, format: "s16le" } as const;
+
+/**
+ * ffmpeg arguments for the scrub sound (ADR-0116): the first audio stream as headerless mono PCM. Silence fills the
+ * gap when the audio starts after the picture, so the samples line up with the player's clock.
+ */
+export function scrubAudioArgs(input: string, output: string): string[] {
+  return [
+    "-v", "error", "-y", "-i", input,
+    "-map", "0:a:0", "-vn", "-sn", "-dn",
+    "-af", "aresample=async=1:first_pts=0",
+    "-ac", String(SCRUB_AUDIO.channels), "-ar", String(SCRUB_AUDIO.sampleRate),
+    "-c:a", "pcm_s16le", "-f", SCRUB_AUDIO.format,
+    output,
+  ];
+}
+
+/**
+ * The scrub sound for a video with an audio track (ADR-0116). It is optional: a failure leaves the file ready without
+ * it, and the reason goes on the web version's record (`scrubAudioError`) and in the log.
+ */
+export async function makeScrubAudio(input: string, dir: string, p: Probe): Promise<{ rendition: Rendition | null; error: string | null }> {
+  if (!p.hasAudio) return { rendition: null, error: null };
+  const file = join(dir, "scrub_audio.pcm");
+  try {
+    await runTool("ffmpeg", scrubAudioArgs(input, file));
+    const size = (await stat(file)).size;
+    if (size < 2) throw new Error("the audio track decoded to no samples");
+    return {
+      rendition: { kind: "scrub_audio", file, mime: "application/octet-stream", width: null, height: null, extra: { ...SCRUB_AUDIO, samples: Math.floor(size / 2) } },
+      error: null,
+    };
+  } catch (e) {
+    await rm(file, { force: true });
+    return { rendition: null, error: (e instanceof Error ? e.message : String(e)).slice(0, 500) };
+  }
+}
+
 /** The scale filter for a JPEG (poster, filmstrip): JPEG viewers read BT.601 full range. A converted source goes through its LUT first. */
 const jpegScale = (width: number, height: number, p: Probe, color: ColorStep | null = null) =>
   color
@@ -358,6 +400,14 @@ export async function makeVideoRenditions(input: string, dir: string, p: Probe, 
     height: tile.height * rows,
     extra: { frames, columns, rows, tileWidth: tile.width, tileHeight: tile.height, interval: duration > 0 ? duration / frames : null },
   });
+
+  // The scrub sound (ADR-0116): only for a video with sound, and never a reason to fail the file. The web version's
+  // record says whether the video has sound, so a player tells "silent" from "not made".
+  const sound = await makeScrubAudio(input, dir, p);
+  const webRow = out.find((r) => r.kind === "web");
+  if (webRow) webRow.extra = { ...webRow.extra, audio: p.hasAudio, ...(sound.error ? { scrubAudioError: sound.error } : {}) };
+  if (sound.error) console.warn(`scrub sound not made: ${sound.error}`);
+  if (sound.rendition) out.push(sound.rendition);
   return out;
 }
 

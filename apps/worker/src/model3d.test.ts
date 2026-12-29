@@ -283,16 +283,27 @@ describe("3D posters in the media pipeline", { skip: skipWithoutDb || (hasFfmpeg
 
   test("a model that cannot be drawn fails finally with its reason and leaves no renditions or temp files", async () => {
     const id = await addFile("broken.fbx", "not an fbx at all", "application/octet-stream");
-    const before = new Set(await readdir(tmpdir()));
-    const e = await processFile(db.pool, storages, id).then(
-      () => null,
-      (x: unknown) => x as Error,
-    );
+    // A temp folder of this test's own: the other test files process media at the same time (node --test runs files
+    // in parallel), so the shared temp folder would show their work as well. os.tmpdir() reads TMPDIR on each call.
+    const own = await mkdtemp(join(tmpdir(), "model-leak-"));
+    const saved = process.env.TMPDIR;
+    process.env.TMPDIR = own;
+    let e: Error | null;
+    try {
+      e = await processFile(db.pool, storages, id).then(
+        () => null,
+        (x: unknown) => x as Error,
+      );
+    } finally {
+      if (saved === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = saved;
+    }
     assert.ok(e instanceof FinalError, String(e));
     assert.match(e.message, /^3D preview: /);
     assert.equal((await db.pool.query("SELECT count(*)::int AS n FROM renditions WHERE file_id = $1", [id])).rows[0].n, 0);
-    const left = (await readdir(tmpdir())).filter((n) => n.startsWith("coreline-media-") && !before.has(n));
-    assert.deepEqual(left, []);
+    const left = await readdir(own);
+    await rm(own, { recursive: true, force: true });
+    assert.deepEqual(left, [], "nothing left in the temp folder");
   });
 
   test("the processing size ceiling applies to models too, not to archives without one", async () => {
