@@ -1096,8 +1096,13 @@ export class RealtimeHub {
         const was = conn.user.language;
         conn.user = a.user;
         if (was === a.user.language) continue;
-        conn.access = await this.deps.perms.accessFor(conn.user, localizeSchema(await this.deps.schemas.get(), readerLanguage(conn.user.language, conn.acceptLanguage)));
-        if (this.conns.has(conn)) send(conn, { t: "language", language: a.user.language });
+        try {
+          conn.access = await this.deps.perms.accessFor(conn.user, localizeSchema(await this.deps.schemas.get(), readerLanguage(conn.user.language, conn.acceptLanguage)));
+          if (this.conns.has(conn)) send(conn, { t: "language", language: a.user.language });
+        } catch (e) {
+          // Keep the old names for this socket; the session checks of the other sockets must still run.
+          console.error("realtime: language refresh", e);
+        }
       }
     }
   }
