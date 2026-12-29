@@ -307,7 +307,7 @@ export class QueryRecords {
     list.style.gridTemplateColumns = `minmax(9rem, max-content) repeat(${columns.length}, minmax(6.5rem, max-content))`;
     render(
       list,
-      h("div", { class: "ct-record__linked-row ct-record__linked-row--head", role: "row" }, h("span", { role: "columnheader" }, display?.label ?? "#"), columns.map((f) => h("span", { role: "columnheader" }, f.builtin && f.key === "project" ? t("grid.project") : f.label))),
+      h("div", { class: "ct-record__linked-row ct-record__linked-row--head", role: "row" }, h("span", { role: "columnheader" }, display?.label ?? "#"), columns.map((f) => h("span", { role: "columnheader" }, f.label))),
       shown.map((id) => {
         const r = view.records.get(id);
         if (!r) return h("div", { class: "ct-record__linked-row", role: "row" }, h("span", { class: "ct-table__placeholder", role: "cell" }));
