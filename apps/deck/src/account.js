@@ -2,6 +2,7 @@
 // is an API key in the OS credential store (key-store.js); agent.json keeps the server, the user and the local token.
 
 import { createHash, randomBytes } from "node:crypto";
+import { createServer } from "node:http";
 import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { configDir, envVar } from "./legacy.js";
@@ -221,6 +222,130 @@ export async function openLocalSession(serverInput, previous = null) {
     await api(server, null, "POST", "/api/auth/local", { returnToken: true })
   );
   return keyForSession(server, session, previous);
+}
+
+/**
+ * The server's identity providers for "Sign in with …" buttons (ADR-0114, ADR-0117); none when the server is
+ * unreachable or older.
+ * @param {string} serverInput
+ * @returns {Promise<Array<{ key: string, name: string }>>}
+ */
+export async function signInProviders(serverInput) {
+  try {
+    const server = normalizeServer(serverInput);
+    const body = /** @type {{ providers?: unknown }} */ (await api(server, null, "GET", "/api/auth/providers"));
+    if (!Array.isArray(body?.providers)) return [];
+    return body.providers
+      .filter((p) => p && typeof p.key === "string" && typeof p.name === "string")
+      .map((p) => ({ key: String(p.key), name: String(p.name) }));
+  } catch {
+    return [];
+  }
+}
+
+/** How long Deck waits for the browser: the server forgets the request after ten minutes (ADR-0117). */
+export const PROVIDER_WAIT_MS = 10 * 60 * 1000;
+
+/** Deck's own answers for a provider sign-in that ended without one (ADR-0117). */
+export const SIGN_IN_CANCELLED = "sign_in_cancelled";
+export const SIGN_IN_TIMEOUT = "sign_in_timeout";
+
+/**
+ * Signs in through the studio's identity provider in the system browser (ADR-0117, RFC 8252): a one-off listener on
+ * 127.0.0.1 receives a one-time code, which is exchanged with this sign-in's PKCE verifier for a short-lived session.
+ * The browser is then sent to the server's "you can close this tab" page. Turn the session into Deck's key with
+ * openProviderSession.
+ * @param {string} serverInput
+ * @param {string} provider
+ * @param {{ openUrl: (url: string) => unknown, hostName?: string, signal?: AbortSignal, timeoutMs?: number }} options
+ * @returns {Promise<{ token: string, user: { id: number, login: string, name: string } }>}
+ */
+export async function providerSignIn(serverInput, provider, options) {
+  const server = normalizeServer(serverInput);
+  const verifier = randomBytes(32).toString("base64url");
+  const challenge = createHash("sha256").update(verifier).digest("base64url");
+  const state = randomBytes(24).toString("base64url");
+  /** @param {string} [error] */
+  const done = (error) => `${server}/app-signed-in?${new URLSearchParams({ app: "deck", ...(error ? { error } : {}) })}`;
+  let redirect = "";
+  let busy = false;
+  /** @type {(value: { token: string, user: { id: number, login: string, name: string } } | Error) => void} */
+  let finish = () => {};
+  /** @type {Promise<{ token: string, user: { id: number, login: string, name: string } } | Error>} */
+  const result = new Promise((resolve) => (finish = resolve));
+  const listener = createServer((req, res) => {
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    // Only the expected path with this sign-in's state counts; anything else is ignored and Deck keeps waiting.
+    if (req.method !== "GET" || url.pathname !== "/callback" || url.searchParams.get("state") !== state || busy) {
+      res.writeHead(404).end();
+      return;
+    }
+    busy = true;
+    const code = url.searchParams.get("code");
+    /** @param {string} location */
+    const answer = (location) => res.writeHead(303, { location, "cache-control": "no-store" }).end();
+    if (!code) {
+      const error = url.searchParams.get("error") ?? "failed";
+      answer(done(error));
+      finish(new ApiError(403, error, "the provider sign-in was refused"));
+      return;
+    }
+    api(server, null, "POST", "/api/auth/handoff/token", { code, codeVerifier: verifier, redirectUri: redirect }).then(
+      (session) => {
+        answer(done());
+        finish(session);
+      },
+      (/** @type {unknown} */ e) => {
+        answer(done("failed"));
+        finish(e instanceof Error ? e : new ApiError(500, "internal", String(e)));
+      },
+    );
+  });
+  await new Promise((resolve) => listener.listen(0, "127.0.0.1", () => resolve(undefined)));
+  const address = listener.address();
+  redirect = `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}/callback`;
+  /** @type {NodeJS.Timeout | undefined} */
+  let timer;
+  /** @type {(() => void) | undefined} */
+  let onAbort;
+  try {
+    const query = new URLSearchParams({
+      provider,
+      client: "deck",
+      ...(options.hostName ? { name: options.hostName } : {}),
+      redirect_uri: redirect,
+      code_challenge: challenge,
+      code_challenge_method: "S256",
+      state,
+    });
+    await options.openUrl(`${server}/api/auth/handoff/authorize?${query}`);
+    /** @type {Promise<Error>} */
+    const timeout = new Promise((resolve) => (timer = setTimeout(() => resolve(new ApiError(408, SIGN_IN_TIMEOUT, "gave up waiting for the browser")), options.timeoutMs ?? PROVIDER_WAIT_MS)));
+    /** @type {Promise<Error>} */
+    const cancelled = new Promise((resolve) => {
+      onAbort = () => resolve(new ApiError(499, SIGN_IN_CANCELLED, "sign-in cancelled"));
+      if (options.signal?.aborted) onAbort();
+      else options.signal?.addEventListener("abort", onAbort, { once: true });
+    });
+    const got = await Promise.race([result, timeout, cancelled]);
+    if (got instanceof Error) throw got;
+    if (typeof got?.token !== "string" || typeof got?.user?.id !== "number") throw new ApiError(500, "internal", "the server answered without a session");
+    return got;
+  } finally {
+    clearTimeout(timer);
+    if (onAbort) options.signal?.removeEventListener("abort", onAbort);
+    listener.close();
+  }
+}
+
+/**
+ * Turns a session from a provider sign-in into Deck's API key, like a password sign-in (ADR-0117).
+ * @param {string} serverInput
+ * @param {{ token: string, user: { id: number, login: string, name: string } }} session
+ * @param {{ server?: string, apiKey?: string, apiKeyId?: number | null, user?: { id: number } } | null} [previous]
+ */
+export async function openProviderSession(serverInput, session, previous = null) {
+  return keyForSession(normalizeServer(serverInput), session, previous);
 }
 
 /**

@@ -184,6 +184,11 @@ label {
   margin: 0;
 }
 
+.provider-buttons {
+  display: grid;
+  gap: 0.4rem;
+}
+
 label.switch {
   display: flex;
   align-items: center;

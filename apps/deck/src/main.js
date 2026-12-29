@@ -9,7 +9,7 @@ import { execFile, spawn } from "node:child_process";
 import * as fsSync from "node:fs";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import * as fsp from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { homedir, hostname, tmpdir } from "node:os";
 import { dirname, extname, join, normalize, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { accountPage, defaultConfigPath } from "./account.js";
@@ -235,7 +235,18 @@ if (updateSmokeOut) {
 } else {
   const keys = new KeyStore({ file: join(app.getPath("userData"), "api-key.bin"), safeStorage, warn: (m) => console.warn(m) });
   // The agent waits for the start's update check (ADR-0056); the smoke check has nothing to wait for.
-  const launcher = new Launcher({ configPath, keys, agent: agentOptions(), held: !smokeOut });
+  const launcher = new Launcher({
+    configPath,
+    keys,
+    agent: agentOptions(),
+    held: !smokeOut,
+    // Provider sign-in happens in the system browser, never in a Deck window (ADR-0117).
+    openUrl: (url) => {
+      if (!/^https?:\/\//.test(url)) throw new Error("not a web address");
+      return shell.openExternal(url);
+    },
+    hostName: hostname(),
+  });
   const settingsFile = join(app.getPath("userData"), "settings.json");
   const autostart = new Autostart({ loginItems: app, name: t("app.title"), comment: t("app.comment") });
   /** This workstation, as the server knows it for update channels (ADR-0056). @type {{ id: string, name: string } | null} */
@@ -602,6 +613,11 @@ if (updateSmokeOut) {
     return launcher.signIn(body);
   });
   ipcMain.handle("local-login", async (_event, server) => launcher.localLogin(server));
+  ipcMain.handle("providers", async (_event, server) => launcher.providers(server));
+  ipcMain.handle("cancel-sign-in", async () => {
+    launcher.cancelSignIn();
+    return { ok: true };
+  });
   ipcMain.handle("sign-out", async () => {
     await booted;
     return launcher.signOut();

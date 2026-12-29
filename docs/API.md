@@ -75,6 +75,22 @@ Administrators:
 
 `GET /api/admin/users` adds `twoFactor` (enabled or not) and `identities` (a count). Journal: `_user` events record `twoFactor: "enabled" | "disabled" | "reset" | "recoveryCodesReplaced" | "recoveryCodeUsed"` and `identityLinked`/`identityUnlinked`; `_identity_provider` events record provider changes with `clientSecret: "set" | "cleared"`, never the secret. CLI: `coreline login --code|--recovery-code|--token-stdin`, `coreline me 2fa status|setup|enable|disable|recovery-codes`, `coreline users 2fa-reset|link|unlink`, `coreline auth providers list|show|add|update|remove|check`, `coreline auth policy [show]|set`.
 
+### Provider sign-in for Deck and the CLI (ADR-0117)
+
+A program waits while the system browser signs in at the provider, then receives an ordinary SSO session (method `sso`, user agent `Coreline CLI (<host>)` or `Coreline Deck (<host>)`, lifetime `auth.sessionDays`) in a response body. Codes are single-use, stored hashed, and bound to the program's PKCE verifier (S256 only). All routes are public.
+
+| Method and path | Body | Returns |
+|---|---|---|
+| `GET /api/auth/handoff/authorize?provider=KEY&client=cli\|deck&name=HOST&redirect_uri=…&code_challenge=…&code_challenge_method=S256&state=…` | | Loopback (RFC 8252). `redirect_uri` must be `http://127.0.0.1:PORT/PATH` or `http://[::1]:PORT/PATH`, port 1024 or above. 303 to the provider; its callback then sends the browser to `redirect_uri?code=cthc_…&state=…` (or `?error=CODE&state=…`). A bad request goes to `/app-signed-in?error=invalid`, never to the program |
+| `POST /api/auth/handoff/token` | `{ code, codeVerifier, redirectUri }` | `{ token, user, expiresAt, … }`, `Cache-Control: no-store`. The code works once, for 60 seconds, with the same redirect URI and verifier; anything else is 400 `invalid_grant` (and spends the code). 403 `account_inactive` |
+| `POST /api/auth/handoff/device` | `{ client, name?, codeChallenge, codeChallengeMethod: "S256" }` | Device code (RFC 8628): `{ deviceCode, userCode: "BCDF-GHJK", verificationUri: "<origin>/device", expiresIn: 600, interval: 5 }`; 404 `no_provider` |
+| `POST /api/auth/handoff/device/token` | `{ deviceCode, codeVerifier }` | the session once approved; otherwise 400 with `error.code` `authorization_pending`, `slow_down` (with the new `interval`), `access_denied`, `expired_token` (also after 150 polls), `invalid_grant` (a wrong verifier ends the request) |
+| `POST /api/auth/handoff/device/lookup` | `{ userCode }` | for the `/device` page: `{ request: { client, clientName, createdAt, expiresAt }, providers }`; 404 `unknown_code` |
+| `POST /api/auth/handoff/device/deny` | `{ userCode }` | `{ ok }`; the program's next poll gets `access_denied` |
+| `GET /api/auth/handoff/device/start?user_code=…&provider=KEY` | | 303 to the provider; its callback approves the request and sends the browser to `/app-signed-in?app=cli&flow=device` |
+
+Limits per address in 15 minutes: 200 hand-offs started, 100 unknown user codes, 30 refused exchanges or polls (429 `too_many_attempts`). Approval writes `_user` `{ appSignIn: { client, flow, provider } }`. CLI: `coreline login --sso [--provider KEY] [--device] [--no-browser]`.
+
 ## Client review site (ADR-0098)
 
 **Client accounts** (`user.kind: "client"`) see only what is shared with their client groups. A client session reaches only `GET /api/auth/me`, `POST /api/auth/login|logout|password`, `/api/client/*`, `GET /api/records/:type/:id/files/:field` and signed `/api/media/...`; every other route answers `403 { error: { code: "client_account" } }`, and `/api/ws` answers 403 (clients have their own channel, `/api/client/ws`, below). A client is never an administrator, has no API keys, roles, studio groups or project membership (refused with 400), and cannot use local sign-in. Its reads on every path run with an access built from its scope: rows are the shared containers, their live items in the same project, and the groups' projects; fields are the `client.sharing` setting's lists plus the built-ins.
