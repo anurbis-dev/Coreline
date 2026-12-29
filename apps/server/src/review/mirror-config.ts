@@ -14,7 +14,16 @@ export interface NoteMirrorConfig {
     status?: string | null;
     author?: string | null;
     to?: string | null;
+    /** The whole-number field holding the note's frame (ADR-0123); left out: the default, null: off. */
+    frame?: string | null;
+    /** The whole-number field holding the last frame of a range (ADR-0123). */
+    frameEnd?: string | null;
   };
+  /**
+   * Reviewed record type → its number field holding the media's first frame, so a note's frame is the source frame
+   * (ADR-0123). Left out: the default; a type not listed (or a missing field) starts at 0.
+   */
+  startFrame?: Record<string, string>;
   /** Links that hang a note on the reviewed record, first that can point at its type wins. */
   anchors: string[];
   /** Sight note state → status key. */
@@ -30,7 +39,8 @@ export interface NoteMirrorConfig {
 export const DEFAULT_NOTE_MIRROR: NoteMirrorConfig = {
   enabled: true,
   type: "note",
-  fields: { body: "body", subject: "subject", status: "status", author: "author", replyTo: "reply_to", to: "to" },
+  fields: { body: "body", subject: "subject", status: "status", author: "author", replyTo: "reply_to", to: "to", frame: "frame", frameEnd: "frame_end" },
+  startFrame: { version: "first_frame" },
   anchors: ["about"],
   states: { open: "open", progress: "in_progress", done: "done" },
   extraStates: { closed: "done" },
@@ -50,14 +60,15 @@ const keyMap = (v: unknown) => isObj(v) && Object.entries(v).every(([k, x]) => k
 /** The configuration's shape, without the schema: null when it is fine, otherwise what is wrong. */
 export function checkMirrorShape(v: unknown): string | null {
   if (!isObj(v)) return "expected an object";
-  const allowed = new Set(["enabled", "type", "fields", "anchors", "states", "extraStates", "notify", "set"]);
+  const allowed = new Set(["enabled", "type", "fields", "startFrame", "anchors", "states", "extraStates", "notify", "set"]);
   const extra = Object.keys(v).find((k) => !allowed.has(k));
   if (extra) return `unknown key "${extra}"`;
   if (typeof v.enabled !== "boolean") return "enabled must be true or false";
   if (!isKey(v.type)) return "type must be an entity type key";
   if (!isObj(v.fields) || !isKey(v.fields.body) || !isKey(v.fields.replyTo)) return "fields needs body and replyTo";
-  for (const k of Object.keys(v.fields)) if (!["body", "replyTo", "subject", "status", "author", "to"].includes(k)) return `unknown field role "${k}"`;
-  for (const k of ["subject", "status", "author", "to"]) if (!optKey(v.fields[k])) return `fields.${k} must be a field key or null`;
+  for (const k of Object.keys(v.fields)) if (!["body", "replyTo", "subject", "status", "author", "to", "frame", "frameEnd"].includes(k)) return `unknown field role "${k}"`;
+  for (const k of ["subject", "status", "author", "to", "frame", "frameEnd"]) if (!optKey(v.fields[k])) return `fields.${k} must be a field key or null`;
+  if (v.startFrame !== undefined && !(isObj(v.startFrame) && Object.entries(v.startFrame).every(([k, x]) => isKey(k) && isKey(x)))) return "startFrame must map entity types to number fields";
   if (!Array.isArray(v.anchors) || v.anchors.length > 20 || !v.anchors.every(isKey)) return "anchors must be a list of field keys";
   if (!keyMap(v.states)) return "states must map Sight note states to status keys";
   for (const k of Object.keys(v.states as object)) if (!(SIGHT_STATES as readonly string[]).includes(k)) return `unknown Sight note state "${k}" (${SIGHT_STATES.join(", ")})`;
@@ -78,6 +89,34 @@ export interface ResolvedMirror {
   status: string | null;
   author: string | null;
   to: string | null;
+  /** The note's frame fields (ADR-0123): null when off, missing or not a whole-number field. */
+  frame: string | null;
+  frameEnd: string | null;
+}
+
+/** Number field kinds a frame can live in (whole frames). */
+const FRAME_KINDS = new Set(["number", "timecode"]);
+
+/**
+ * The note frame roles resolved against a schema (ADR-0123): the note type's frame fields and, per reviewed type, the
+ * field holding its first frame. A key left out takes its default; one that is missing or not a number field is off,
+ * never a reason to stop the mirror (servers set up before ADR-0123 have no frame fields).
+ */
+export function resolveFrames(schema: LoadedSchema, config: NoteMirrorConfig): { frame: string | null; frameEnd: string | null; startFrame: Record<string, string> } {
+  const type = schema.types.get(config.type);
+  const role = (k: "frame" | "frameEnd") => {
+    const key = config.fields[k] === undefined ? DEFAULT_NOTE_MIRROR.fields[k] : config.fields[k];
+    const m = key ? type?.fields.get(key) : undefined;
+    return m && !m.def.computed && FRAME_KINDS.has(m.def.type) ? m.def.key : null;
+  };
+  const frame = role("frame");
+  const frameEnd = frame ? role("frameEnd") : null;
+  const startFrame: Record<string, string> = {};
+  for (const [t, k] of Object.entries(config.startFrame ?? DEFAULT_NOTE_MIRROR.startFrame ?? {})) {
+    const m = schema.types.get(t)?.fields.get(k);
+    if (m && FRAME_KINDS.has(m.def.type)) startFrame[t] = k;
+  }
+  return { frame, frameEnd: frameEnd === frame ? null : frameEnd, startFrame };
 }
 
 /** Resolves the configuration against the schema: the mirror, or why it is not active. */
@@ -129,8 +168,20 @@ export function resolveMirror(schema: LoadedSchema, config: NoteMirrorConfig): {
     }
   }
   const key = (m: FieldMeta | string | null) => (m && typeof m !== "string" ? m.def.key : null);
+  const frames = resolveFrames(schema, config);
   return {
-    mirror: { config, type, body: key(body)!, replyTo: key(replyTo)!, subject: key(subject), status: key(status), author: key(author), to: key(to) },
+    mirror: {
+      config,
+      type,
+      body: key(body)!,
+      replyTo: key(replyTo)!,
+      subject: key(subject),
+      status: key(status),
+      author: key(author),
+      to: key(to),
+      frame: frames.frame,
+      frameEnd: frames.frameEnd,
+    },
   };
 }
 

@@ -95,6 +95,10 @@ cl.undo(result["tx"])
 ```python
 # A note is an ordinary record of your note type.
 cl.create("note", {"project": link("project", 1), "subject": "Timing", "body": "Hold 4 frames longer", "about": link("version", 77)})
+# On a frame or a frame range (ADR-0123): the note type's frame fields are named by the server.
+roles = cl.note_frames()     # {"type": "note", "frame": "frame", "frameEnd": "frame_end", "startFrame": {...}}
+cl.create("note", {"project": link("project", 1), "body": "Flicker", "about": link("version", 77), roles["frame"]: 1012, roles["frameEnd"]: 1030})
+cl.find("note", {"and": [{"field": "about", "op": "is", "value": link("version", 77)}, cl.note_frame_filter(1020, frames=roles)]})
 
 cl.delete("shot", 12)        # to the Trash, with what goes with it; cl.restore("shot", 12) brings it back
 cl.download("version", 77, "media", "/tmp/review/")          # the original; rendition="web" for the MP4

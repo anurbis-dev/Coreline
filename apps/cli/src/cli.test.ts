@@ -399,6 +399,8 @@ describe("coreline CLI end to end", { skip: skipWithoutDb }, () => {
     const mirror = await ok("admin", ["review", "mirror-config"]);
     assert.equal(mirror.active, false);
     assert.match(mirror.problem, /no entity type "note"/);
+    // Its note frame roles (ADR-0123) are off without the note type.
+    assert.deepEqual(mirror.frames, { type: "note", frame: null, frameEnd: null, startFrame: {} });
     assert.equal((await cli("admin", ["review", "mirror", "task", String(a.id), "movie"])).code, EXIT.conflict);
     assert.equal((await cli("admin", ["review", "note", "task", String(a.id)])).code, EXIT.notFound);
     assert.equal((await cli("admin", ["review", "note", "task"])).code, EXIT.usage);

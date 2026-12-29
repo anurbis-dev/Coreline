@@ -243,3 +243,91 @@ test("the head shows only the context and frame of the item the text goes on", a
   assert.deepEqual(server.saved.at(-1), { about: 1, body: "Fix f40 ", id: server.saved.at(-1)?.id });
   box.destroy();
 });
+
+test("a note's frame (ADR-0123): the frame on screen when started paused, set, ranged, cleared, and seeked", async () => {
+  /** @type {any[]} */
+  const ops = [];
+  let nextId = 200;
+  const api = async (/** @type {string} */ method, /** @type {string} */ path, /** @type {any} */ body) => {
+    if (method === "POST" && path === "/query") return { records: [] };
+    if (method === "POST" && path === "/batch") {
+      const op = body.ops[0];
+      ops.push(op);
+      return { records: [{ id: op.op === "create" ? nextId++ : op.id, version: (op.version ?? 0) + 1 }] };
+    }
+    throw new Error(`unexpected ${method} ${path}`);
+  };
+  const framed = { ...schema, entityTypes: [{ ...schema.entityTypes[0], fields: [...schema.entityTypes[0].fields, { key: "frame", type: "number" }, { key: "frame_end", type: "number" }] }] };
+  /** @type {[object, number][]} */
+  const seeks = [];
+  const box = new DailiesNote({
+    list: { type: "playlist", id: 1 },
+    listName: "Dailies",
+    projectId: 3,
+    session: "2026-12-29",
+    seek: (item, frame) => seeks.push([item, frame]),
+    deps: {
+      api: /** @type {any} */ (api),
+      subscribe: () => () => {},
+      loadSchema: async () => /** @type {any} */ (framed),
+      author: () => ({ type: "person", id: 7 }),
+      frameRoles: async () => ({ type: "note", frame: "frame", frameEnd: "frame_end", startFrame: { version: "first_frame" } }),
+    },
+  });
+  await box.show(V(1), "v001");
+  assert.equal(box.rangeRow.hidden, false);
+  // Playing: typing gives the note no frame.
+  box.setFrame(V(1), { tag: "f10", source: 1011, paused: false, fps: 24 });
+  type(box, "Overall too warm");
+  assert.equal(box.range.frame, null);
+  await box.flush();
+  assert.equal(ops[0].op, "create");
+  assert.equal("frame" in ops[0].fields, false, "no frame field sent while none is set");
+  await box.show(V(2), "v002");
+  // Paused on frame 1012: the new note takes it, saved with the text.
+  box.setFrame(V(2), { tag: "f11", source: 1012, paused: true, fps: 24 });
+  type(box, "Flicker on the left");
+  assert.deepEqual(box.range, { frame: 1012, end: null });
+  assert.match(box.rangeBtn.textContent, /^1012 · 00:00:42:04$/);
+  await box.flush();
+  assert.equal(ops[1].fields.frame, 1012);
+  assert.equal(ops[1].fields.frame_end, null);
+  // Later frames do not move it; "End here" before the start swaps the two into a range.
+  box.setFrame(V(2), { tag: "f2", source: 1003, paused: true, fps: 24 });
+  type(box, "Flicker on the left, and right");
+  assert.deepEqual(box.range, { frame: 1012, end: null });
+  box.setRange("end");
+  assert.deepEqual(box.range, { frame: 1003, end: 1012 });
+  await box.flush();
+  assert.deepEqual([ops[2].op, ops[2].fields.frame, ops[2].fields.frame_end], ["update", 1003, 1012]);
+  // The frame seeks the player; a text-only edit sends no frame fields again.
+  box.seekToRange();
+  assert.deepEqual(seeks, [[V(2), 1003]]);
+  type(box, "Flicker on both sides");
+  await box.flush();
+  assert.equal("frame" in ops[3].fields, false);
+  // Cleared, it stays cleared while typing on.
+  box.setRange("clear");
+  type(box, "Flicker on both sides.");
+  await box.flush();
+  assert.deepEqual([ops[4].fields.frame, ops[4].fields.frame_end], [null, null]);
+  assert.equal(box.range.frame, null);
+  // A frame of another item is never used.
+  box.setFrame(V(9), { tag: "f1", source: 1, paused: true, fps: 24 });
+  assert.equal(box.setBtn.disabled, true);
+  box.destroy();
+});
+
+test("without frame fields the box shows no frame row", async () => {
+  const server = fakeServer();
+  const box = new DailiesNote({
+    list: { type: "playlist", id: 1 },
+    listName: "Dailies",
+    projectId: 3,
+    session: "2026-12-29",
+    deps: { api: /** @type {any} */ (server.api), subscribe: () => () => {}, loadSchema: async () => /** @type {any} */ (schema), author: () => ({ type: "person", id: 7 }), frameRoles: async () => ({ type: "note", frame: "frame", frameEnd: null, startFrame: {} }) },
+  });
+  await box.show(V(1), "v001");
+  assert.equal(box.rangeRow.hidden, true, "the project's note type has no frame field");
+  box.destroy();
+});

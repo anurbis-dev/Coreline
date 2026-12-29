@@ -589,6 +589,35 @@ class Coreline:
             res.close()
         return dest
 
+    # --- Note frames (ADR-0123) --------------------------------------------------------------------------------
+
+    def note_frames(self) -> Dict[str, Any]:
+        """Which note fields hold a note's frame and frame range: ``{type, frame, frameEnd, startFrame}``.
+
+        ``frame`` and ``frameEnd`` are field keys of the note type ``type`` (None when the server has no such field);
+        ``startFrame`` maps a reviewed record type to its field holding the media's first frame.
+        """
+        return self._call("GET", "/api/review/note-mirror").get("frames", {})
+
+    def note_frame_filter(self, first: int, last: Optional[int] = None, frames: Optional[Dict[str, Any]] = None) -> Filter:
+        """A filter for notes on any frame from ``first`` to ``last`` (one frame when ``last`` is None).
+
+        A note on one frame matches when that frame is in the span; a note on a range matches when the ranges overlap.
+        Pass the result of :meth:`note_frames` as ``frames`` to save a request.
+        """
+        roles = frames if frames is not None else self.note_frames()
+        frame, end = roles.get("frame"), roles.get("frameEnd")
+        if not frame:
+            raise ValueError("this server's notes have no frame field")
+        last = first if last is None else last
+        if last < first:
+            first, last = last, first
+        starts = {"field": frame, "op": "lte", "value": last}
+        own = {"field": frame, "op": "gte", "value": first}
+        if not end:
+            return {"and": [starts, own]}
+        return {"and": [starts, {"or": [{"field": end, "op": "gte", "value": first}, {"and": [{"field": end, "op": "is_null"}, own]}]}]}
+
     # --- Following ----------------------------------------------------------------------------------------------
 
     def follows(self) -> List[Dict[str, Any]]:

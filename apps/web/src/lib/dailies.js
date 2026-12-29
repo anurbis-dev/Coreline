@@ -72,10 +72,11 @@ export function pickNote(found, subject) {
  * The batch operation that saves the note: a create the first time, then updates with the version held.
  * @param {DailiesFields} f
  * @param {{ item: Ref, list: Ref, author: Ref | null, subject: string, projectId: number | null, body: string,
- *   note: { id: number, version: number } | null }} s
+ *   note: { id: number, version: number } | null, fields?: Record<string, unknown> }} s `fields`: more values to save with the
+ *   text (the note's frame, ADR-0123)
  */
 export function dailiesOp(f, s) {
-  if (s.note) return { op: "update", type: NOTE.type, id: s.note.id, version: s.note.version, fields: { [NOTE.body]: s.body } };
+  if (s.note) return { op: "update", type: NOTE.type, id: s.note.id, version: s.note.version, fields: { [NOTE.body]: s.body, ...(s.fields ?? {}) } };
   return {
     op: "create",
     type: NOTE.type,
@@ -87,6 +88,7 @@ export function dailiesOp(f, s) {
       ...(f.about ? { [f.about.key]: s.item } : {}),
       ...(f.author && s.author ? { [f.author.key]: s.author } : {}),
       ...(f.playlist ? { [f.playlist.key]: s.list } : {}),
+      ...(s.fields ?? {}),
     },
   };
 }
