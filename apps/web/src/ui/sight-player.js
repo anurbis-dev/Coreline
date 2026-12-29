@@ -34,8 +34,10 @@ export function fmtTime(s) {
 
 /**
  * The video module's frame hooks (viewers/video.js, video-bar.js). The player streams the signed `web` rendition and,
- * while a timeline or the picture is dragged, seeks the file's scrub copy when it has one (ADR-0107). Coreline has no
- * server-side RAM window and no scrub sound: the browser's own media cache holds the bytes, and those hooks do nothing.
+ * while a timeline or the picture is dragged, seeks the file's scrub copy when it has one (ADR-0107). When the store
+ * has `video.scrubAudio` (lib/scrub-audio.js), the drag is heard too: the bar's scrub sound plays slices of the file's
+ * PCM rendition (ADR-0116), at the bar's volume, silent when muted, once switched on from the sound button's menu
+ * (right-click or long press). Coreline has no server-side RAM window: the browser's own media cache holds the bytes.
  * @param {{
  *   ctl: () => Record<string, any> | null,
  *   annot: any,
@@ -55,7 +57,7 @@ export function sightVideoHooks({ ctl, annot, store, asset, mediaUrl, scrubUrl, 
   };
   const vbar = createVideoBar({
     ctl,
-    // The bar reads the frame rate from the store; scrub sound (store.video) is not offered by Coreline's store.
+    // The bar reads the frame rate from the store, and its scrub sound reads store.video.scrubAudio.
     store,
     annot,
     curAsset: () => asset,
@@ -75,6 +77,8 @@ export function sightVideoHooks({ ctl, annot, store, asset, mediaUrl, scrubUrl, 
     ...snap,
   });
   const none = () => {};
+  // Without the store's scrub sound the drag stays silent (the bar would otherwise ask a store that has none).
+  const sound = !!store.video?.scrubAudio;
   const hooks = {
     paintVBar: () => vbar.paintVBar(),
     vApplySnd: (/** @type {HTMLVideoElement} */ el) => vbar.vApplySnd(el),
@@ -85,9 +89,9 @@ export function sightVideoHooks({ ctl, annot, store, asset, mediaUrl, scrubUrl, 
       if (!keep) el.src = mediaUrl(a.id);
     },
     pushVideoFocus: none,
-    scrubPrepare: none,
-    scrubHear: none,
-    scrubSilence: none,
+    scrubPrepare: sound ? vbar.scrubPrepare : none,
+    scrubHear: sound ? vbar.scrubHear : none,
+    scrubSilence: sound ? vbar.scrubSilence : none,
     seqOnReady: none,
     seqKeepStill: none,
     seqAdvance: none,
@@ -118,7 +122,7 @@ export function scrubCopyHooks(scrubUrl) {
  * @param {ReturnType<typeof createVideoBar>} vbar
  * @param {HTMLElement} bar
  * @param {HTMLVideoElement} video
- * @returns {() => void} closes the bar's menu (call when the frame goes)
+ * @returns {() => void} closes the bar's menu and silences the scrub sound (call when the frame goes)
  */
 export function wireVideoBar(vbar, bar, video) {
   vbar.bindVBarUi(bar);
@@ -132,5 +136,8 @@ export function wireVideoBar(vbar, bar, video) {
   play.addEventListener("click", () => (video.paused ? void video.play().catch(() => {}) : video.pause()));
   for (const ev of ["play", "pause", "ended"]) video.addEventListener(ev, paint);
   paint();
-  return () => vbar.vMenuClose();
+  return () => {
+    vbar.vMenuClose();
+    /** @type {() => void} */ (vbar.scrubAudioStop)();
+  };
 }
