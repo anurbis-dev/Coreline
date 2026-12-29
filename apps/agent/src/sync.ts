@@ -29,6 +29,11 @@ export interface SyncOptions {
    * agent is not offered any.
    */
   deck?: DeckDeclaration;
+  /**
+   * Sent as Accept-Language on the socket (ADR-0120): the language the server resolves schema names in when the account
+   * has none. Deck passes the system languages.
+   */
+  acceptLanguage?: string;
   /** Runs a command from the web; its answer goes back on the same socket. */
   onCommand?: (kind: string, args: unknown, deadline: number) => Promise<{ ok: true; result: unknown } | { ok: false; error: { code: string; message: string } }>;
 }
@@ -49,7 +54,8 @@ export interface DeckDeclaration {
 
 type ServerRecord = { type: string; id: number; version: number; fields: Record<string, unknown> };
 type Msg =
-  | { t: "hello"; seq: number }
+  | { t: "hello"; seq: number; language?: string | null }
+  | { t: "language"; language: string | null }
   | { t: "view"; sub: string; seq: number; ids: number[] }
   | { t: "delta"; seq: number; changes: Array<{ sub: string; op: "upsert"; id: number; record: ServerRecord } | { sub: string; op: "remove"; id: number }> }
   | { t: "seq"; seq: number }
@@ -75,8 +81,12 @@ export class Sync {
   private readonly schemaListeners = new Set<() => void>();
   /** Told when a project's pipeline configuration changed (ADR-0052); null is the studio configuration. */
   private readonly pipelineListeners = new Set<(project: number | null) => void>();
+  /** Told when the account language changes (ADR-0120). */
+  private readonly languageListeners = new Set<(language: string | null) => void>();
   connected = false;
   lastError: string | null = null;
+  /** The account's own language choice as the server last said (ADR-0120): null for none, undefined before `hello`. */
+  language: string | null | undefined = undefined;
 
   constructor(opts: SyncOptions) {
     this.opts = opts;
@@ -93,6 +103,23 @@ export class Sync {
     return () => {
       this.schemaListeners.delete(listener);
     };
+  }
+
+  /** Called when the account language changes, after the first `hello` (ADR-0120). Returns an unsubscribe function. */
+  whenLanguage(listener: (language: string | null) => void): () => void {
+    this.languageListeners.add(listener);
+    return () => {
+      this.languageListeners.delete(listener);
+    };
+  }
+
+  /** The account language from `hello` or a `language` message; listeners hear real changes only. */
+  private setLanguage(value: unknown): void {
+    if (value === undefined) return;
+    const language = typeof value === "string" && value ? value : null;
+    const was = this.language;
+    this.language = language;
+    if (was !== undefined && was !== language) for (const listener of this.languageListeners) listener(language);
   }
 
   /** Called when the server says a pipeline configuration changed. Returns an unsubscribe function. */
@@ -129,7 +156,9 @@ export class Sync {
 
   private connect(): void {
     const url = this.opts.server.replace(/^http/, "ws") + "/api/ws";
-    const ws = new WebSocket(url, { headers: { authorization: `Bearer ${this.opts.token}` } });
+    const ws = new WebSocket(url, {
+      headers: { authorization: `Bearer ${this.opts.token}`, ...(this.opts.acceptLanguage ? { "accept-language": this.opts.acceptLanguage } : {}) },
+    });
     let refused = false;
     this.ws = ws;
     ws.on("open", () => {
@@ -191,6 +220,7 @@ export class Sync {
     const cache = this.opts.cache;
     switch (msg.t) {
       case "hello":
+        this.setLanguage(msg.language);
         this.sendDeck();
         this.declared = true;
         this.live.clear();
@@ -239,6 +269,9 @@ export class Sync {
         }
         return;
       }
+      case "language":
+        this.setLanguage(msg.language);
+        return;
       case "pipeline": {
         const project = Number.isInteger(msg.project) ? msg.project : null;
         for (const listener of this.pipelineListeners) listener(project);

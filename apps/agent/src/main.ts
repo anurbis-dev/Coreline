@@ -16,7 +16,7 @@ import { AgentCache } from "./cache.ts";
 import { CHILD_FLAG, emit, readHandshake, ShellChannel } from "./child.ts";
 import { loadDevice } from "./device.ts";
 import { keyHash, keyIdentity, ownerHash, userDataDir, userIdentity } from "./data-dir.ts";
-import { AGENT_VERSION, COMMAND_KINDS, DECK_FEATURES, defaultViews, installedSummary, panelOutcome, serverCaller, startLocalApi } from "./local-api.ts";
+import { acceptLanguageHeader, AGENT_VERSION, COMMAND_KINDS, DECK_FEATURES, defaultViews, installedSummary, panelOutcome, serverCaller, startLocalApi } from "./local-api.ts";
 import { Sync, type ViewConfig } from "./sync.ts";
 import type { AppConfig, LocalApi } from "./local-api.ts";
 
@@ -114,6 +114,12 @@ if (child) {
   process.on("uncaughtException", (e) => void fail((e as NodeJS.ErrnoException).code ?? "crash", e.message));
 }
 
+/**
+ * The languages Deck's system prefers (ADR-0120), sent as Accept-Language: the server's schema names follow them when
+ * the account has no language. Programs this agent starts do not need it.
+ */
+const acceptLanguage = acceptLanguageHeader(envVar(process.env, "ACCEPT_LANGUAGE"));
+delete process.env.CORELINE_ACCEPT_LANGUAGE;
 const path = envVar(process.env, "AGENT_CONFIG") ?? join(configDir(), "agent.json");
 let config!: Config;
 try {
@@ -176,6 +182,7 @@ sync = new Sync({
   onCommand: (kind, args, deadline) => (runCommand ? runCommand(kind, args, deadline) : Promise.resolve({ ok: false, error: { code: "failed", message: "Coreline Deck is still starting" } })),
   server,
   token: apiKey,
+  ...(acceptLanguage ? { acceptLanguage } : {}),
   views,
   cache,
   onChange: (c) => publish?.(c),
@@ -194,7 +201,7 @@ api = await startLocalApi({
   port,
   token: config.localToken,
   apps: config.apps ?? {},
-  call: serverCaller(server, apiKey),
+  call: serverCaller(server, apiKey, acceptLanguage),
   contextPath,
   owner,
   onShutdown: () => void shutdown(),

@@ -5,6 +5,12 @@ integrations/common/coreline_common that ships inside this add-on
 (`npm run sync:integrations`), so the add-on works after Blender copies it
 into its add-ons folder. File open/save stays here. The background /events
 listener refreshes the task list and the active task.
+
+Language (ADR-0121): the Coreline account's, read from the agent on every
+task-list refresh, else Blender's interface language. Labels and tooltips are
+drawn at runtime in that language with `translate=False`, so Blender's own
+dictionary never re-translates them. Only operator names in Blender's search
+menu are fixed when the add-on loads, in Blender's language.
 """
 
 bl_info = {
@@ -21,10 +27,24 @@ import threading
 
 import bpy
 
-from .coreline_common import actions, presence
+from .coreline_common import actions, presence, strings
 from .coreline_common.client import AgentClient
 from .coreline_common.host import LINK_TYPES, PUBLISH_TEMPLATE, WORK_TEMPLATE
 from .coreline_common.strings import text
+
+
+def _blender_locale():
+    """Blender's interface language ("ru_RU"), else the system's. Read once, on the main thread."""
+    try:
+        code = bpy.app.translations.locale
+    except AttributeError:
+        code = None
+    return code if isinstance(code, str) and code else strings.system_locale()
+
+
+_HOST_LOCALE = _blender_locale()
+# Until the agent answers: Blender's language. Class attributes below are read in it.
+strings.set_language(strings.resolve(None, _HOST_LOCALE))
 
 # One task choice for this add-on session. Actions fill it (env, then GET /context) until Use.
 # Each change is reported to the agent, for Coreline Deck's list of connected programs (ADR-0047).
@@ -302,7 +322,10 @@ def _request_apply():
 
 def _pull_tasks():
     with _pull_lock:
-        result = actions.list_tasks(_agent())
+        client = _agent()
+        # The account's language may have changed since the last refresh; the redraw below shows it.
+        actions.choose_language(client, _HOST_LOCALE)
+        result = actions.list_tasks(client)
         generation, active = _resolve_active()
     with _lock:
         _pending["tasks"] = list(result.get("tasks") or [])
@@ -366,8 +389,16 @@ class CORELINE_Preferences(bpy.types.AddonPreferences):
     default_link: bpy.props.StringProperty(name=text("pref.default_link"), default=LINK_TYPES[0])
 
     def draw(self, context):
-        for prop in ("app_key", "ext", "work_template", "publish_template", "link_types", "default_link"):
-            self.layout.prop(self, prop)
+        labels = (
+            ("app_key", text("pref.app_key")),
+            ("ext", text("pref.ext")),
+            ("work_template", text("pref.work_template")),
+            ("publish_template", text("pref.publish_template")),
+            ("link_types", text("pref.link_types")),
+            ("default_link", text("pref.default_link")),
+        )
+        for prop, label in labels:
+            self.layout.prop(self, prop, text=label, translate=False)
 
 
 class CORELINE_PG_task(bpy.types.PropertyGroup):
@@ -383,15 +414,19 @@ class CORELINE_UL_tasks(bpy.types.UIList):
 
     def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
         row = layout.row(align=True)
-        row.label(text=_text(item.task_name))
-        row.label(text=_text(item.status))
-        row.label(text=_text(item.due))
+        row.label(text=_text(item.task_name), translate=False)
+        row.label(text=_text(item.status), translate=False)
+        row.label(text=_text(item.due), translate=False)
 
 
 class CORELINE_OT_use(bpy.types.Operator):
     bl_idname = "coreline.use_task"
     bl_label = text("button.use")
     bl_description = text("tip.use")
+
+    @classmethod
+    def description(cls, context, properties):
+        return text("tip.use")
 
     def execute(self, context):
         global _selection_generation
@@ -419,6 +454,10 @@ class CORELINE_OT_open(bpy.types.Operator):
     bl_description = text("tip.open")
 
     @classmethod
+    def description(cls, context, properties):
+        return text("tip.open")
+
+    @classmethod
     def poll(cls, context):
         return _has_active_task()
 
@@ -430,6 +469,10 @@ class CORELINE_OT_save_version(bpy.types.Operator):
     bl_idname = "coreline.save_version"
     bl_label = text("button.save_version")
     bl_description = text("tip.save_version")
+
+    @classmethod
+    def description(cls, context, properties):
+        return text("tip.save_version")
 
     @classmethod
     def poll(cls, context):
@@ -444,18 +487,26 @@ class CORELINE_OT_publish(bpy.types.Operator):
     bl_label = text("button.publish")
     bl_description = text("tip.publish")
 
-    description: bpy.props.StringProperty(name=text("label.description"), default="")
+    @classmethod
+    def description(cls, context, properties):
+        return text("tip.publish")
+
+    # Not "description": that name is the tooltip callback above.
+    note: bpy.props.StringProperty(name=text("label.description"), default="")
 
     @classmethod
     def poll(cls, context):
         return _has_active_task()
 
     def invoke(self, context, event):
-        self.description = ""
+        self.note = ""
         return context.window_manager.invoke_props_dialog(self)
 
+    def draw(self, context):
+        self.layout.prop(self, "note", text=text("label.description"), translate=False)
+
     def execute(self, context):
-        note = self.description.strip() or None
+        note = self.note.strip() or None
         return _run(self, lambda: actions.publish(_agent(), _host, _selection, note))
 
 
@@ -463,6 +514,10 @@ class CORELINE_OT_hand_in(bpy.types.Operator):
     bl_idname = "coreline.hand_in"
     bl_label = text("button.hand_in")
     bl_description = text("tip.hand_in")
+
+    @classmethod
+    def description(cls, context, properties):
+        return text("tip.hand_in")
 
     @classmethod
     def poll(cls, context):
@@ -487,14 +542,14 @@ class CORELINE_PT_tasks(bpy.types.Panel):
         wm = context.window_manager
         state = _ui_state()
         if state["connection_error"]:
-            layout.label(text=state["connection_error"], icon="ERROR")
+            layout.label(text=state["connection_error"], icon="ERROR", translate=False)
         if not state["list_ok"] and state["list_message"]:
-            layout.label(text=state["list_message"], icon="ERROR")
-        layout.label(text=_active["message"], icon="CHECKMARK" if _has_active_task() else "INFO")
+            layout.label(text=state["list_message"], icon="ERROR", translate=False)
+        layout.label(text=_active["message"], icon="CHECKMARK" if _has_active_task() else "INFO", translate=False)
         header = layout.row(align=True)
-        header.label(text=text("column.name"))
-        header.label(text=text("column.status"))
-        header.label(text=text("column.due"))
+        header.label(text=text("column.name"), translate=False)
+        header.label(text=text("column.status"), translate=False)
+        header.label(text=text("column.due"), translate=False)
         layout.template_list(
             "CORELINE_UL_tasks",
             "tasks",
@@ -504,19 +559,19 @@ class CORELINE_PT_tasks(bpy.types.Panel):
             "coreline_task_index",
             rows=6,
         )
-        layout.operator(CORELINE_OT_use.bl_idname, text=text("button.use"))
-        layout.operator(CORELINE_OT_open.bl_idname, text=text("button.open"))
-        layout.operator(CORELINE_OT_save_version.bl_idname, text=text("button.save_version"))
-        layout.operator(CORELINE_OT_publish.bl_idname, text=text("button.publish"))
+        layout.operator(CORELINE_OT_use.bl_idname, text=text("button.use"), translate=False)
+        layout.operator(CORELINE_OT_open.bl_idname, text=text("button.open"), translate=False)
+        layout.operator(CORELINE_OT_save_version.bl_idname, text=text("button.save_version"), translate=False)
+        layout.operator(CORELINE_OT_publish.bl_idname, text=text("button.publish"), translate=False)
         row = layout.row()
         row.enabled = _has_active_task()
-        row.prop(wm, "coreline_status", text=text("label.status"))
-        layout.operator(CORELINE_OT_hand_in.bl_idname, text=text("button.hand_in"))
+        row.prop(wm, "coreline_status", text=text("label.status"), translate=False)
+        layout.operator(CORELINE_OT_hand_in.bl_idname, text=text("button.hand_in"), translate=False)
         if _active["status_message"]:
-            layout.label(text=_active["status_message"], icon="ERROR")
+            layout.label(text=_active["status_message"], icon="ERROR", translate=False)
         if state["action_message"]:
             icon = "INFO" if state["action_ok"] else "ERROR"
-            layout.label(text=state["action_message"], icon=icon)
+            layout.label(text=state["action_message"], icon=icon, translate=False)
 
 
 _classes = (
